@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "description": "Local-first desktop debugger for React Native and Expo",
   "packageManager": "pnpm@12.4.2",
   "engines": {

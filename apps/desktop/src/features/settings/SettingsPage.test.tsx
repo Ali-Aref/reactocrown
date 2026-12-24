@@ -109,7 +109,7 @@ describe("SettingsPage", () => {
     await user.click(screen.getByRole("button", { name: "About" }));
     expect(screen.getByText("v0.1.0")).toBeInTheDocument();
     expect(screen.getByText(/Tauri v2/)).toBeInTheDocument();
-    expect(screen.getByText(/Pending owner selection/)).toBeInTheDocument();
+    expect(screen.getByText("MIT License")).toBeInTheDocument();
     expect(screen.getByText(/SIL OFL 1.1/)).toBeInTheDocument();
 
     for (const category of [

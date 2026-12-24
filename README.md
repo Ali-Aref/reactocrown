@@ -144,6 +144,4 @@ listed in [`docs/sprints/sprint-01.md`](docs/sprints/sprint-01.md).
 
 ## License
 
-License selection is pending the project owner. `LICENSE` currently states that
-the code is unlicensed and all rights are reserved; package manifests are
-marked `UNLICENSED` and `private`.
+ReactoCrown is licensed under the [MIT License](LICENSE).

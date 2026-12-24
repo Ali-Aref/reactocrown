@@ -435,7 +435,7 @@ function AboutSettings() {
             },
             { label: "Fonts", value: "Chakra Petch · Inter · JetBrains Mono (SIL OFL 1.1)" },
             { label: "Icons", value: "Lucide (ISC License)" },
-            { label: "License", value: "Pending owner selection — not open source yet" },
+            { label: "License", value: "MIT License" },
           ]}
         />
       </SettingsCard>
