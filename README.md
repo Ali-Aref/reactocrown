@@ -75,14 +75,15 @@ no telemetry, account, cloud sync or network access in this build.
 | `pnpm install`                             | Available     | Install workspace dependencies from the lockfile               |
 | `pnpm dev:desktop`                         | Available     | Run Vite + the native Tauri desktop window                     |
 | `pnpm dev:web`                             | Available     | Browser preview of the same UI (development only)              |
-| `pnpm check`                               | Available     | Prettier check, ESLint, TypeScript and Rust fmt/clippy         |
+| `pnpm check`                               | Available     | Prettier, rustfmt, ESLint, TypeScript and Clippy checks        |
 | `pnpm test`                                | Available     | Vitest component/integration tests + Rust unit tests           |
 | `pnpm test:ui`                             | Available     | Vitest only                                                    |
 | `pnpm rust:check`                          | Available     | `cargo fmt --check` + `cargo clippy -D warnings`               |
+| `pnpm rust:fmt`                            | Available     | Format Rust code with rustfmt                                  |
 | `pnpm rust:test`                           | Available     | `cargo test --workspace`                                       |
 | `pnpm build:web`                           | Available     | Type-check and build the frontend bundle                       |
 | `pnpm build:desktop`                       | Available     | Tauri release build (binary and local bundles where supported) |
-| `pnpm format` / `pnpm format:check`        | Available     | Write / verify Prettier formatting                             |
+| `pnpm format` / `pnpm format:check`        | Available     | Write / verify Prettier and rustfmt formatting                 |
 | `pnpm dev:playground`                      | Sprint 02+    | Expo playground dev server — not created yet                   |
 | `pnpm playground:android`                  | Sprint 02+    | Build/run the Expo playground development build                |
 | `pnpm dev:fixtures`                        | Sprint 04+    | Local deterministic fixture HTTP API — not created yet         |

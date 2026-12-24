@@ -26,9 +26,9 @@ Useful commands:
 | -------------------- | ---------------------------------------------------------------- |
 | `pnpm dev:desktop`   | Run the Vite dev server and the native Tauri window              |
 | `pnpm dev:web`       | Preview the UI in a browser at `http://127.0.0.1:1420`           |
-| `pnpm check`         | Prettier check, ESLint, TypeScript and Rust fmt/clippy           |
+| `pnpm check`         | Prettier, rustfmt, ESLint, TypeScript and Clippy checks          |
 | `pnpm test`          | Vitest UI tests and Rust tests                                   |
-| `pnpm format`        | Format the repository with Prettier                              |
+| `pnpm format`        | Format the repository with Prettier and rustfmt                  |
 | `pnpm build:web`     | Type-check and build the frontend bundle                         |
 | `pnpm build:desktop` | Build the Tauri desktop binary and local bundles where supported |
 
@@ -47,7 +47,7 @@ See the root [README](README.md) for the complete command table.
 
 - **TypeScript:** strict mode is enabled, including `noUncheckedIndexedAccess` and `noUnusedParameters`. Prefer explicit types over `any` and use `import type` for type-only imports.
 - **React:** reuse the shared primitives in `apps/desktop/src/components/ui/` and the semantic design tokens in `apps/desktop/src/styles/index.css`. Do not hard-code colors or bypass the approved design system.
-- **Formatting and linting:** Prettier and ESLint are the source of truth. Run `pnpm format` and `pnpm check` before pushing.
+- **Formatting and linting:** Prettier, rustfmt, ESLint and Clippy are the source of truth. Run `pnpm format` and `pnpm check` before pushing.
 - **Rust:** run `pnpm rust:check` and `pnpm rust:test`. Keep Tauri capabilities minimal and backend logic testable without a desktop window.
 - **Data and privacy:** never commit real user data, credentials, tokens or machine-specific paths. Demo fixtures must stay fictional and redact sensitive-looking values.
 
