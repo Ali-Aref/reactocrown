@@ -3,6 +3,7 @@ import { pushToast } from "@/app/toast-store";
 import {
   fetchServerStatus,
   invokeDisconnectDevice,
+  invokeRenameDevice,
   invokeRotatePairingToken,
   invokeStartServer,
   invokeStopServer,
@@ -35,6 +36,7 @@ interface ConnectionState {
   stopServer: () => Promise<void>;
   rotatePairingToken: () => Promise<void>;
   disconnectDevice: (sessionId: string) => Promise<void>;
+  renameDevice: (identityKey: string, alias: string | null) => Promise<boolean>;
 }
 
 let bridgeInitialized = false;
@@ -196,6 +198,22 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
       const message = describeError(error, "The device could not be disconnected.");
       set({ bridgeError: message });
       pushToast({ title: "Disconnect failed", description: message, variant: "error" });
+    }
+  },
+
+  renameDevice: async (identityKey, alias) => {
+    if (!isDesktopBackend()) {
+      return false;
+    }
+    try {
+      const status = await invokeRenameDevice(identityKey, alias);
+      set({ status, mode: "desktop", bridgeError: null });
+      return true;
+    } catch (error) {
+      const message = describeError(error, "The local device alias could not be saved.");
+      set({ bridgeError: message });
+      pushToast({ title: "Rename failed", description: message, variant: "error" });
+      return false;
     }
   },
 }));

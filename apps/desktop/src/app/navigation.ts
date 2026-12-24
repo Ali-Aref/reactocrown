@@ -55,7 +55,6 @@ export const ROUTES: readonly RouteMeta[] = [
     group: "Workspace",
     icon: LayoutGrid,
     shortcut: "1",
-    upcomingSprint: 5,
     summary:
       "Live session metrics, device information, recent errors and failed requests for the selected application.",
   },

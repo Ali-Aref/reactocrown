@@ -6,6 +6,14 @@ import { useRouteStore } from "@/app/router";
 import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import {
+  effectiveDeviceName,
+  formatConnectionState,
+  resolveActiveLiveDevice,
+  resolveDeviceConnectionState,
+  resolveSelectedDeviceRecord,
+} from "@/features/devices/device-context";
 import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import type { ServerStatus } from "@/features/connection/connection-types";
 import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
@@ -114,8 +122,9 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
   const connectionMode = useConnectionStore((state) => state.mode);
   const serverStatus = useConnectionStore((state) => state.status);
   const serverView = serverStatusView(connectionMode, serverStatus, port);
-  const activeDevice =
-    serverStatus?.devices.find((device) => device.status === "connected") ?? null;
+  const selection = useActiveDeviceStore((state) => state.selection);
+  const activeDevice = resolveActiveLiveDevice(serverStatus, selection);
+  const selectedRecord = resolveSelectedDeviceRecord(serverStatus, selection);
   const logsContext = useLogsSelectionStore((state) => state.context);
   const storedContext = logsContext && !logsContext.isDemo ? logsContext : null;
   const workspaceLabel = activeDevice
@@ -124,21 +133,29 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
       ? storedContext.isLive
         ? "Live connection"
         : "Stored session"
-      : "Demo workspace";
+      : selectedRecord
+        ? "Disconnected device"
+        : "Demo workspace";
   const deviceTitle = activeDevice
-    ? activeDevice.name
+    ? effectiveDeviceName(activeDevice)
     : storedContext
       ? (storedContext.appName ?? "Stored session")
-      : "Demo device";
+      : selectedRecord
+        ? effectiveDeviceName(selectedRecord)
+        : "Demo device";
   const deviceSubtitle = activeDevice
     ? `${activeDevice.appName ?? "App not reported"} · ${activeDevice.platform ?? "Device"}`
     : storedContext
       ? `${storedContext.deviceName ?? "Device not reported"} · ${
           storedContext.platform ?? "platform not reported"
         }${storedContext.isLive ? "" : " · read-only"}`
-      : "Ledger Lantern (Demo) · Android";
+      : selectedRecord
+        ? `${selectedRecord.appName ?? "App not reported"} · ${formatConnectionState(
+            resolveDeviceConnectionState(selectedRecord, serverStatus),
+          )}`
+        : "Ledger Lantern (Demo) · Android";
   const deviceTooltip = activeDevice
-    ? `Devices & connection · ${activeDevice.name} (live)`
+    ? `Devices & connection · ${effectiveDeviceName(activeDevice)} (live)`
     : storedContext
       ? `Stored log session · ${storedContext.sessionId}`
       : "Devices & connection · Demo fixture";
@@ -264,7 +281,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
           aria-label="Open devices and connection"
           title={
             activeDevice
-              ? `Live device · ${activeDevice.name}`
+              ? `Active live device · ${effectiveDeviceName(activeDevice)}`
               : "Demo fixture device · fictional data"
           }
           className="flex h-[46px] w-full items-center gap-2 rounded-[4px] border border-border bg-surface px-2 text-left transition-colors duration-150 hover:border-border-strong hover:bg-surface-elevated"

@@ -475,7 +475,7 @@ function AboutSettings() {
           About
         </h2>
         <p className="text-[12px] leading-4 text-muted">
-          Application information for the Sprint 03 persistent Logs build.
+          Application information for the Sprint 05 multi-device Overview build.
         </p>
       </div>
 
@@ -496,7 +496,7 @@ function AboutSettings() {
         <FieldList
           fields={[
             { label: "Version", value: `v${__APP_VERSION__}`, mono: true },
-            { label: "Build stage", value: "Sprint 03 — persistent SQLite Logs inspector" },
+            { label: "Build stage", value: "Sprint 05 — multi-device status + real Overview" },
             {
               label: "Log storage",
               value: "Sanitized bounded logs in SQLite under the OS app-data directory",
@@ -612,7 +612,7 @@ export function SettingsPage() {
               </span>
             </div>
             <p className="mt-1 font-mono text-[10px] leading-[14px] text-muted">
-              Sprint 03 · loopback protocol v1 · SQLite logs
+              Sprint 05 · loopback protocol v1 · multi-device Overview
             </p>
           </div>
         </aside>

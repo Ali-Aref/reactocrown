@@ -9,6 +9,7 @@ import type {
   TimestampDisplayMode,
 } from "@/features/logs/log-types";
 import type { LogLevel } from "@/lib/technical";
+import { sessionDeviceLabel } from "@/features/devices/device-context";
 
 export const LOG_PAGE_SIZE = 250;
 export const LOG_NEWER_PAGE_SIZE = 500;
@@ -71,7 +72,7 @@ export function formatLogHeadline(session: LogSessionSummary | null, isDemo: boo
   const app = `${session.appName ?? "App not reported"}${
     session.appVersion ? ` ${session.appVersion}` : ""
   }`;
-  const device = session.deviceName ?? "Device not reported";
+  const device = sessionDeviceLabel(session);
   const platform = session.platform ?? "platform not reported";
   return `Runtime console · ${app} · ${device} · ${platform} · started ${formatFullTimestampMs(
     session.startedAtMs,
@@ -91,7 +92,7 @@ export function formatSessionOptionLabel(session: LogSessionSummary): string {
 
 export function relativeSessionDescription(session: LogSessionSummary): string {
   const app = session.appName ?? "Application not reported";
-  const device = session.deviceName ?? "Device not reported";
+  const device = sessionDeviceLabel(session);
   const platform = session.platform ?? "platform not reported";
   return `${app}${session.appVersion ? ` ${session.appVersion}` : ""} · ${device} · ${platform}`;
 }

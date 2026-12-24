@@ -716,3 +716,80 @@ async fn root_path_is_supported_as_an_alias_for_ws() {
     ));
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn ten_concurrent_clients_can_handshake_send_and_disconnect_independently() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut clients: Vec<(Client, String)> = Vec::new();
+    for index in 0..10u16 {
+        let mut client = connect(handle.port).await;
+        let mut hello = hello_message(&token);
+        if let ClientMessage::Hello { payload, .. } = &mut hello {
+            payload.client.device_id = Some(format!("smoke-device-{index}"));
+            payload.client.device_name = Some(format!("Synthetic Device {index}"));
+            payload.client.app_name = Some(format!("Synthetic App {index}"));
+        }
+        send_json(&mut client, &hello).await;
+        let session_id = match recv_server(&mut client).await {
+            ServerMessage::Welcome { payload, .. } => payload.session_id,
+            other => panic!("expected welcome, got {other:?}"),
+        };
+        send_json(
+            &mut client,
+            &batch_message(
+                &format!("batch-{index}"),
+                1,
+                vec![log_event(
+                    &format!("evt-{index}"),
+                    &format!("synthetic event from client {index}"),
+                )],
+                0,
+            ),
+        )
+        .await;
+        match recv_server(&mut client).await {
+            ServerMessage::Ack { payload, .. } => assert_eq!(payload.accepted, 1),
+            other => panic!("expected ack, got {other:?}"),
+        }
+        clients.push((client, session_id));
+    }
+
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.connected_devices, 10);
+    assert_eq!(snapshot.total_events, 10);
+    for (index, (_, session_id)) in clients.iter().enumerate() {
+        let device = snapshot
+            .devices
+            .iter()
+            .find(|device| &device.session_id == session_id)
+            .expect("device recorded");
+        assert_eq!(device.identity_key, format!("smoke-device-{index}"));
+        assert_eq!(device.name, format!("Synthetic Device {index}"));
+        assert_eq!(device.events_received, 1);
+    }
+
+    // Disconnect only one client; the remaining nine stay healthy.
+    let first_session = clients[0].1.clone();
+    assert!(handle.disconnect_device(&first_session));
+    expect_close(&mut clients[0].0).await;
+    wait_for(|| core.snapshot().connected_devices == 9).await;
+    for (client, _) in clients.iter_mut().skip(1).take(2) {
+        send_json(
+            client,
+            &ClientMessage::Ping {
+                v: PROTOCOL_VERSION,
+                id: format!("ping-{}", reactocrown_core::now_ms()),
+                timestamp: reactocrown_core::now_ms(),
+                payload: PingPayload::default(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_server(client).await,
+            ServerMessage::Pong { .. }
+        ));
+    }
+    assert_eq!(core.snapshot().connected_devices, 9);
+    handle.shutdown().await;
+}

@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Download, History, LoaderCircle, SearchX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
+import { releaseSessionQueries } from "@/app/query-client";
+import { useWorkspaceTargetStore } from "@/app/workspace-target-store";
 import { pushToast } from "@/app/toast-store";
 import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
 import { EmptyState } from "@/components/EmptyState";
@@ -18,6 +20,12 @@ import {
 import { Select, type SelectOption } from "@/components/ui/select";
 import { isDesktopBackend } from "@/features/connection/connection-ipc";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import {
+  resolveActiveLiveDevice,
+  resolveActiveStoredSession,
+  resolveDeviceIdentityKey,
+} from "@/features/devices/device-context";
 import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import type { LogSessionSummary } from "@/features/logs/log-types";
@@ -45,6 +53,11 @@ function liveSessionSummary(
 ): LogSessionSummary {
   return {
     sessionId: liveDevice.sessionId,
+    identityKey: liveDevice.identityKey ?? resolveDeviceIdentityKey(liveDevice),
+    deviceAlias: liveDevice.localAlias ?? null,
+    capabilities: liveDevice.capabilities,
+    deviceId: liveDevice.deviceId,
+    runtimeVersion: liveDevice.runtimeVersion,
     appName: liveDevice.appName,
     appVersion: liveDevice.appVersion,
     deviceName: liveDevice.deviceName ?? liveDevice.name,
@@ -62,12 +75,6 @@ function liveSessionSummary(
   };
 }
 
-function findLiveDevice(
-  status: ReturnType<typeof useConnectionStore.getState>["status"],
-): LiveDevice | null {
-  return status?.devices.find((device) => device.status === "connected") ?? null;
-}
-
 export function NetworkPage() {
   const isDesktop = isDesktopBackend();
   const queryClient = useQueryClient();
@@ -78,10 +85,17 @@ export function NetworkPage() {
   const updatePreferences = usePreferencesStore((state) => state.update);
   const status = useConnectionStore((state) => state.status);
   const liveNetworkRevision = useConnectionStore((state) => state.liveNetworkRevision);
-  const liveDevice = findLiveDevice(status);
+  const activeDeviceSelection = useActiveDeviceStore((state) => state.selection);
+  const activeSelectionKey = activeDeviceSelection
+    ? `${activeDeviceSelection.identityKey}|${activeDeviceSelection.sessionId ?? ""}`
+    : "auto";
+  const liveDevice = resolveActiveLiveDevice(status, activeDeviceSelection);
   const activeLiveSessionId = liveDevice?.sessionId ?? null;
+  const networkTarget = useWorkspaceTargetStore((state) => state.networkTarget);
+  const clearNetworkTarget = useWorkspaceTargetStore((state) => state.clearNetworkTarget);
 
   const [selection, setSelection] = useState("auto");
+  const [deepLinkRequestId, setDeepLinkRequestId] = useState<string | null>(null);
   const [pausedSessionId, setPausedSessionId] = useState<string | null>(null);
   const [clearRevision, setClearRevision] = useState(0);
   const [clearTargetSessionId, setClearTargetSessionId] = useState<string | null>(null);
@@ -98,6 +112,28 @@ export function NetworkPage() {
     retry: 1,
   });
   const refetchSessions = sessionsQuery.refetch;
+
+  const [handledActiveSelectionKey, setHandledActiveSelectionKey] = useState(activeSelectionKey);
+  const [handledNetworkTarget, setHandledNetworkTarget] = useState<typeof networkTarget>(null);
+  if (handledActiveSelectionKey !== activeSelectionKey) {
+    setHandledActiveSelectionKey(activeSelectionKey);
+    setSelection("auto");
+    setDeepLinkRequestId(null);
+    setClearTargetSessionId(null);
+    setPausedSessionId(null);
+  }
+  if (networkTarget && handledNetworkTarget !== networkTarget) {
+    setHandledNetworkTarget(networkTarget);
+    setSelection(networkTarget.sessionId === "demo-fixture" ? "demo" : networkTarget.sessionId);
+    setDeepLinkRequestId(networkTarget.requestId);
+    setClearTargetSessionId(null);
+    setPausedSessionId(null);
+  }
+  useEffect(() => {
+    if (networkTarget && handledNetworkTarget === networkTarget) {
+      clearNetworkTarget();
+    }
+  }, [networkTarget, handledNetworkTarget, clearNetworkTarget]);
 
   useEffect(() => {
     if (!isDesktop || !activeLiveSessionId) {
@@ -129,16 +165,32 @@ export function NetworkPage() {
     ...storedSessions.filter((session) => session.sessionId !== liveSummary?.sessionId),
   ];
 
+  const activeStoredForSelection = resolveActiveStoredSession(
+    mergedSessions,
+    liveDevice,
+    activeDeviceSelection,
+  );
   let resolvedValue: string | null = null;
   if (selection === "demo") {
     resolvedValue = "demo";
-  } else if (
-    selection !== "auto" &&
-    mergedSessions.some((session) => session.sessionId === selection)
-  ) {
-    resolvedValue = selection;
+  } else if (selection !== "auto") {
+    if (mergedSessions.some((session) => session.sessionId === selection)) {
+      resolvedValue = selection;
+    } else if (!sessionsQuery.isPending) {
+      if (activeLiveSessionId) {
+        resolvedValue = activeLiveSessionId;
+      } else if (mergedSessions[0]) {
+        resolvedValue = mergedSessions[0].sessionId;
+      } else if (!isDesktop) {
+        resolvedValue = "demo";
+      }
+    }
   } else if (activeLiveSessionId) {
     resolvedValue = activeLiveSessionId;
+  } else if (activeStoredForSelection) {
+    resolvedValue = activeStoredForSelection.sessionId;
+  } else if (activeDeviceSelection) {
+    resolvedValue = null;
   } else if (mergedSessions[0]) {
     resolvedValue = mergedSessions[0].sessionId;
   } else if (!isDesktop || workspace === "demo") {
@@ -296,7 +348,7 @@ export function NetworkPage() {
   const contextSessionId = selectedSession?.sessionId ?? null;
   const contextAppName = selectedSession?.appName ?? null;
   const contextAppVersion = selectedSession?.appVersion ?? null;
-  const contextDeviceName = selectedSession?.deviceName ?? null;
+  const contextDeviceName = selectedSession?.deviceAlias ?? selectedSession?.deviceName ?? null;
   const contextPlatform = selectedSession?.platform ?? null;
   const contextStartedAt = selectedSession?.startedAtMs ?? 0;
   const contextLogCount = selectedSession?.logCount ?? 0;
@@ -350,11 +402,20 @@ export function NetworkPage() {
     setSelectionContext,
   ]);
 
+  useEffect(() => {
+    if (!resolvedValue || resolvedValue === "demo" || resolvedValue === "demo-fixture") {
+      return;
+    }
+    return () => {
+      releaseSessionQueries(queryClient, resolvedValue, ["network", "network-detail", "overview"]);
+    };
+  }, [resolvedValue, queryClient]);
+
   const storageIssue =
     status?.storage && (!status.storage.ok || status.storage.error) ? status.storage : null;
 
   const body = (() => {
-    if (isDesktop && sessionsQuery.isPending && !activeLiveSessionId && selection === "auto") {
+    if (isDesktop && sessionsQuery.isPending && resolvedValue === null) {
       return (
         <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
@@ -362,7 +423,7 @@ export function NetworkPage() {
         </div>
       );
     }
-    if (isDesktop && sessionsQuery.isError && !activeLiveSessionId) {
+    if (isDesktop && sessionsQuery.isError && resolvedValue === null) {
       return (
         <EmptyState
           icon={AlertTriangle}
@@ -405,6 +466,7 @@ export function NetworkPage() {
     return (
       <NetworkWorkspace
         key={`${resolvedValue}-${clearRevision}`}
+        initialSelectedRequestId={deepLinkRequestId}
         session={selectedSession}
         isDemo={isDemo}
         isStorage={isStorage}

@@ -74,6 +74,10 @@ impl fmt::Display for PairingInfo {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSnapshot {
     pub session_id: String,
+    /// Stable identity derived from client metadata (`deviceId`, else
+    /// `deviceName|platform`, else `client.name|platform`). Reconnects keep the
+    /// identity key while each connection gets a fresh session ID.
+    pub identity_key: String,
     pub name: String,
     pub client_name: String,
     pub client_version: String,
@@ -121,6 +125,8 @@ pub struct HandshakeFailure {
 pub struct ConnectingClient {
     pub client_name: String,
     pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +232,28 @@ fn truncate_chars(value: &str, max: usize) -> (String, bool) {
         return (value.to_string(), false);
     }
     (value.chars().take(max).collect(), true)
+}
+
+/// Stable local device identity shared with `crates/storage` session metadata.
+/// Values are bounded and derived only from bounded handshake metadata.
+pub fn device_identity_key(metadata: &ClientMetadata) -> String {
+    let device_id = metadata
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let device_name = metadata
+        .device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let platform = metadata.platform.as_deref().map(str::trim).unwrap_or("");
+    let raw = match (device_id, device_name) {
+        (Some(id), _) => id.to_string(),
+        (None, Some(name)) => format!("{name}|{platform}"),
+        (None, None) => format!("{}|{}", metadata.name.trim(), platform),
+    };
+    truncate_chars(&raw, 256).0
 }
 
 impl Core {
@@ -380,6 +408,20 @@ impl Core {
         state.connecting = Some(ConnectingClient {
             client_name: truncate_chars(&client_name, 64).0,
             started_at_ms: now_ms(),
+            identity_key: None,
+        });
+        drop(state);
+        let _ = self.events.send(CoreEvent::StatusChanged);
+    }
+
+    /// Marks a validated hello as connecting while preserving the device
+    /// identity so the desktop can show a truthful "reconnecting" indicator.
+    pub fn set_connecting_metadata(&self, metadata: &ClientMetadata) {
+        let mut state = self.inner.lock().expect("core state lock");
+        state.connecting = Some(ConnectingClient {
+            client_name: truncate_chars(&metadata.name, 64).0,
+            started_at_ms: now_ms(),
+            identity_key: Some(device_identity_key(metadata)),
         });
         drop(state);
         let _ = self.events.send(CoreEvent::StatusChanged);
@@ -423,6 +465,7 @@ impl Core {
         }
         let now = now_ms();
         let session_id = new_session_id();
+        let identity_key = device_identity_key(&metadata);
         let display_name = metadata
             .device_name
             .clone()
@@ -430,6 +473,7 @@ impl Core {
             .unwrap_or_else(|| metadata.client_app_label());
         let device = DeviceSnapshot {
             session_id: session_id.clone(),
+            identity_key,
             name: display_name,
             client_name: metadata.name,
             client_version: metadata.version,
@@ -1465,5 +1509,124 @@ mod tests {
             .await
             .expect("still page");
         assert_eq!(still.rows.len(), 2);
+    }
+    #[test]
+    fn reconnect_keeps_identity_but_creates_a_new_session_scope() {
+        let core = Core::new();
+        let mut meta = metadata();
+        meta.device_id = Some("stable-device-1".to_string());
+        let (first_id, first, _) = core
+            .register_session(meta.clone(), vec![Capability::Logs])
+            .expect("first session");
+        assert_eq!(first.identity_key, "stable-device-1");
+        core.handle_batch(&first_id, batch(1, vec![log_event("evt-a", "first run")]))
+            .expect("first batch");
+        core.disconnect_session(&first_id)
+            .expect("disconnect first");
+
+        let (second_id, second, _) = core
+            .register_session(meta, vec![Capability::Logs, Capability::Network])
+            .expect("reconnect session");
+        assert_ne!(first_id, second_id);
+        assert_eq!(second.identity_key, first.identity_key);
+        assert_eq!(second.status, DeviceStatus::Connected);
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.connected_devices, 1);
+        let old = snapshot
+            .devices
+            .iter()
+            .find(|device| device.session_id == first_id)
+            .expect("old session kept for history");
+        assert_eq!(old.status, DeviceStatus::Disconnected);
+        assert!(old.disconnected_at_ms.is_some());
+        // Event IDs are scoped per session, so a new session may replay IDs.
+        let outcome = core
+            .handle_batch(&second_id, batch(1, vec![log_event("evt-a", "new run")]))
+            .expect("new session batch");
+        assert_eq!(outcome.accepted, 1);
+        assert!(core
+            .handle_batch(&first_id, batch(2, vec![log_event("evt-b", "late")]))
+            .is_err());
+    }
+
+    #[test]
+    fn ten_concurrent_clients_keep_isolated_scopes_and_counters() {
+        let core = Core::new();
+        let mut sessions = Vec::new();
+        for index in 0..10 {
+            let meta = ClientMetadata {
+                device_id: Some(format!("synthetic-device-{index}")),
+                device_name: Some(format!("Synthetic Pixel {index}")),
+                app_name: Some(format!("Synthetic App {index}")),
+                ..metadata()
+            };
+            let (session_id, device, _) = core
+                .register_session(meta, vec![Capability::Logs, Capability::Network])
+                .expect("register client");
+            assert_eq!(device.identity_key, format!("synthetic-device-{index}"));
+            sessions.push(session_id);
+        }
+        assert_eq!(core.snapshot().connected_devices, 10);
+        assert_eq!(
+            sessions.iter().collect::<HashSet<_>>().len(),
+            10,
+            "session IDs are unique"
+        );
+        for (index, session_id) in sessions.iter().enumerate() {
+            let outcome = core
+                .handle_batch(
+                    session_id,
+                    batch(
+                        1,
+                        vec![log_event("evt-shared-id", &format!("from {index}"))],
+                    ),
+                )
+                .expect("batch accepted");
+            assert_eq!(outcome.accepted, 1);
+        }
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.total_events, 10);
+        assert_eq!(snapshot.recent_logs.len(), 10);
+        for (index, session_id) in sessions.iter().enumerate() {
+            let device = snapshot
+                .devices
+                .iter()
+                .find(|device| &device.session_id == session_id)
+                .expect("device present");
+            assert_eq!(device.events_received, 1);
+            assert_eq!(device.dropped_reported, 0);
+            let preview = snapshot
+                .recent_logs
+                .iter()
+                .find(|log| &log.session_id == session_id)
+                .expect("preview per session");
+            assert_eq!(preview.message, format!("from {index}"));
+            assert_eq!(preview.device_name, format!("Synthetic Pixel {index}"));
+        }
+        core.disconnect_session(&sessions[0])
+            .expect("disconnect first");
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.connected_devices, 9);
+        // Other sessions continue accepting events.
+        let outcome = core
+            .handle_batch(
+                &sessions[1],
+                batch(2, vec![log_event("evt-other", "still alive")]),
+            )
+            .expect("other session works");
+        assert_eq!(outcome.accepted, 1);
+        assert!(core
+            .handle_batch(&sessions[0], batch(2, vec![log_event("evt-x", "rejected")]))
+            .is_err());
+    }
+
+    #[test]
+    fn connecting_metadata_exposes_identity_for_reconnect_indicator() {
+        let core = Core::new();
+        let meta = metadata();
+        core.set_connecting_metadata(&meta);
+        let connecting = core.snapshot().connecting.expect("connecting state");
+        assert_eq!(connecting.client_name, "@reactocrown/react-native");
+        assert_eq!(connecting.identity_key.as_deref(), Some("emulator-5554"));
     }
 }

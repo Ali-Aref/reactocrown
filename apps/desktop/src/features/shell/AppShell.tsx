@@ -5,6 +5,7 @@ import { useConnectionStore } from "@/features/connection/connection-store";
 import { DeviceDialog } from "@/features/devices/DeviceDialog";
 import { LogsPage } from "@/features/logs/LogsPage";
 import { NetworkPage } from "@/features/network/NetworkPage";
+import { OverviewPage } from "@/features/overview/OverviewPage";
 import { CommandPalette } from "@/features/palette/CommandPalette";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { Sidebar } from "@/features/shell/Sidebar";
@@ -15,7 +16,6 @@ import { UpcomingPage } from "@/features/upcoming/UpcomingPage";
 import { WelcomePage } from "@/features/welcome/WelcomePage";
 
 const UPCOMING_ROUTE_IDS = new Set([
-  "overview",
   "state",
   "storage",
   "queries",
@@ -29,6 +29,9 @@ function RouteContent() {
 
   if (route === "welcome") {
     return <WelcomePage />;
+  }
+  if (route === "overview") {
+    return <OverviewPage />;
   }
   if (route === "logs") {
     return <LogsPage />;

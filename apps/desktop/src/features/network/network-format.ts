@@ -2,6 +2,7 @@ import type { DemoRequest } from "@/features/demo/demo-data";
 import { formatFullTimestampMs } from "@/features/logs/log-format";
 import type { LogSessionSummary } from "@/features/logs/log-types";
 import type { NetworkDetail, NetworkRow } from "@/features/network/network-types";
+import { sessionDeviceLabel } from "@/features/devices/device-context";
 
 export const NETWORK_PAGE_SIZE = 250;
 export const NETWORK_NEWER_PAGE_SIZE = 500;
@@ -40,7 +41,7 @@ export function formatNetworkHeadline(session: LogSessionSummary | null, isDemo:
   const app = `${session.appName ?? "App not reported"}${
     session.appVersion ? ` ${session.appVersion}` : ""
   }`;
-  const device = session.deviceName ?? "Device not reported";
+  const device = sessionDeviceLabel(session);
   const platform = session.platform ?? "platform not reported";
   return `HTTP inspector · ${app} · ${device} (${platform})`;
 }

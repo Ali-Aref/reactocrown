@@ -5,7 +5,9 @@
 //! bridge. All values are exposed through explicit Tauri commands; the webview
 //! never receives filesystem, SQL or shell access.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use reactocrown_core::Core;
@@ -18,7 +20,7 @@ use reactocrown_server::{
 use reactocrown_storage::{
     ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
     LogSessionSummary, NetworkDetail, NetworkExportDocument, NetworkPage, NetworkQuery,
-    NetworkRequestExportDocument, Storage, StorageHealth,
+    NetworkRequestExportDocument, SessionOverview, Storage, StorageHealth,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -48,6 +50,14 @@ pub struct PairingStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    #[serde(flatten)]
+    pub device: DeviceSnapshot,
+    pub local_alias: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerStatus {
     pub state: ServerState,
     pub port: u16,
@@ -58,7 +68,7 @@ pub struct ServerStatus {
     pub error: Option<String>,
     pub suggested_port: Option<u16>,
     pub pairing: PairingStatus,
-    pub devices: Vec<DeviceSnapshot>,
+    pub devices: Vec<DeviceView>,
     pub connected_devices: usize,
     pub total_events: u64,
     pub total_dropped: u64,
@@ -133,6 +143,8 @@ pub struct ServerManager {
     runtime: Mutex<Runtime>,
     status_tx: broadcast::Sender<()>,
     server_version: String,
+    aliases: StdMutex<HashMap<String, String>>,
+    aliases_loaded: AtomicBool,
 }
 
 fn address_for(port: u16) -> String {
@@ -155,6 +167,21 @@ async fn find_suggested_port(current: u16) -> Option<u16> {
         }
     }
     None
+}
+
+fn sanitize_device_alias(alias: Option<String>) -> Option<String> {
+    let trimmed = alias?.trim().to_string();
+    let cleaned: String = trimmed
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let bounded: String = cleaned.trim().chars().take(64).collect();
+    let bounded = bounded.trim().to_string();
+    if bounded.is_empty() {
+        None
+    } else {
+        Some(bounded)
+    }
 }
 
 impl ServerManager {
@@ -185,6 +212,26 @@ impl ServerManager {
             }),
             status_tx,
             server_version: env!("CARGO_PKG_VERSION").to_string(),
+            aliases: StdMutex::new(HashMap::new()),
+            aliases_loaded: AtomicBool::new(false),
+        }
+    }
+
+    async fn ensure_aliases_loaded(&self) {
+        if self.aliases_loaded.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(storage) = &self.storage {
+            if let Ok(aliases) = storage.list_device_aliases().await {
+                if let Ok(mut map) = self.aliases.lock() {
+                    for entry in aliases {
+                        map.insert(entry.identity_key, entry.alias);
+                    }
+                }
+                self.aliases_loaded.store(true, Ordering::SeqCst);
+            }
+        } else {
+            self.aliases_loaded.store(true, Ordering::SeqCst);
         }
     }
 
@@ -195,6 +242,19 @@ impl ServerManager {
     fn build_status(&self, runtime: &Runtime) -> ServerStatus {
         let snapshot = self.core.snapshot();
         let pairing = self.core.pairing_info();
+        let aliases = self
+            .aliases
+            .lock()
+            .map(|map| map.clone())
+            .unwrap_or_default();
+        let devices = snapshot
+            .devices
+            .into_iter()
+            .map(|device| DeviceView {
+                local_alias: aliases.get(&device.identity_key).cloned(),
+                device,
+            })
+            .collect();
         ServerStatus {
             state: runtime.state,
             port: runtime.port,
@@ -208,7 +268,7 @@ impl ServerManager {
                 token: pairing.token,
                 expires_at_ms: pairing.expires_at_ms,
             },
-            devices: snapshot.devices,
+            devices,
             connected_devices: snapshot.connected_devices,
             total_events: snapshot.total_events,
             total_dropped: snapshot.total_dropped,
@@ -353,7 +413,51 @@ impl ServerManager {
         self.notify_status();
     }
 
+    pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
+        let storage = self.require_storage()?;
+        storage
+            .query_session_overview(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_device_alias(
+        &self,
+        identity_key: &str,
+        alias: Option<String>,
+    ) -> Result<ServerStatus, String> {
+        let identity_key = identity_key.trim();
+        if identity_key.is_empty() || identity_key.chars().count() > 256 {
+            return Err("Invalid device identity.".to_string());
+        }
+        let normalized = sanitize_device_alias(alias);
+        self.ensure_aliases_loaded().await;
+        if let Some(storage) = &self.storage {
+            storage
+                .set_device_alias(identity_key, normalized.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        {
+            let mut map = self
+                .aliases
+                .lock()
+                .map_err(|_| "Local device aliases are unavailable.".to_string())?;
+            match normalized {
+                Some(value) => {
+                    map.insert(identity_key.to_string(), value);
+                }
+                None => {
+                    map.remove(identity_key);
+                }
+            }
+        }
+        self.notify_status();
+        Ok(self.status().await)
+    }
+
     pub async fn status(&self) -> ServerStatus {
+        self.ensure_aliases_loaded().await;
         let runtime = self.runtime.lock().await;
         self.build_status(&runtime)
     }
@@ -613,6 +717,23 @@ pub async fn disconnect_device(
     manager: tauri::State<'_, Arc<ServerManager>>,
 ) -> Result<ServerStatus, String> {
     manager.disconnect_device(&session_id).await
+}
+
+#[tauri::command]
+pub async fn rename_device(
+    identity_key: String,
+    alias: Option<String>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    manager.set_device_alias(&identity_key, alias).await
+}
+
+#[tauri::command]
+pub async fn get_session_overview(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<SessionOverview, String> {
+    manager.get_session_overview(&session_id).await
 }
 
 #[tauri::command]
@@ -1250,5 +1371,105 @@ mod tests {
             .await
             .expect("clear network");
         assert_eq!(cleared.cleared, 1);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn aliases_and_overview_are_exposed_through_the_manager() {
+        use reactocrown_protocol::{
+            Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel,
+        };
+        use reactocrown_storage::StorageConfig;
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let manager = ServerManager::with_storage(Some(storage.clone()), None);
+        let (session_id, device, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Pixel 8".to_string()),
+                    device_id: Some("manager-identity".to_string()),
+                    app_name: Some("ReactoCrown Playground".to_string()),
+                    app_version: Some("0.1.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs, Capability::Network],
+            )
+            .expect("register");
+        assert_eq!(device.identity_key, "manager-identity");
+        manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::LogEntry {
+                        id: "evt-manager-overview".to_string(),
+                        timestamp: now_ms(),
+                        payload: LogEntryPayload {
+                            level: LogLevel::Error,
+                            message: "Manager overview error".to_string(),
+                            source: Some("manager/test".to_string()),
+                            args: None,
+                            stack: None,
+                        },
+                    }],
+                },
+            )
+            .expect("ingest overview log");
+        storage.flush().await.expect("flush");
+
+        let before = manager.status().await;
+        let listed = before
+            .devices
+            .iter()
+            .find(|device| device.device.session_id == session_id)
+            .expect("device listed");
+        assert!(listed.local_alias.is_none());
+
+        let renamed = manager
+            .set_device_alias("manager-identity", Some("Lab Phone".to_string()))
+            .await
+            .expect("rename");
+        let alias = renamed
+            .devices
+            .iter()
+            .find(|device| device.device.session_id == session_id)
+            .and_then(|device| device.local_alias.clone());
+        assert_eq!(alias.as_deref(), Some("Lab Phone"));
+        storage.flush().await.expect("flush alias");
+
+        let overview = manager
+            .get_session_overview(&session_id)
+            .await
+            .expect("overview");
+        assert_eq!(overview.log_total, 1);
+        assert_eq!(overview.log_levels.error, 1);
+        assert_eq!(overview.network_total, 0);
+        assert_eq!(overview.recent_errors.len(), 1);
+        assert_eq!(
+            overview.recent_errors[0].message_preview,
+            "Manager overview error"
+        );
+        assert_eq!(overview.session.device_alias.as_deref(), Some("Lab Phone"));
+
+        manager
+            .set_device_alias("manager-identity", Some("  ".to_string()))
+            .await
+            .expect("clear alias");
+        let cleared = manager.status().await;
+        assert!(cleared
+            .devices
+            .iter()
+            .find(|device| device.device.session_id == session_id)
+            .and_then(|device| device.local_alias.as_ref())
+            .is_none());
+        assert!(manager
+            .set_device_alias("", Some("Invalid".to_string()))
+            .await
+            .is_err());
     }
 }

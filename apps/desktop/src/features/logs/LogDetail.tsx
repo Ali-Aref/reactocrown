@@ -4,6 +4,7 @@ import { JsonView } from "@/components/JsonView";
 import { LevelBadge } from "@/components/TechnicalBadges";
 import { Button } from "@/components/ui/button";
 import type { LogDetail as LogDetailRecord, LogSessionSummary } from "@/features/logs/log-types";
+import { sessionDeviceLabel } from "@/features/devices/device-context";
 import { formatFullTimestampMs } from "@/features/logs/log-format";
 import { copyText } from "@/lib/clipboard";
 
@@ -78,7 +79,7 @@ export function LogDetail({
     !(Array.isArray(detail.args) && detail.args.length === 0);
   const deviceLabel = isDemo
     ? "Pixel 8 Emulator (fictional)"
-    : `${session?.deviceName ?? "Not reported"}${session?.platform ? ` · ${session.platform}` : ""}`;
+    : `${session ? sessionDeviceLabel(session) : "Not reported"}${session?.platform ? ` · ${session.platform}` : ""}`;
   const appLabel = isDemo
     ? "Ledger Lantern (Demo)"
     : `${session?.appName ?? "Not reported"}${session?.appVersion ? ` ${session.appVersion}` : ""}`;

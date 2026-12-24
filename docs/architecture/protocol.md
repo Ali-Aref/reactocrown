@@ -273,3 +273,30 @@ for Sprint 10 and are not part of the v1 wire catalogue yet.
   `code` for rejection codes) on terminal failure; `disconnect()` is idempotent
   and clears timers, sockets and the queue. Finished API signatures are
   documented here and remain subject to owner approval before npm publishing.
+
+## Device identity, reconnect and multi-client semantics (Sprint 05)
+
+Protocol v1 wire schemas are unchanged. The server derives a bounded
+`identityKey` from bounded handshake metadata (`deviceId`, else
+`deviceName|platform`, else `client.name|platform`) and exposes it in desktop
+status only; it is metadata, never authorization.
+
+- Every successful handshake receives a fresh server-authoritative `sessionId`.
+  A reconnect under the same `identityKey` therefore creates a new session
+  scope; the previous session remains a disconnected historical record and
+  event/request data is not merged across session IDs. `welcome.resume` stays
+  `false`.
+- Event-ID deduplication, SQLite session scope, preview logs and network
+  request correlation are all per session. Reusing an event ID in a new
+  session is allowed; duplicates within one session are rejected from storage.
+- Multiple concurrent authenticated clients are isolated. `disconnect_device`
+  cancels only the named connection/session; other connections keep working.
+  Rotating the pairing credential invalidates future handshakes while existing
+  connections remain open until disconnected.
+- While a validated hello is being authorized, status may include a bounded
+  `connecting` record (client name, start time, derived identity key) so the
+  desktop can show a truthful reconnecting indicator when the identity matches
+  a previously disconnected device.
+- Capabilities reported in `control.hello` remain per connection metadata and
+  are surfaced in device rows and Overview; unsupported/unreported integrations
+  are displayed as unavailable rather than emulated.

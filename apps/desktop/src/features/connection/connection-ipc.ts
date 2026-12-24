@@ -32,6 +32,13 @@ export async function invokeDisconnectDevice(sessionId: string): Promise<ServerS
   return invoke<ServerStatus>("disconnect_device", { sessionId });
 }
 
+export async function invokeRenameDevice(
+  identityKey: string,
+  alias: string | null,
+): Promise<ServerStatus> {
+  return invoke<ServerStatus>("rename_device", { identityKey, alias });
+}
+
 export async function subscribeLive(onUpdate: (update: LiveUpdate) => void): Promise<() => void> {
   const channel = new Channel<LiveUpdate>();
   channel.onmessage = onUpdate;

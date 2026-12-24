@@ -4,6 +4,13 @@ import { Kbd } from "@/components/ui/kbd";
 import { Logo } from "@/components/Logo";
 import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import {
+  effectiveDeviceName,
+  resolveActiveLiveDevice,
+  resolveDeviceIdentityKey,
+  resolveSelectedDeviceRecord,
+} from "@/features/devices/device-context";
 import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import { WindowControls } from "@/features/shell/WindowControls";
 import { useWindowControls } from "@/features/shell/use-window-controls";
@@ -15,16 +22,19 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const serverStatus = useConnectionStore((state) => state.status);
   const { isTauri, toggleMaximize } = useWindowControls();
   const isWelcome = route === "welcome";
-  const activeDevice =
-    serverStatus?.devices.find((device) => device.status === "connected") ?? null;
+  const selection = useActiveDeviceStore((state) => state.selection);
+  const activeDevice = resolveActiveLiveDevice(serverStatus, selection);
+  const selectedRecord = resolveSelectedDeviceRecord(serverStatus, selection);
   const logsContext = useLogsSelectionStore((state) => state.context);
   const showLogsContext =
     (route === "logs" || route === "network-requests") && logsContext !== null;
 
   let workspaceLabel = activeDevice ? "Live session" : "Demo workspace";
   let contextLabel = activeDevice
-    ? `${activeDevice.appName ?? activeDevice.name} · ${activeDevice.name}`
-    : "Demo fixture (fictional)";
+    ? `${activeDevice.appName ?? effectiveDeviceName(activeDevice)} · ${effectiveDeviceName(activeDevice)}`
+    : selectedRecord
+      ? `${selectedRecord.appName ?? effectiveDeviceName(selectedRecord)} · ${effectiveDeviceName(selectedRecord)} (disconnected)`
+      : "Demo fixture (fictional)";
   if (showLogsContext && logsContext) {
     workspaceLabel = logsContext.isDemo
       ? "Demo workspace"
@@ -52,15 +62,37 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
     connectionLabel = "Bridge unavailable";
     connectionTitle = "The desktop IPC bridge is unavailable.";
   } else if (serverStatus?.state === "running") {
-    if (activeDevice) {
+    const connectingIdentity = serverStatus.connecting?.identityKey ?? null;
+    const reconnectingDevice = connectingIdentity
+      ? (serverStatus.devices.find(
+          (device) =>
+            device.status === "disconnected" &&
+            resolveDeviceIdentityKey(device) === connectingIdentity,
+        ) ?? null)
+      : null;
+    if (reconnectingDevice) {
+      connectionTone = "warning";
+      connectionLabel = `Reconnecting ${effectiveDeviceName(reconnectingDevice)}`;
+      connectionTitle =
+        "The client is completing a new authenticated handshake; a reconnect creates a new session.";
+    } else if (serverStatus.connecting) {
+      connectionTone = "warning";
+      connectionLabel = `Connecting ${serverStatus.connecting.clientName}`;
+      connectionTitle = "A client is completing the authenticated handshake.";
+    } else if (activeDevice) {
       connectionTone = "success";
       connectionLabel =
         serverStatus.connectedDevices === 1
-          ? `${activeDevice.name} connected`
+          ? `${effectiveDeviceName(activeDevice)} connected`
           : `${serverStatus.connectedDevices} devices connected`;
       connectionTitle = activeDevice.appName
         ? `${activeDevice.appName} · ${activeDevice.platform ?? "platform not reported"}`
-        : activeDevice.name;
+        : effectiveDeviceName(activeDevice);
+    } else if (selectedRecord) {
+      connectionTone = "muted";
+      connectionLabel = "Device disconnected";
+      connectionTitle =
+        "The selected device is disconnected. Reconnect it or clear the active context.";
     } else {
       connectionTone = "warning";
       connectionLabel = "Waiting for device";

@@ -9,9 +9,9 @@ use tauri::Manager;
 use server_manager::{
     clear_session_logs, clear_session_network, disconnect_device, export_network_request,
     export_session_logs, export_session_network, get_log_detail, get_network_request_detail,
-    get_server_status, get_storage_health, list_log_sessions, query_logs, query_network,
-    rotate_pairing_token, set_network_preservation, start_server, stop_server, subscribe_live,
-    ServerManager,
+    get_server_status, get_session_overview, get_storage_health, list_log_sessions, query_logs,
+    query_network, rename_device, rotate_pairing_token, set_network_preservation, start_server,
+    stop_server, subscribe_live, ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -54,6 +54,8 @@ pub fn run() {
             stop_server,
             rotate_pairing_token,
             disconnect_device,
+            rename_device,
+            get_session_overview,
             subscribe_live,
             get_storage_health,
             list_log_sessions,

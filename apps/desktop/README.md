@@ -4,17 +4,21 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 04 adds the Network Requests inspector backed by opt-in reversible
-fetch/XMLHttpRequest/Axios instrumentation in the SDK, bounded SQLite network
-metadata/detail storage, live pause/resume, sorting, resizable/visibility
-columns, lazy Overview/Headers/Payload/Response/Timing detail, sanitized cURL
-and JSON exports, request preservation preference and a deterministic loopback
-fixture HTTP API (`pnpm dev:fixtures`). Sprint 03's SQLite log storage, Logs
-inspector and console interception remain. Device switching/Overview, further
-inspectors and sessions arrive in later sprints; see the
+Sprint 05 adds stable multi-device identity and the active-device switcher /
+management dialog (switch, local alias rename, disconnect, revoke future
+pairing, connection details, reconnect state, capability indicators), SQLite
+migration 3 for local aliases, typed Overview aggregates from local SQLite,
+the real Overview screen (metrics, application info, request activity, severity
+and HTTP status charts, recent errors/failed requests with deep links into the
+correct Logs/Network session) and synthetic multi-client test tooling
+(`pnpm dev:clients`) plus playground Instance A/B profiles. Sprint 04's Network
+Requests inspector, Network capture and fixture HTTP API (`pnpm dev:fixtures`)
+and Sprint 03's SQLite logs/Logs inspector remain. Further inspectors and the
+Sessions library arrive in later sprints; see the
 [MVP plan](../../docs/plans/project-plan.md),
-[protocol contract](../../docs/architecture/protocol.md) and
-[log storage architecture](../../docs/architecture/log-storage.md).
+[protocol contract](../../docs/architecture/protocol.md),
+[multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
+and [log storage architecture](../../docs/architecture/log-storage.md).
 
 ## Stack
 
@@ -31,8 +35,9 @@ inspectors and sessions arrive in later sprints; see the
 - `src/app/` — entry routing, providers, preferences store and toasts.
 - `src/components/` — shared UI primitives in `ui/` plus reusable presentation
   components.
-- `src/features/` — feature modules such as shell, welcome, logs, network,
-  settings, connection, devices, palette, demo fixtures and upcoming screens.
+- `src/features/` — feature modules such as shell, welcome, overview, logs,
+  network, settings, connection, devices, palette, demo fixtures and upcoming
+  screens.
 - `src/lib/` — formatting, theme, preferences schema, platform helpers and
   clipboard utilities.
 - `src/styles/index.css` — approved dark/light semantic design tokens and the
@@ -43,8 +48,9 @@ inspectors and sessions arrive in later sprints; see the
   `server_manager.rs` (server lifecycle, pairing rotation, live channel bridge,
   SQLite storage lifecycle and log/export commands) and commands
   `get_server_status`, `start_server`, `stop_server`,
-  `rotate_pairing_token`, `disconnect_device`, `subscribe_live`,
-  `get_storage_health`, `list_log_sessions`, `query_logs`, `get_log_detail`,
+  `rotate_pairing_token`, `disconnect_device`, `rename_device`,
+  `get_session_overview`, `subscribe_live`, `get_storage_health`,
+  `list_log_sessions`, `query_logs`, `get_log_detail`,
   `clear_session_logs`, `export_session_logs`, `query_network`,
   `get_network_request_detail`, `clear_session_network`,
   `export_session_network`, `export_network_request`,
@@ -72,6 +78,7 @@ pnpm test:sdk                                 # Protocol/SDK package tests
 pnpm test:contracts                           # TS + Rust shared protocol fixtures
 pnpm test:integration                         # Real TS SDK ↔ Rust loopback server
 pnpm dev:fixtures                             # Loopback fixture HTTP API on 127.0.0.1:7070
+pnpm dev:clients -- --token <credential>      # Synthetic multi-client device simulator
 pnpm rust:test                                # Rust workspace tests
 pnpm check                                    # Formatting, lint, types and Rust checks
 ```

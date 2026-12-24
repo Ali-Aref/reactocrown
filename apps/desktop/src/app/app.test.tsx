@@ -220,7 +220,8 @@ describe("ReactoCrown app integration", () => {
 
     await user.keyboard("{Control>}1{/Control}");
     await screen.findByRole("heading", { name: "Overview" });
-    expect(screen.getByText("Overview arrives in Sprint 05")).toBeInTheDocument();
+    expect(screen.getByText("Total logs")).toBeInTheDocument();
+    expect(screen.getByText("Demo fixture")).toBeInTheDocument();
     expect(screen.queryByTestId("logs-table")).not.toBeInTheDocument();
     await user.keyboard("{Control>}3{/Control}");
     await screen.findByRole("heading", { name: "Network Requests" });

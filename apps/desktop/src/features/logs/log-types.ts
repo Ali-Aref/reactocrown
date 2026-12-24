@@ -87,6 +87,11 @@ export interface LogSessionSummary {
   droppedReported: number;
   lastLogAtMs: number | null;
   lastNetworkAtMs: number | null;
+  identityKey?: string | null;
+  deviceAlias?: string | null;
+  capabilities?: string[];
+  deviceId?: string | null;
+  runtimeVersion?: string | null;
 }
 
 export interface ClearLogsResult {

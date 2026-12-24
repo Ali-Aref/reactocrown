@@ -3,6 +3,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDesktopQueryClient } from "@/app/query-client";
+import { useWorkspaceTargetStore } from "@/app/workspace-target-store";
+import {
+  resetActiveDeviceStoreForTests,
+  useActiveDeviceStore,
+} from "@/features/devices/active-device-store";
 import { Toaster } from "@/app/Toaster";
 import { useToastStore } from "@/app/toast-store";
 import type * as ConnectionIpcModule from "@/features/connection/connection-ipc";
@@ -239,6 +244,8 @@ function rowsInTable(): HTMLElement[] {
 beforeEach(() => {
   vi.clearAllMocks();
   resetConnectionStoreForTests();
+  resetActiveDeviceStoreForTests();
+  useWorkspaceTargetStore.setState({ logTarget: null, networkTarget: null });
   useToastStore.setState({ toasts: [] });
   window.localStorage.clear();
   seedHydratedPreferences({ workspace: "welcome" });
@@ -534,5 +541,53 @@ describe("NetworkPage persisted capture", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Open demo fixture" }));
     expect(await screen.findByText("Demo fixture")).toBeInTheDocument();
+  });
+  it("opens a targeted Network request from Overview and resets on active device switch", async () => {
+    const histA = makeSession({ sessionId: "sess_a", identityKey: "dev-a", networkCount: 3 });
+    const histB = makeSession({
+      sessionId: "sess_b",
+      identityKey: "dev-b",
+      appName: "Other App",
+      networkCount: 1,
+    });
+    seedConnectionForTests({ mode: "desktop", status: makeStatus() });
+    const rowB = makeRow(22, {
+      sessionId: "sess_b",
+      requestId: "req-target",
+      url: "http://127.0.0.1:7070/v1/target-b",
+    });
+    mocks.fetchLogSessions.mockResolvedValue([histA, histB]);
+    mocks.fetchNetworkPage.mockImplementation(async (query: NetworkQuery) => {
+      if (query.sessionId === "sess_b") {
+        return makePage([rowB], { sessionId: "sess_b" });
+      }
+      return makePage([makeRow(1, { sessionId: "sess_a" })], { sessionId: "sess_a" });
+    });
+    mocks.fetchNetworkDetail.mockImplementation(async (sessionId: string, requestId: string) => {
+      if (sessionId === "sess_b" && requestId === "req-target") {
+        return makeDetail(rowB);
+      }
+      return null;
+    });
+    useWorkspaceTargetStore.getState().openNetwork({
+      sessionId: "sess_b",
+      requestId: "req-target",
+    });
+    renderNetworkPage();
+
+    expect(await screen.findByText("/v1/target-b")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mocks.fetchNetworkDetail).toHaveBeenCalledWith("sess_b", "req-target");
+    });
+    expect(useWorkspaceTargetStore.getState().networkTarget).toBeNull();
+
+    act(() => {
+      useActiveDeviceStore.getState().selectDevice({
+        identityKey: "dev-a",
+        sessionId: "sess_a",
+      });
+    });
+    expect(await screen.findByText("/v1/tasks/1?token=[redacted]")).toBeInTheDocument();
+    expect(screen.queryByText("/v1/target-b")).not.toBeInTheDocument();
   });
 });

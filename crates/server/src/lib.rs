@@ -582,7 +582,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         }
     };
 
-    state.core.set_connecting_client(hello.client.name.clone());
+    state.core.set_connecting_metadata(&hello.client);
     if let Err(rejection) = state.core.authorize_pairing(&hello.pairing_token) {
         state
             .core

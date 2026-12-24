@@ -1,4 +1,4 @@
-# Desktop shell architecture (through Sprint 04)
+# Desktop shell architecture (through Sprint 05)
 
 ## Runtime shape
 
@@ -11,7 +11,8 @@ Tauri window (native OS WebView)
         └── Tauri commands + Channel<LiveUpdate>
               ├── load_preferences / save_preferences
               ├── get_server_status / start_server / stop_server /
-              │   rotate_pairing_token / disconnect_device / subscribe_live
+              │   rotate_pairing_token / disconnect_device / rename_device /
+              │   subscribe_live / get_session_overview
               └── list_log_sessions / query_logs / get_log_detail /
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
@@ -44,8 +45,8 @@ and security contract is in [protocol.md](protocol.md).
   preferences file and `server_manager.rs`. The manager auto-starts the server
   on the saved port during Tauri setup, reports structured status (running,
   stopped, port in use with a free-port suggestion, error), rotates the pairing
-  token, disconnects one device and forwards coalesced live status/log updates
-  through a Tauri `Channel`. `src/preferences.rs` validates and clamps every
+  token, disconnects one device, stores local display aliases and forwards
+  coalesced live status/log/network triggers through a Tauri `Channel`. `src/preferences.rs` validates and clamps every
   value, rejects malformed/oversized/future-schema files with safe messages,
   writes atomically via a temporary file and restricts the file to `0600` on
   Unix.
@@ -145,6 +146,45 @@ preferences store). It supports:
 | Native window smoke       | Sprint 01 report                               | Tauri release/dev binary launch on Linux                                                      |
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
+
+## Sprint 05 multi-device and Overview boundaries
+
+- **Core identity:** each registered session carries a bounded stable
+  `identityKey` derived from handshake metadata (`deviceId` else
+  `deviceName|platform` else `client.name|platform`). Reconnecting creates a
+  new session scope under the same identity; the old session remains
+  disconnected/read-only. Connecting handshakes expose their derived identity
+  key for a truthful reconnecting indicator.
+- **Storage migration 3:** adds `device_aliases(identity_key, alias,
+updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
+  summaries join identity key, alias, capabilities, device ID and runtime
+  version. `query_session_overview` returns bounded, metadata-only aggregates
+  plus <=8 recent errors, <=8 recent failed requests and 30x1-minute activity
+  buckets in one worker command. Payload bodies are never loaded by Overview.
+- **IPC (`server_manager.rs`):** adds `rename_device(identityKey, alias)` (64
+  char trimmed/collapsed alias; empty clears; persisted + in-memory map loaded
+  lazily from storage) and `get_session_overview(sessionId)`. Device status DTO
+  flattens the core snapshot and adds `localAlias`. No raw SQL/filesystem is
+  exposed, and pairing token rotation remains separate from disconnect.
+- **Frontend stores:** `features/devices/active-device-store.ts` holds only an
+  explicit `{ identityKey, sessionId } | null` selection; `device-context.ts`
+  resolves active live/stored devices, aliases, reconnect state and capability
+  indicators. Sidebar/Title/Status bars, Device dialog, Logs, Network Requests
+  and Overview all follow the shared selection. When leaving a session,
+  `releaseSessionQueries` cancels/removes bounded session-scoped query caches.
+- **Overview UI:** `features/overview/` renders real SQLite aggregates and
+  fixture-derived demo metrics; recent error/request rows navigate via a
+  one-shot workspace target store to the correct Logs/Network stored session
+  and selected detail. Device dialog supports switch, local rename, disconnect,
+  credential rotation (revoke future pairing), details and explicit unavailable
+  capability indicators.
+- **Test tooling:** `tools/synthetic-clients/clients.mjs` (`pnpm dev:clients`)
+  provides 1–10 deterministic protocol clients with distinct identities/logs/
+  network events; playground has Instance A/B profile metadata for two device
+  instances. See [devices-overview.md](devices-overview.md).
+- Still later sprint scope: state/storage/queries/navigation/commands
+  inspectors (06–10), full Sessions library/import/rename (11), settings/
+  privacy/LAN controls (12), packaging/benchmarks (13).
 
 ## Sprint 04 network capture boundaries
 

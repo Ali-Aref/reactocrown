@@ -11,6 +11,8 @@ export type LiveDeviceStatus = "connected" | "disconnected";
 
 export interface LiveDevice {
   sessionId: string;
+  identityKey?: string;
+  localAlias?: string | null;
   name: string;
   clientName: string;
   clientVersion: string;
@@ -39,6 +41,7 @@ export interface LiveHandshakeFailure {
 export interface ConnectingClient {
   clientName: string;
   startedAtMs: number;
+  identityKey?: string | null;
 }
 
 export interface StorageHealth {

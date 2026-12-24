@@ -21,6 +21,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Select, type SelectOption } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import type { LiveDevice, StorageHealth } from "@/features/connection/connection-types";
+import { effectiveDeviceName, sessionDeviceLabel } from "@/features/devices/device-context";
 import { DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { getDemoNetworkSummary } from "@/features/demo/demo-filters";
 import type { LogSessionSummary } from "@/features/logs/log-types";
@@ -188,6 +189,7 @@ interface NetworkViewState {
 }
 
 export interface NetworkWorkspaceProps {
+  initialSelectedRequestId?: string | null;
   session: LogSessionSummary | null;
   isDemo: boolean;
   isStorage: boolean;
@@ -208,6 +210,7 @@ export interface NetworkWorkspaceProps {
 }
 
 export function NetworkWorkspace({
+  initialSelectedRequestId = null,
   session,
   isDemo,
   isStorage,
@@ -237,8 +240,8 @@ export function NetworkWorkspace({
   const [sortBy, setSortBy] = useState<NetworkSortField>("time");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
 
-  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(() =>
-    isDemo ? "demo-req-006" : null,
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(
+    () => initialSelectedRequestId ?? (isDemo ? "demo-req-006" : null),
   );
   const [selectedRow, setSelectedRow] = useState<NetworkRow | null>(null);
 
@@ -737,7 +740,7 @@ export function NetworkWorkspace({
     : live
       ? paused
         ? "Paused · capture continues locally"
-        : `Live · ${liveDevice?.name ?? session?.deviceName ?? "device"} · persisted locally`
+        : `Live · ${liveDevice ? effectiveDeviceName(liveDevice) : sessionDeviceLabel(session)} · persisted locally`
       : "Historical session · read-only";
   const sourceLabel = isDemo
     ? "Fixture totals"
@@ -782,7 +785,7 @@ export function NetworkWorkspace({
         <EmptyState
           icon={SearchX}
           title="No requests captured yet"
-          description={`${liveDevice?.name ?? session?.deviceName ?? "The device"} is connected. Requests appear here after the SDK instruments fetch or XMLHttpRequest.${
+          description={`${liveDevice ? effectiveDeviceName(liveDevice) : sessionDeviceLabel(session) === "Device not reported" ? "The device" : sessionDeviceLabel(session)} is connected. Requests appear here after the SDK instruments fetch or XMLHttpRequest.${
             preserveRequests ? "" : " Request preservation is currently turned off."
           }`}
         />

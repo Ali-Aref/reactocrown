@@ -18,6 +18,12 @@ import { Input } from "@/components/ui/input";
 import { LevelBadge } from "@/components/TechnicalBadges";
 import { useConnectionStore } from "@/features/connection/connection-store";
 import type { LiveDevice, ServerStatus } from "@/features/connection/connection-types";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import {
+  effectiveDeviceName,
+  resolveActiveLiveDevice,
+  resolveDeviceIdentityKey,
+} from "@/features/devices/device-context";
 import {
   deviceSummary,
   formatCapabilities,
@@ -154,22 +160,23 @@ function LiveLogRows({
 
 function ConnectedBody({
   devices,
+  activeDevice,
   liveLogs,
 }: {
   devices: LiveDevice[];
+  activeDevice: LiveDevice;
   liveLogs: ReturnType<typeof useConnectionStore.getState>["liveLogs"];
 }) {
-  const first = devices[0]!;
-  const capabilities = Array.from(new Set(devices[0]?.capabilities ?? []));
+  const capabilities = Array.from(new Set(activeDevice.capabilities));
   return (
     <>
       <div className="-mt-1 pl-[44px] font-mono text-[11px] leading-4 text-muted">
-        {deviceSummary(first)}
+        {deviceSummary(activeDevice)}
       </div>
       <p className="pl-[44px] text-[11px] leading-4 text-muted">
         Capabilities reported: {formatCapabilities(capabilities)}
         {devices.length > 1
-          ? ` · ${devices.length - 1} more device${devices.length > 2 ? "s" : ""} connected`
+          ? ` · ${devices.length - 1} more device${devices.length > 2 ? "s" : ""} connected · switch active device in Devices & connection`
           : ""}
       </p>
       <LiveLogRows logs={liveLogs} />
@@ -250,6 +257,7 @@ export function ConnectionStatusCard() {
   const status = useConnectionStore((state) => state.status);
   const bridgeError = useConnectionStore((state) => state.bridgeError);
   const liveLogs = useConnectionStore((state) => state.liveLogs);
+  const activeSelection = useActiveDeviceStore((state) => state.selection);
   const restartServer = useConnectionStore((state) => state.restartServer);
   const navigate = useRouteStore((state) => state.navigate);
   const [now, setNow] = useState(() => Date.now());
@@ -360,30 +368,45 @@ export function ConnectionStatusCard() {
 
   const connectedDevices = status.devices.filter((device) => device.status === "connected");
   if (connectedDevices.length > 0) {
-    const first = connectedDevices[0]!;
+    const activeDevice = resolveActiveLiveDevice(status, activeSelection) ?? connectedDevices[0]!;
     return (
       <StatusCardShell
         tone="success"
         icon={<Monitor className="size-[17px]" strokeWidth={1.75} />}
         title={
           connectedDevices.length === 1
-            ? `${first.name} connected`
+            ? `${effectiveDeviceName(activeDevice)} connected`
             : `${connectedDevices.length} devices connected`
         }
         badge={<StatusBadge tone="success">Connected</StatusBadge>}
       >
-        <ConnectedBody devices={connectedDevices} liveLogs={liveLogs} />
+        <ConnectedBody devices={connectedDevices} activeDevice={activeDevice} liveLogs={liveLogs} />
       </StatusCardShell>
     );
   }
 
   if (status.connecting) {
+    const reconnectingDevice = status.connecting.identityKey
+      ? status.devices.find(
+          (device) =>
+            device.status === "disconnected" &&
+            resolveDeviceIdentityKey(device) === status.connecting?.identityKey,
+        )
+      : undefined;
     return (
       <StatusCardShell
         tone="warning"
         icon={<LoaderCircle className="size-[17px] motion-safe:animate-spin" strokeWidth={1.75} />}
-        title={`Connecting to ${status.connecting.clientName}…`}
-        badge={<StatusBadge tone="warning">Connecting</StatusBadge>}
+        title={
+          reconnectingDevice
+            ? `Reconnecting ${effectiveDeviceName(reconnectingDevice)}…`
+            : `Connecting to ${status.connecting.clientName}…`
+        }
+        badge={
+          <StatusBadge tone="warning">
+            {reconnectingDevice ? "Reconnecting" : "Connecting"}
+          </StatusBadge>
+        }
       >
         <p className="pl-[44px] font-mono text-[11px] leading-4 text-muted">
           Handshake started at {formatClockFromMs(status.connecting.startedAtMs)}.

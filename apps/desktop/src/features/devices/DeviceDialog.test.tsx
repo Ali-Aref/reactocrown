@@ -6,6 +6,10 @@ import { useRouteStore } from "@/app/router";
 import { useToastStore } from "@/app/toast-store";
 import { DeviceDialog } from "@/features/devices/DeviceDialog";
 import {
+  resetActiveDeviceStoreForTests,
+  useActiveDeviceStore,
+} from "@/features/devices/active-device-store";
+import {
   resetConnectionStoreForTests,
   seedConnectionForTests,
 } from "@/features/connection/connection-store";
@@ -17,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   invokeStopServer: vi.fn(),
   invokeStartServer: vi.fn(),
   invokeDisconnectDevice: vi.fn(),
+  invokeRenameDevice: vi.fn(),
   invokeRotatePairingToken: vi.fn(),
 }));
 
@@ -28,6 +33,7 @@ vi.mock("@/features/connection/connection-ipc", async (importOriginal) => {
     invokeStopServer: (...args: unknown[]) => mocks.invokeStopServer(...args),
     invokeStartServer: (...args: unknown[]) => mocks.invokeStartServer(...args),
     invokeDisconnectDevice: (...args: unknown[]) => mocks.invokeDisconnectDevice(...args),
+    invokeRenameDevice: (...args: unknown[]) => mocks.invokeRenameDevice(...args),
     invokeRotatePairingToken: (...args: unknown[]) => mocks.invokeRotatePairingToken(...args),
   };
 });
@@ -87,6 +93,7 @@ describe("DeviceDialog with live desktop state", () => {
     vi.clearAllMocks();
     useToastStore.setState({ toasts: [] });
     resetConnectionStoreForTests();
+    resetActiveDeviceStoreForTests();
     useRouteStore.setState({ route: "logs" });
     seedHydratedPreferences({ workspace: "demo", port: 9090 });
   });
@@ -149,6 +156,96 @@ describe("DeviceDialog with live desktop state", () => {
     await waitFor(() => expect(mocks.invokeDisconnectDevice).toHaveBeenCalledWith("sess_live_1"));
     expect(await screen.findByText(/disconnected at/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Disconnect Pixel 10a" })).not.toBeInTheDocument();
+  });
+
+  it("switches active device context and closes the management dialog", async () => {
+    const user = userEvent.setup();
+    const second = makeDevice({
+      sessionId: "sess_live_2",
+      identityKey: "device-two",
+      name: "Pixel 10b",
+      deviceName: "Pixel 10b",
+      deviceId: "RZSECOND",
+      appName: "Second App",
+    });
+    const first = makeDevice({ identityKey: "device-one" });
+    seedConnectionForTests({
+      mode: "desktop",
+      status: makeStatus({ devices: [first, second], connectedDevices: 2 }),
+    });
+    const onOpenChange = vi.fn();
+    render(<DeviceDialog open onOpenChange={onOpenChange} />);
+    expect(screen.getByText("Active")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Switch to Pixel 10b" }));
+    expect(useActiveDeviceStore.getState().selection).toEqual({
+      identityKey: "device-two",
+      sessionId: "sess_live_2",
+    });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("renames a device locally, explains capabilities and shows reconnecting/disconnected details", async () => {
+    const user = userEvent.setup();
+    const device = makeDevice({
+      identityKey: "device-one",
+      runtimeVersion: null,
+      capabilities: ["logs", "network"],
+    });
+    const renamed = makeDevice({
+      identityKey: "device-one",
+      localAlias: "QA Phone",
+    });
+    seedConnectionForTests({
+      mode: "desktop",
+      status: makeStatus({ devices: [device], connectedDevices: 1 }),
+    });
+    mocks.invokeRenameDevice.mockResolvedValue(
+      makeStatus({ devices: [renamed], connectedDevices: 1 }),
+    );
+    render(<DeviceDialog open onOpenChange={() => undefined} />);
+    expect(screen.getByText("logs")).toBeInTheDocument();
+    expect(screen.getByText("network")).toBeInTheDocument();
+    expect(screen.getByText("state")).toBeInTheDocument();
+    expect(screen.getAllByText("available").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("not reported").length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: "Rename Pixel 10a" }));
+    const aliasInput = screen.getByRole("textbox", { name: "Device alias for Pixel 10a" });
+    await user.clear(aliasInput);
+    await user.type(aliasInput, "QA Phone");
+    await user.click(screen.getByRole("button", { name: "Save alias" }));
+    await waitFor(() => {
+      expect(mocks.invokeRenameDevice).toHaveBeenCalledWith("device-one", "QA Phone");
+    });
+    expect((await screen.findAllByText("QA Phone")).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: "Connection details for QA Phone" }));
+    expect(screen.getByText("Session ID")).toBeInTheDocument();
+    expect(screen.getAllByText("sess_live_1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not reported").length).toBeGreaterThan(0);
+  });
+
+  it("shows a reconnecting state when a disconnected identity is completing a handshake", () => {
+    const disconnected = makeDevice({
+      identityKey: "device-one",
+      status: "disconnected",
+      disconnectedAtMs: Date.now() - 2000,
+    });
+    seedConnectionForTests({
+      mode: "desktop",
+      status: makeStatus({
+        devices: [disconnected],
+        connectedDevices: 0,
+        connecting: {
+          clientName: "@reactocrown/react-native",
+          startedAtMs: Date.now() - 500,
+          identityKey: "device-one",
+        },
+      }),
+    });
+    render(<DeviceDialog open onOpenChange={() => undefined} />);
+    expect(screen.getByText("Reconnecting")).toBeInTheDocument();
+    expect(screen.getByText(/Handshake in progress/)).toBeInTheDocument();
   });
 
   it("shows the last rejected handshake in the dialog", () => {

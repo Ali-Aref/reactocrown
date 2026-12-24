@@ -55,11 +55,15 @@ export function getDeviceInfo(): PlaygroundDeviceInfo {
   };
 }
 
+export type PlaygroundDeviceProfile = "a" | "b";
+
 export interface PlaygroundConnectionConfig {
   url: string;
   token: string;
   /** Explicit opt-in for bounded request/response body capture. */
   captureNetworkBodies?: boolean;
+  /** Two stable synthetic identities for multi-device testing. */
+  deviceProfile?: PlaygroundDeviceProfile;
 }
 
 let activeClient: ReactoCrownClient | null = null;
@@ -87,6 +91,8 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
     activeClient = null;
   }
   const info = getDeviceInfo();
+  const profile = config.deviceProfile ?? "a";
+  const profileLabel = profile === "b" ? "B" : "A";
   const sdkConfig: ReactoCrownConfig = {
     url: config.url.trim(),
     token: config.token.trim(),
@@ -95,7 +101,8 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
       appName: info.appName,
       appVersion: info.appVersion,
       platform: info.platform,
-      deviceName: info.deviceName,
+      deviceName: `${info.deviceName} (Instance ${profileLabel})`,
+      deviceId: `playground-instance-${profile}`,
       osVersion: info.osVersion,
     },
     capabilities: ["logs"],

@@ -23,3 +23,25 @@ export function createDesktopQueryClient(): QueryClient {
 }
 
 export const desktopQueryClient = createDesktopQueryClient();
+
+/**
+ * Cancels and removes bounded session-scoped cache entries when leaving a
+ * session or switching devices so stale responses cannot bleed into the next
+ * context or accumulate unbounded memory.
+ */
+export function releaseSessionQueries(
+  queryClient: QueryClient,
+  sessionId: string,
+  roots: readonly string[],
+): void {
+  if (!sessionId || sessionId === "demo-fixture" || roots.length === 0) {
+    return;
+  }
+  const rootSet = new Set(roots);
+  const predicate = (query: { queryKey: readonly unknown[] }) =>
+    query.queryKey.length > 0 &&
+    rootSet.has(String(query.queryKey[0])) &&
+    query.queryKey.includes(sessionId);
+  void queryClient.cancelQueries({ predicate });
+  queryClient.removeQueries({ predicate });
+}

@@ -3,6 +3,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDesktopQueryClient } from "@/app/query-client";
+import { useWorkspaceTargetStore } from "@/app/workspace-target-store";
+import {
+  resetActiveDeviceStoreForTests,
+  useActiveDeviceStore,
+} from "@/features/devices/active-device-store";
 import { Toaster } from "@/app/Toaster";
 import { useToastStore } from "@/app/toast-store";
 import type * as ConnectionIpcModule from "@/features/connection/connection-ipc";
@@ -199,6 +204,8 @@ function rowFor(text: string): HTMLElement {
 beforeEach(() => {
   vi.clearAllMocks();
   resetConnectionStoreForTests();
+  resetActiveDeviceStoreForTests();
+  useWorkspaceTargetStore.setState({ logTarget: null, networkTarget: null });
   useToastStore.setState({ toasts: [] });
   seedHydratedPreferences({ workspace: "welcome" });
   const rows = [makeRow(1), makeRow(2), makeRow(3)];
@@ -476,5 +483,49 @@ describe("LogsPage persisted storage", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Open demo fixture" }));
     expect(await screen.findByText("Demo fixture")).toBeInTheDocument();
+  });
+  it("opens a targeted Logs error from Overview and resets on active device switch", async () => {
+    const histA = makeSession({ sessionId: "sess_a", identityKey: "dev-a", logCount: 3 });
+    const histB = makeSession({
+      sessionId: "sess_b",
+      identityKey: "dev-b",
+      appName: "Other App",
+      logCount: 1,
+    });
+    seedConnectionForTests({ mode: "desktop", status: makeStatus() });
+    const rowB = makeRow(22, {
+      sessionId: "sess_b",
+      eventId: "evt-b-1",
+      messagePreview: "Target B row",
+    });
+    mocks.fetchLogSessions.mockResolvedValue([histA, histB]);
+    mocks.fetchLogPage.mockImplementation(async (query: LogQuery) => {
+      if (query.sessionId === "sess_b") {
+        return makePage([rowB], { sessionId: "sess_b" });
+      }
+      return makePage([makeRow(1, { sessionId: "sess_a" })], { sessionId: "sess_a" });
+    });
+    mocks.fetchLogDetail.mockImplementation(async (sessionId: string, eventId: string) => {
+      if (sessionId === "sess_b" && eventId === "evt-b-1") {
+        return makeDetail(rowB);
+      }
+      return null;
+    });
+    useWorkspaceTargetStore.getState().openLog({ sessionId: "sess_b", eventId: "evt-b-1" });
+    renderLogsPage();
+
+    expect(await screen.findByText("Target B row")).toBeInTheDocument();
+    expect(await screen.findByText(/Full persisted message 22/)).toBeInTheDocument();
+    expect(mocks.fetchLogDetail).toHaveBeenCalledWith("sess_b", "evt-b-1");
+    expect(useWorkspaceTargetStore.getState().logTarget).toBeNull();
+
+    act(() => {
+      useActiveDeviceStore.getState().selectDevice({
+        identityKey: "dev-a",
+        sessionId: "sess_a",
+      });
+    });
+    expect(await screen.findByText("Persisted message 1")).toBeInTheDocument();
+    expect(screen.queryByText("Target B row")).not.toBeInTheDocument();
   });
 });

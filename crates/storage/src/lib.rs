@@ -21,6 +21,7 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
 mod network;
+mod overview;
 mod redaction;
 
 use network::{
@@ -37,6 +38,11 @@ pub use network::{
     NetworkQuery, NetworkRequestExportDocument, NetworkRequestState, NetworkRow, NetworkSortField,
     SortDirection, DEFAULT_MAX_EXPORT_REQUESTS, DEFAULT_MAX_REQUESTS_PER_SESSION,
     DEFAULT_MAX_TOTAL_REQUESTS,
+};
+use overview::query_session_overview;
+pub use overview::{
+    ActivityBucket, HttpStatusCounts, SessionOverview, OVERVIEW_ACTIVITY_BUCKETS,
+    OVERVIEW_ACTIVITY_BUCKET_MS, OVERVIEW_RECENT_LIMIT,
 };
 pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
 
@@ -317,7 +323,27 @@ pub struct LogSessionSummary {
     pub dropped_reported: u64,
     pub last_log_at_ms: Option<u64>,
     pub last_network_at_ms: Option<u64>,
+    #[serde(default)]
+    pub identity_key: Option<String>,
+    #[serde(default)]
+    pub device_alias: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub runtime_version: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAlias {
+    pub identity_key: String,
+    pub alias: String,
+}
+
+pub const MAX_DEVICE_ALIAS_CHARS: usize = 64;
+pub const MAX_DEVICE_ALIAS_KEY_CHARS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -391,6 +417,18 @@ enum Command {
     ExportSession {
         session_id: String,
         reply: oneshot::Sender<Result<LogExportDocument, StorageError>>,
+    },
+    ListDeviceAliases {
+        reply: oneshot::Sender<Result<Vec<DeviceAlias>, StorageError>>,
+    },
+    SetDeviceAlias {
+        identity_key: String,
+        alias: Option<String>,
+        reply: oneshot::Sender<Result<(), StorageError>>,
+    },
+    QuerySessionOverview {
+        session_id: String,
+        reply: oneshot::Sender<Result<SessionOverview, StorageError>>,
     },
     Flush {
         reply: oneshot::Sender<()>,
@@ -659,6 +697,21 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         transaction.execute(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
             params![2_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
+    if current < 3 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE device_aliases (
+                identity_key TEXT PRIMARY KEY,
+                alias TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![3_i64, now_ms() as i64],
         )?;
         transaction.commit()?;
     }
@@ -944,6 +997,34 @@ impl Storage {
             .await
     }
 
+    pub async fn list_device_aliases(&self) -> Result<Vec<DeviceAlias>, StorageError> {
+        self.request(|reply| Command::ListDeviceAliases { reply })
+            .await
+    }
+
+    pub async fn set_device_alias(
+        &self,
+        identity_key: &str,
+        alias: Option<String>,
+    ) -> Result<(), StorageError> {
+        let identity_key = identity_key.to_string();
+        self.request(|reply| Command::SetDeviceAlias {
+            identity_key,
+            alias,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn query_session_overview(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionOverview, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::QuerySessionOverview { session_id, reply })
+            .await
+    }
+
     /// Waits until all previously enqueued writes and commands are processed.
     pub async fn flush(&self) -> Result<(), StorageError> {
         let (reply, receiver) = oneshot::channel();
@@ -1210,6 +1291,27 @@ fn worker_loop(
             Command::ExportSession { session_id, reply } => {
                 let _ = reply.send(export_session(&connection, &config, &session_id));
             }
+            Command::ListDeviceAliases { reply } => {
+                let _ = reply.send(list_device_aliases(&connection));
+            }
+            Command::SetDeviceAlias {
+                identity_key,
+                alias,
+                reply,
+            } => {
+                let result = set_device_alias(&connection, &identity_key, alias.as_deref());
+                if result.is_err() {
+                    record_worker_error(
+                        &health,
+                        "Local device alias storage could not be updated.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::QuerySessionOverview { session_id, reply } => {
+                let _ = reply.send(query_session_overview(&connection, &session_id));
+            }
             Command::Flush { reply } => {
                 let _ = reply.send(());
             }
@@ -1245,52 +1347,48 @@ fn upsert_session(
     };
 
     let device_id: Option<i64> = {
-        let device_name = metadata
-            .device_name
-            .clone()
-            .or_else(|| metadata.device_id.clone());
-        if let Some(device_name) = device_name {
-            let (device_name, _) = truncate_chars(&device_name, 128);
-            let identity_key = metadata
-                .device_id
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}|{}",
-                        device_name,
-                        metadata.platform.clone().unwrap_or_default()
-                    )
-                });
-            let (identity_key, _) = truncate_chars(&identity_key, 256);
-            let (platform, _) = truncate_chars(metadata.platform.as_deref().unwrap_or(""), 32);
-            let (os_version, _) = truncate_chars(metadata.os_version.as_deref().unwrap_or(""), 64);
-            transaction.execute(
-                "INSERT INTO devices (identity_key, name, platform, os_version, first_seen_at_ms, last_seen_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-                 ON CONFLICT(identity_key) DO UPDATE SET
-                    name = excluded.name,
-                    platform = excluded.platform,
-                    os_version = excluded.os_version,
-                    last_seen_at_ms = excluded.last_seen_at_ms",
-                params![
-                    identity_key,
-                    device_name,
-                    platform,
-                    os_version,
-                    metadata.started_at_ms as i64
-                ],
-            )?;
-            transaction
-                .query_row(
-                    "SELECT id FROM devices WHERE identity_key = ?1",
-                    params![identity_key],
-                    |row| row.get(0),
-                )
-                .optional()?
-        } else {
-            None
-        }
+        let identity_key = session_identity_key(metadata);
+        let (device_name, _) = truncate_chars(
+            metadata
+                .device_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    metadata
+                        .device_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                })
+                .unwrap_or(metadata.client_name.as_str()),
+            128,
+        );
+        let (platform, _) = truncate_chars(metadata.platform.as_deref().unwrap_or(""), 32);
+        let (os_version, _) = truncate_chars(metadata.os_version.as_deref().unwrap_or(""), 64);
+        transaction.execute(
+            "INSERT INTO devices (identity_key, name, platform, os_version, first_seen_at_ms, last_seen_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT(identity_key) DO UPDATE SET
+                name = excluded.name,
+                platform = excluded.platform,
+                os_version = excluded.os_version,
+                last_seen_at_ms = excluded.last_seen_at_ms",
+            params![
+                identity_key,
+                device_name,
+                platform,
+                os_version,
+                metadata.started_at_ms as i64
+            ],
+        )?;
+        transaction
+            .query_row(
+                "SELECT id FROM devices WHERE identity_key = ?1",
+                params![identity_key],
+                |row| row.get(0),
+            )
+            .optional()?
     };
 
     let capabilities_json =
@@ -1834,13 +1932,29 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> Result<LogSessionSummary
         last_network_at_ms: row
             .get::<_, Option<i64>>(14)?
             .map(|value| value.max(0) as u64),
+        identity_key: row
+            .get::<_, Option<String>>(15)?
+            .filter(|value| !value.is_empty()),
+        device_alias: row
+            .get::<_, Option<String>>(16)?
+            .filter(|value| !value.is_empty()),
+        capabilities: row
+            .get::<_, Option<String>>(17)?
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
+        device_id: row.get::<_, Option<String>>(18)?,
+        runtime_version: row.get::<_, Option<String>>(19)?,
     })
 }
 
-const SESSION_SELECT: &str = "SELECT id, app_name, app_version, device_name, platform, os_version,
-    client_name, client_version, started_at_ms, ended_at_ms, event_count, dropped_reported,
-    last_log_at_ms, network_count, last_network_at_ms
-    FROM sessions";
+const SESSION_SELECT: &str = "SELECT s.id, s.app_name, s.app_version, s.device_name, s.platform,
+    s.os_version, s.client_name, s.client_version, s.started_at_ms, s.ended_at_ms,
+    s.event_count, s.dropped_reported, s.last_log_at_ms, s.network_count,
+    s.last_network_at_ms, d.identity_key, a.alias, s.capabilities_json,
+    s.device_id, s.runtime_version
+    FROM sessions s
+    LEFT JOIN devices d ON d.id = s.device_ref_id
+    LEFT JOIN device_aliases a ON a.identity_key = d.identity_key";
 
 fn get_session_summary(
     connection: &Connection,
@@ -1848,7 +1962,7 @@ fn get_session_summary(
 ) -> Result<Option<LogSessionSummary>, StorageError> {
     connection
         .query_row(
-            &format!("{SESSION_SELECT} WHERE id = ?1"),
+            &format!("{SESSION_SELECT} WHERE s.id = ?1"),
             params![session_id],
             session_summary_from_row,
         )
@@ -1863,7 +1977,7 @@ fn list_sessions(
     let limit = limit.clamp(1, MAX_SESSION_LIST_LIMIT) as i64;
     let mut statement = connection
         .prepare(&format!(
-            "{SESSION_SELECT} ORDER BY COALESCE(last_network_at_ms, last_log_at_ms, started_at_ms) DESC, started_at_ms DESC LIMIT ?1"
+            "{SESSION_SELECT} ORDER BY COALESCE(s.last_network_at_ms, s.last_log_at_ms, s.started_at_ms) DESC, s.started_at_ms DESC LIMIT ?1"
         ))
         .map_err(|_| StorageError::ReadFailed)?;
     let rows = statement
@@ -1871,6 +1985,98 @@ fn list_sessions(
         .map_err(|_| StorageError::ReadFailed)?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|_| StorageError::ReadFailed)
+}
+
+/// Mirrors `reactocrown_core::device_identity_key` for session metadata.
+fn session_identity_key(metadata: &SessionMetadata) -> String {
+    let device_id = metadata
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let device_name = metadata
+        .device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let platform = metadata.platform.as_deref().map(str::trim).unwrap_or("");
+    let raw = match (device_id, device_name) {
+        (Some(id), _) => id.to_string(),
+        (None, Some(name)) => format!("{name}|{platform}"),
+        (None, None) => format!("{}|{}", metadata.client_name.trim(), platform),
+    };
+    truncate_chars(&raw, MAX_DEVICE_ALIAS_KEY_CHARS).0
+}
+
+fn list_device_aliases(connection: &Connection) -> Result<Vec<DeviceAlias>, StorageError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT identity_key, alias FROM device_aliases ORDER BY identity_key ASC LIMIT 128",
+        )
+        .map_err(|_| StorageError::ReadFailed)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(DeviceAlias {
+                identity_key: row.get(0)?,
+                alias: row.get(1)?,
+            })
+        })
+        .map_err(|_| StorageError::ReadFailed)?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|_| StorageError::ReadFailed)
+}
+
+fn sanitize_alias(alias: Option<&str>) -> Option<String> {
+    let trimmed = alias?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Local display text only: collapse control characters to spaces and bound.
+    let cleaned: String = trimmed
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let (bounded, _) = truncate_chars(cleaned.trim(), MAX_DEVICE_ALIAS_CHARS);
+    let bounded = bounded.trim().to_string();
+    if bounded.is_empty() {
+        None
+    } else {
+        Some(bounded)
+    }
+}
+
+fn set_device_alias(
+    connection: &Connection,
+    identity_key: &str,
+    alias: Option<&str>,
+) -> Result<(), StorageError> {
+    let (identity_key, _) = truncate_chars(identity_key.trim(), MAX_DEVICE_ALIAS_KEY_CHARS);
+    if identity_key.is_empty() {
+        return Err(StorageError::InvalidQuery);
+    }
+    match sanitize_alias(alias) {
+        Some(alias) => {
+            connection
+                .execute(
+                    "INSERT INTO device_aliases (identity_key, alias, updated_at_ms)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(identity_key) DO UPDATE SET
+                        alias = excluded.alias,
+                        updated_at_ms = excluded.updated_at_ms",
+                    params![identity_key, alias, now_ms() as i64],
+                )
+                .map_err(|_| StorageError::WriteFailed)?;
+        }
+        None => {
+            connection
+                .execute(
+                    "DELETE FROM device_aliases WHERE identity_key = ?1",
+                    params![identity_key],
+                )
+                .map_err(|_| StorageError::WriteFailed)?;
+        }
+    }
+    Ok(())
 }
 
 fn clear_session_logs(
@@ -3235,6 +3441,268 @@ mod tests {
             .await
             .expect("network after upgrade");
         assert_eq!(network.rows.len(), 1);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    #[tokio::test]
+    async fn persists_device_aliases_and_exposes_identity_in_sessions() {
+        let storage = open_test().await;
+        let mut meta = metadata("sess-alias");
+        meta.device_id = Some("stable-device-alias".to_string());
+        meta.capabilities = vec!["logs".to_string(), "network".to_string()];
+        storage.upsert_session(meta);
+        storage.flush().await.expect("flush");
+        storage
+            .set_device_alias("stable-device-alias", Some("  QA\nPIXEL  ".to_string()))
+            .await
+            .expect("set alias");
+        storage.flush().await.expect("flush alias");
+        let aliases = storage.list_device_aliases().await.expect("list aliases");
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].identity_key, "stable-device-alias");
+        assert_eq!(aliases[0].alias, "QA PIXEL");
+
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions[0].identity_key.as_deref(),
+            Some("stable-device-alias")
+        );
+        assert_eq!(sessions[0].device_alias.as_deref(), Some("QA PIXEL"));
+        assert_eq!(sessions[0].capabilities, vec!["logs", "network"]);
+        assert_eq!(
+            sessions[0].device_id.as_deref(),
+            Some("stable-device-alias")
+        );
+
+        storage
+            .set_device_alias("stable-device-alias", None)
+            .await
+            .expect("clear alias");
+        storage.flush().await.expect("flush clear");
+        assert!(storage
+            .list_device_aliases()
+            .await
+            .expect("aliases")
+            .is_empty());
+        let after = storage.list_sessions(10).await.expect("sessions after");
+        assert!(after[0].device_alias.is_none());
+        assert!(storage
+            .set_device_alias("   ", Some("x".to_string()))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn overview_aggregates_are_derived_from_stored_logs_and_requests() {
+        use reactocrown_protocol::HttpMethod;
+        let base = 1_700_000_000_000u64;
+        let storage = open_test().await;
+        let mut meta = metadata("sess-overview");
+        meta.device_id = Some("overview-device".to_string());
+        meta.capabilities = vec!["logs".to_string(), "network".to_string()];
+        meta.started_at_ms = base;
+        storage.upsert_session(meta);
+        storage.upsert_session(SessionMetadata {
+            session_id: "sess-overview-other".to_string(),
+            ..metadata("sess-overview-other")
+        });
+
+        let logs = vec![
+            CapturedLog {
+                event_id: "ov-log-1".to_string(),
+                session_id: "sess-overview".to_string(),
+                timestamp_ms: base + 1_000,
+                received_at_ms: base + 1_100,
+                level: LogLevel::Info,
+                source: Some("overview/test".to_string()),
+                message: "info event".to_string(),
+                args: None,
+                stack: None,
+                message_truncated: false,
+                args_truncated: false,
+                stack_truncated: false,
+            },
+            CapturedLog {
+                event_id: "ov-log-2".to_string(),
+                session_id: "sess-overview".to_string(),
+                timestamp_ms: base + 2_000,
+                received_at_ms: base + 2_100,
+                level: LogLevel::Warning,
+                source: Some("overview/test".to_string()),
+                message: "warning event".to_string(),
+                args: None,
+                stack: None,
+                message_truncated: false,
+                args_truncated: false,
+                stack_truncated: false,
+            },
+            CapturedLog {
+                event_id: "ov-log-3".to_string(),
+                session_id: "sess-overview".to_string(),
+                timestamp_ms: base + 65_000,
+                received_at_ms: base + 65_100,
+                level: LogLevel::Error,
+                source: Some("overview/test".to_string()),
+                message: "latest synthetic error".to_string(),
+                args: None,
+                stack: Some("Error: synthetic".to_string()),
+                message_truncated: false,
+                args_truncated: false,
+                stack_truncated: false,
+            },
+            captured(
+                "sess-overview-other",
+                9,
+                LogLevel::Error,
+                "other session error",
+            ),
+        ];
+        storage.insert_logs(logs);
+        storage.insert_network_events(vec![
+            network_start(
+                "sess-overview",
+                "ov-req-ok",
+                "ov-net-1",
+                base + 3_000,
+                HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/tasks",
+            ),
+            network_complete(
+                "sess-overview",
+                "ov-req-ok",
+                "ov-net-2",
+                base + 3_200,
+                200,
+                200,
+            ),
+            network_start(
+                "sess-overview",
+                "ov-req-fail",
+                "ov-net-3",
+                base + 70_000,
+                HttpMethod::Post,
+                "http://127.0.0.1:7070/v1/error",
+            ),
+            network_complete(
+                "sess-overview",
+                "ov-req-fail",
+                "ov-net-4",
+                base + 70_450,
+                503,
+                450,
+            ),
+            CapturedNetworkEvent::Failure(CapturedNetworkFailure {
+                event_id: "ov-net-5".to_string(),
+                session_id: "sess-overview".to_string(),
+                timestamp_ms: base + 71_000,
+                received_at_ms: base + 71_010,
+                request_id: "ov-req-network-failure".to_string(),
+                duration_ms: Some(300),
+                error_message: "Synthetic transport failure".to_string(),
+                timed_out: false,
+            }),
+            network_start(
+                "sess-overview-other",
+                "ov-req-other",
+                "ov-net-6",
+                base + 4_000,
+                HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/other-session",
+            ),
+            network_complete(
+                "sess-overview-other",
+                "ov-req-other",
+                "ov-net-7",
+                base + 4_100,
+                500,
+                100,
+            ),
+        ]);
+        storage.flush().await.expect("flush overview");
+
+        let overview = storage
+            .query_session_overview("sess-overview")
+            .await
+            .expect("overview");
+        assert_eq!(overview.session.session_id, "sess-overview");
+        assert_eq!(overview.log_total, 3);
+        assert_eq!(overview.log_levels.error, 1);
+        assert_eq!(overview.log_levels.warning, 1);
+        assert_eq!(overview.log_levels.info, 1);
+        assert_eq!(overview.network_total, 3);
+        assert_eq!(overview.network_failed, 2);
+        assert_eq!(overview.network_pending, 0);
+        assert_eq!(overview.network_average_duration_ms, Some(317));
+        assert_eq!(overview.network_transferred_bytes, 240);
+        assert_eq!(overview.status_counts.success, 1);
+        assert_eq!(overview.status_counts.server_error, 1);
+        assert_eq!(overview.status_counts.failed, 1);
+        assert_eq!(overview.recent_errors.len(), 1);
+        assert_eq!(overview.recent_errors[0].event_id, "ov-log-3");
+        assert_eq!(overview.recent_failed_requests.len(), 2);
+        assert_eq!(
+            overview.recent_failed_requests[0].request_id,
+            "ov-req-network-failure"
+        );
+        assert_eq!(overview.recent_failed_requests[1].request_id, "ov-req-fail");
+        assert_eq!(overview.activity.len(), OVERVIEW_ACTIVITY_BUCKETS);
+        let total_logs_in_buckets: u64 = overview.activity.iter().map(|b| b.logs).sum();
+        let total_network_in_buckets: u64 = overview.activity.iter().map(|b| b.network).sum();
+        assert_eq!(total_logs_in_buckets, 3);
+        assert_eq!(total_network_in_buckets, 3);
+        assert_eq!(
+            overview.activity.iter().map(|b| b.log_errors).sum::<u64>(),
+            1
+        );
+        assert!(storage
+            .query_session_overview("sess-missing")
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn migration_three_creates_device_aliases_table() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        run_migrations(&mut connection).expect("migrations");
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .expect("version");
+        assert_eq!(version, 3);
+        let table: Option<String> = connection
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'device_aliases'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("table lookup");
+        assert_eq!(table.as_deref(), Some("device_aliases"));
+    }
+    #[tokio::test]
+    async fn device_aliases_persist_across_reopen() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-alias-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("aliases.sqlite3");
+        {
+            let storage = Storage::open(&path, StorageConfig::default()).expect("open");
+            storage
+                .set_device_alias("stable-device-reopen", Some("Lab Phone".to_string()))
+                .await
+                .expect("set alias");
+            storage.flush().await.expect("flush");
+        }
+        let reopened = Storage::open(&path, StorageConfig::default()).expect("reopen");
+        let aliases = reopened.list_device_aliases().await.expect("aliases");
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].identity_key, "stable-device-reopen");
+        assert_eq!(aliases[0].alias, "Lab Phone");
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

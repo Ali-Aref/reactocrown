@@ -431,7 +431,8 @@ pub fn sanitize_captured_network_event(event: &mut CapturedNetworkEvent, secrets
     }
 }
 
-const NETWORK_ROW_COLUMNS: &str = "n.id, n.session_id, n.request_id, n.transport, n.method, n.url,
+pub(crate) const NETWORK_ROW_COLUMNS: &str =
+    "n.id, n.session_id, n.request_id, n.transport, n.method, n.url,
     n.state, n.status_code, n.status_text, n.duration_ms, n.started_at_ms, n.completed_at_ms,
     n.request_size_bytes, n.response_size_bytes, n.error_message, n.has_request_body,
     n.has_response_body, n.request_body_truncated, n.response_body_truncated,
@@ -449,7 +450,7 @@ fn parse_omitted(value: Option<String>) -> Option<NetworkBodyOmittedReason> {
     value.as_deref().and_then(NetworkBodyOmittedReason::parse)
 }
 
-fn network_row_from_row(row: &rusqlite::Row<'_>) -> Result<NetworkRow, rusqlite::Error> {
+pub(crate) fn network_row_from_row(row: &rusqlite::Row<'_>) -> Result<NetworkRow, rusqlite::Error> {
     Ok(NetworkRow {
         id: row.get(0)?,
         session_id: row.get(1)?,

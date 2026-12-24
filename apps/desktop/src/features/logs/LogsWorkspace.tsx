@@ -23,6 +23,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Select, type SelectOption } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import type { LiveDevice, StorageHealth } from "@/features/connection/connection-types";
+import { effectiveDeviceName, sessionDeviceLabel } from "@/features/devices/device-context";
 import { DEMO_LOGS } from "@/features/demo/demo-data";
 import { filterDemoLogs, type LogLevelFilter } from "@/features/demo/demo-filters";
 import { LogDetail, LogDetailFooter } from "@/features/logs/LogDetail";
@@ -160,6 +161,7 @@ function LossNotice({
 }
 
 export interface LogsWorkspaceProps {
+  initialSelectedEventId?: string | null;
   session: LogSessionSummary | null;
   isDemo: boolean;
   isStorage: boolean;
@@ -174,6 +176,7 @@ export interface LogsWorkspaceProps {
 }
 
 export function LogsWorkspace({
+  initialSelectedEventId = null,
   session,
   isDemo,
   isStorage,
@@ -193,16 +196,17 @@ export function LogsWorkspace({
   const [timestampMode, setTimestampMode] = useState<TimestampDisplayMode>("clock");
   const [wrap, setWrap] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(() =>
-    isDemo ? "demo-log-008" : null,
-  );
-  const [selectedRow, setSelectedRow] = useState<LogListItem | null>(() => {
+  const initialDemoSelection = () => {
     if (!isDemo) {
       return null;
     }
     const entry = DEMO_LOGS.find((item) => item.id === "demo-log-008");
     return entry ? demoEntryToListItem(entry, 7) : null;
-  });
+  };
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => initialSelectedEventId ?? (isDemo ? "demo-log-008" : null),
+  );
+  const [selectedRow, setSelectedRow] = useState<LogListItem | null>(() => initialDemoSelection());
 
   const trimmedSearch = search.trim();
   const sessionId = session?.sessionId ?? "none";
@@ -846,7 +850,7 @@ function LogsBody({
     : live
       ? paused
         ? "Paused · capture continues locally"
-        : `Live · ${liveDevice?.name ?? session?.deviceName ?? "device"} · persisted locally`
+        : `Live · ${liveDevice ? effectiveDeviceName(liveDevice) : sessionDeviceLabel(session)} · persisted locally`
       : "Historical session · read-only";
 
   const sessionStartMs =
@@ -889,7 +893,7 @@ function LogsBody({
         <EmptyState
           icon={Terminal}
           title="No events captured yet"
-          description={`${liveDevice?.name ?? session?.deviceName ?? "The device"} is connected. Logs from the ReactoCrown SDK appear here as soon as the app emits them.`}
+          description={`${liveDevice ? effectiveDeviceName(liveDevice) : sessionDeviceLabel(session) === "Device not reported" ? "The device" : sessionDeviceLabel(session)} is connected. Logs from the ReactoCrown SDK appear here as soon as the app emits them.`}
         />
       );
     }

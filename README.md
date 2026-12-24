@@ -3,19 +3,20 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 04 — Network Requests inspector** of the
+Expo. This repository is at **Sprint 05 — Devices and Overview** of the
 approved MVP plan. It keeps the Sprint 02 loopback WebSocket server, canonical
 protocol v1, TypeScript core/React Native SDK and Expo playground, Sprint 03
-SQLite log storage/Logs inspector, and adds opt-in reversible
-fetch/XMLHttpRequest/Axios capture, bounded network metadata/detail storage,
-the complete Network Requests inspector and a deterministic local fixture HTTP
-API.
+SQLite log storage/Logs inspector and Sprint 04 Network Requests inspector, and
+adds stable multi-device identity, local display aliases, reconnect
+visibility, the active-device switcher/dialog, SQLite-derived Overview metrics,
+lightweight activity/severity/status charts, recent error/failed-request
+navigation and synthetic multi-client test tooling.
 
-Sprint 04 does **not** include device switching/Overview (Sprint 05),
-state/storage/query/navigation/command inspectors (06–10), a full Sessions
-library/import (Sprint 11) or configurable settings/privacy controls
-(Sprint 12). Logs and network requests persist locally only; there is no
-Reactotron dependency, protocol or compatibility layer, and no request replay.
+Sprint 05 does **not** include state/storage/query/navigation/command
+inspectors (06–10), a full Sessions library/import (Sprint 11) or configurable
+settings/privacy controls (Sprint 12). Logs and network requests persist
+locally only; there is no Reactotron dependency, protocol or compatibility
+layer, and no request replay or unified timeline.
 
 ## Quick start
 
@@ -101,8 +102,54 @@ If you save a different port in ReactoCrown, the embedded server restarts on
 that port; update the playground URL and `adb reverse` commands to match
 (both are shown with the current port in the UI).
 
-## What works in Sprint 04
+### 4. Multi-device switching and Overview
 
+- In the playground, choose **Instance A** or **Instance B** before pressing
+  Connect (stable synthetic IDs `playground-instance-a` / `-b`). Use a second
+  device/build for a second instance, or connect deterministic synthetic
+  clients on the same machine:
+
+  ```bash
+  pnpm dev:clients -- --token <pairing credential> --clients 2
+  # 10-client smoke check (sends events and exits):
+  pnpm dev:clients -- --token <pairing credential> --clients 10 --logs 2 --network 2 --hold-ms 0
+  ```
+
+- Open **Overview**: metrics, application information, request activity,
+  severity and HTTP status charts, recent errors and recent failed requests are
+  derived from the selected session's local SQLite data (the demo fixture is
+  clearly labeled and derived only from fictional fixture arrays).
+- Use the sidebar device selector / **Devices & connection** dialog (or
+  `Ctrl/Cmd + K` → devices) to switch active device context, set a local alias,
+  inspect connection details/capabilities, disconnect one client or regenerate
+  the pairing credential (revoking future connections while other connected
+  clients stay connected until disconnected).
+- Switching devices quickly resets per-route context and cancels/removes old
+  session query cache entries so stale responses cannot render under the new
+  device. Clicking a recent error or failed request opens the correct stored
+  session and selected row in Logs or Network Requests.
+
+## What works in Sprint 05
+
+- **Multi-device lifecycle and Overview** (`crates/core`, `crates/storage`
+  migration 3, `apps/desktop/src-tauri/src/server_manager.rs`,
+  `apps/desktop/src/features/devices/`, `features/overview/`,
+  `docs/architecture/devices-overview.md`): bounded stable `identityKey`
+  derivation, new session per reconnect with read-only history, connecting/
+  reconnecting identity indicator, 16-connection cap, per-device isolated
+  disconnect, local aliases persisted in `device_aliases` and joined into
+  session summaries, capabilities/device ID/runtime version in summaries.
+  Typed `rename_device` / `get_session_overview` commands expose only bounded
+  shapes. Device dialog supports switching, alias rename, disconnect,
+  credential revocation, connection details and capability availability.
+  Overview shows real logs/errors/warnings/network/failed/pending/duration/
+  connected metrics, 30×1-minute activity buckets, severity/status charts,
+  recent errors/failed requests with deep links to Logs/Network, and
+  `Not reported` for missing metadata. Active-device selection resets route
+  state and releases stale session query caches.
+- **Multi-client tooling**: `pnpm dev:clients` synthetic protocol client script
+  (distinct names/session IDs/logs/requests for 1–10 loopback clients),
+  playground Instance A/B profiles, and core/server 10-client isolation tests.
 - **Protocol v1** (`schemas/v1/`, `docs/architecture/protocol.md`,
   `@reactocrown/protocol`, `crates/protocol`): canonical JSON Schema files,
   shared valid/invalid fixtures, strict envelope/payload validation, length,
@@ -144,7 +191,8 @@ that port; update the playground URL and `adb reverse` commands to match
   large, streaming, synthetic secrets).
 - **SQLite storage** (`crates/storage`): dedicated worker thread with bounded
   command channel, WAL journal, versioned migrations (v1 logs, v2 network
-  metadata/detail tables that upgrade existing v1 databases in place), indexed
+  metadata/detail tables, v3 local device aliases; existing databases upgrade
+  in place), indexed
   session-scoped keyset cursor pagination, metadata separate from detail
   payloads, batched transactions, per-session/global/age retention (logs
   100,000/session, 200,000 total, 14 days; network 50,000/session, 100,000
@@ -186,8 +234,9 @@ that port; update the playground URL and `adb reverse` commands to match
 - **Desktop integration** (`apps/desktop/src-tauri/src/server_manager.rs`,
   `apps/desktop/src/features/connection/`): embedded server startup on the
   saved port, typed Tauri commands (`get_server_status`, `start_server`,
-  `stop_server`, `rotate_pairing_token`, `disconnect_device`,
-  `subscribe_live`, `get_storage_health`, `list_log_sessions`, `query_logs`,
+  `stop_server`, `rotate_pairing_token`, `disconnect_device`, `rename_device`,
+  `get_session_overview`, `subscribe_live`, `get_storage_health`,
+  `list_log_sessions`, `query_logs`,
   `get_log_detail`, `clear_session_logs`, `export_session_logs`,
   `query_network`, `get_network_request_detail`, `clear_session_network`,
   `export_session_network`, `export_network_request`,
@@ -196,14 +245,16 @@ that port; update the playground URL and `adb reverse` commands to match
   device identity and stop/start/rotate controls. Sidebar, title bar and status
   bar reflect the real server/device/storage state.
 - **Tests**: cross-language protocol fixtures including network lifecycle
-  events, Rust server/security tests, storage migration v1→v2/cursors/scoping/
-  retention/redaction/export/10k-log/network correlation tests, core
-  persistence + preservation tests, SDK unit tests (disabled mode, redaction,
-  queue overflow/expiry, reconnect, duplicate connect/teardown, heartbeat,
-  console + fetch/XHR/Axios network lifecycle, fetch-over-XHR dedupe), real TS
-  SDK → Rust server loopback integration tests (logs, reconnect, network
-  lifecycle batch), Tauri manager/storage tests, Logs + Network storage/demo UI
-  tests and existing Sprint 01–03 regression tests.
+  events, Rust server/security tests including 10 concurrent isolated clients,
+  storage migration v1/v2→v3, alias persistence, cursor/scoping/retention/
+  redaction/export/10k-log/network correlation and Overview aggregate tests,
+  core persistence + preservation + reconnect identity tests, SDK unit tests
+  (disabled mode, redaction, queue overflow/expiry, reconnect, duplicate
+  connect/teardown, heartbeat, console + fetch/XHR/Axios network lifecycle,
+  fetch-over-XHR dedupe), real TS SDK → Rust server loopback integration tests
+  (logs, reconnect, network lifecycle batch), Tauri manager/storage
+  compile/clippy checks, Logs + Network + Overview storage/demo/device-switch/
+  deep-link UI tests and existing Sprint 01–04 regression tests.
 - **Security posture**: loopback-only bind, no LAN mode, minimal Tauri
   capabilities/CSP unchanged (no filesystem/shell/HTTP/opener permissions),
   credential kept in memory only, no telemetry or accounts, bounded data paths,
@@ -228,6 +279,7 @@ that port; update the playground URL and `adb reverse` commands to match
 | `pnpm build:web`                | Available | Type-check and build the desktop frontend bundle                              |
 | `pnpm build:desktop`            | Available | Tauri release build (no-bundle binary verified; installers not re-verified)   |
 | `pnpm dev:fixtures`             | Available | Deterministic local fixture HTTP API on `127.0.0.1:7070` (fictional data)     |
+| `pnpm dev:clients`              | Available | Synthetic 1–10 protocol clients for multi-device/Overview testing             |
 | `pnpm bench` / `pnpm build:sdk` | Sprint 13 | Benchmarks and npm package builds — not created yet                           |
 
 SQLite is compiled inside `crates/storage` via `rusqlite`'s bundled SQLite, so
@@ -252,7 +304,7 @@ apps/
   desktop/                 React + TypeScript frontend, Tauri v2 Rust backend
     src/app/               routing, providers, preferences store, toasts
     src/components/        shared UI primitives and approved shell pieces
-    src/features/          shell, welcome/connection setup, logs, network, devices, settings, …
+    src/features/          shell, welcome/connection setup, overview, logs, network, devices, settings, …
     src-tauri/             Tauri backend, preferences and embedded server manager
   playground/              Real Expo SDK 58 development-build test app
 crates/
@@ -267,21 +319,31 @@ packages/
 schemas/
   v1/                      Canonical JSON Schema files (wire-contract source of truth)
   fixtures/                Shared valid/invalid client/server message fixtures
+tools/
+  fixture-api/             Deterministic loopback HTTP fixture API (Sprint 04)
+  synthetic-clients/       Deterministic 1–10 protocol client simulator (Sprint 05)
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, log-storage.md, network-capture.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, desktop-shell.md
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
   sprints/                 Sprint completion reports
-  screenshots/             Visual QA captures (sprint-01 through sprint-04)
+  screenshots/             Visual QA captures (sprint-01 through sprint-05)
 ```
 
 ## Design source of truth
 
-The approved ReactoCrown Figma file was inspected directly through the Figwright plugin. Sprint 04 takes the Network Requests frame on page 07 (`Network Requests / 1440×900 — Failed request`, node `2:37021`, with its summary/toolbar/list/inspector sections, rows, tabs and footer) and edge states from page 15 (`Edge / Paused capture`, `Historical read-only`, `Large payload`, `Truncated payload`, `Redacted headers`, `Connected with no events`, `No search results`, `No connected application`, `Internal error`) plus the light Network Requests frame (`2:42905`). Sprint 03 took the Logs frames from page 06 and edge states from page 15; Sprint 02 reused connection pages 04 and 15. Exact node IDs, deviations and visual notes are listed in
-[`docs/sprints/sprint-04.md`](docs/sprints/sprint-04.md),
-[`docs/sprints/sprint-03.md`](docs/sprints/sprint-03.md) and
-[`docs/sprints/sprint-02.md`](docs/sprints/sprint-02.md).
+Sprint 01–04 Figma frames were inspected through the Figwright plugin in their
+sprints and are recorded in [`docs/sprints/sprint-04.md`](docs/sprints/sprint-04.md),
+[`docs/sprints/sprint-03.md`](docs/sprints/sprint-03.md),
+[`docs/sprints/sprint-02.md`](docs/sprints/sprint-02.md) and
+[`docs/sprints/sprint-01.md`](docs/sprints/sprint-01.md). In the Sprint 05
+environment no Figma plugin/MCP connection was available, so Sprint 05 could
+not read the Figma device-management/Overview frames directly; the
+implementation follows the approved design brief sections 7–8 and the existing
+Figma-derived token/component system, and visual acceptance is marked pending
+in [`docs/sprints/sprint-05.md`](docs/sprints/sprint-05.md). No redesign was
+invented beyond those documented states.
 
 ## Privacy and security posture
 

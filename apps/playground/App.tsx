@@ -20,6 +20,7 @@ import {
   getDeviceInfo,
   isDevelopmentBuild,
   isEntryGuarded,
+  type PlaygroundDeviceProfile,
 } from "./src/crown";
 
 const C = {
@@ -118,6 +119,7 @@ export default function App() {
   const [sentCount, setSentCount] = useState(0);
   const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
   const [captureBodies, setCaptureBodies] = useState(false);
+  const [deviceProfile, setDeviceProfile] = useState<PlaygroundDeviceProfile>("a");
   const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
   const [networkMessage, setNetworkMessage] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
@@ -165,6 +167,7 @@ export default function App() {
         url: serverUrl,
         token: trimmedToken,
         captureNetworkBodies: captureBodies,
+        deviceProfile,
       });
       unsubscribeRef.current?.();
       clientRef.current = client;
@@ -525,6 +528,51 @@ export default function App() {
               background={captureBodies ? "#17263A" : C.elevated}
             />
           </Pressable>
+
+          <View style={styles.profileBlock}>
+            <View style={styles.toggleText}>
+              <Text style={styles.toggleTitle}>Device instance profile</Text>
+              <Text style={styles.helperText}>
+                Two stable synthetic identities for multi-device testing. Applies on the next
+                Connect; run a second device/build or the synthetic client tool for concurrent
+                clients.
+              </Text>
+            </View>
+            <View style={styles.buttonRow}>
+              {(["a", "b"] as const).map((profile) => {
+                const selected = deviceProfile === profile;
+                const label = profile === "b" ? "Instance B" : "Instance A";
+                return (
+                  <Pressable
+                    key={profile}
+                    testID={`device-profile-${profile}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use device ${label}`}
+                    accessibilityState={{ selected }}
+                    onPress={() => setDeviceProfile(profile)}
+                    disabled={isConnected || isBusy}
+                    style={({ pressed }) => [
+                      styles.secondaryButton,
+                      styles.flexButton,
+                      selected && styles.profileSelected,
+                      (isConnected || isBusy) && styles.disabledButton,
+                      pressed && styles.pressedButton,
+                    ]}
+                  >
+                    <Text
+                      style={[styles.secondaryButtonText, selected && styles.profileSelectedText]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.helperText}>
+              Identity: playground-instance-{deviceProfile} · device name includes (Instance{" "}
+              {deviceProfile.toUpperCase()})
+            </Text>
+          </View>
 
           {localError ? (
             <Text testID="local-error" style={styles.errorText}>
@@ -998,6 +1046,10 @@ export default function App() {
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
             <Row label="Capabilities" value="logs, network" />
+            <Row
+              label="Instance"
+              value={`Instance ${deviceProfile.toUpperCase()} · playground-instance-${deviceProfile}`}
+            />
           </View>
         </View>
 
@@ -1107,6 +1159,16 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   toggleRowActive: { borderColor: C.info, backgroundColor: "#121F2D" },
+  profileBlock: {
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 4,
+    backgroundColor: C.bg,
+    padding: 10,
+    gap: 8,
+  },
+  profileSelected: { borderColor: C.primary, backgroundColor: C.primaryMuted },
+  profileSelectedText: { color: C.primary },
   toggleText: { flex: 1, gap: 3 },
   toggleTitle: { color: C.text, fontSize: 12, fontWeight: "600" },
   inlineCode: { color: C.primary, fontFamily: mono },

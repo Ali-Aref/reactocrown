@@ -16,6 +16,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Network capture and Network Requests inspector](architecture/network-capture.md) —
   network wire events, opt-in fetch/XHR/Axios instrumentation, bounded SQLite
   network storage, loopback fixture API and the Network Requests UI.
+- [Multi-device lifecycle and Overview](architecture/devices-overview.md) —
+  device identity/reconnect rules, local aliases, active-device switching,
+  Overview aggregates/charts and synthetic client tooling.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -36,6 +39,8 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Sprint 03](sprints/sprint-03.md) — SQLite log storage and Logs inspector.
 - [Sprint 04](sprints/sprint-04.md) — network capture and Network Requests
   inspector.
+- [Sprint 05](sprints/sprint-05.md) — multi-device lifecycle, local aliases and
+  real Overview.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
+import { releaseSessionQueries } from "@/app/query-client";
+import { useWorkspaceTargetStore } from "@/app/workspace-target-store";
 import { pushToast } from "@/app/toast-store";
 import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
 import { EmptyState } from "@/components/EmptyState";
@@ -26,6 +28,12 @@ import {
 import { Select, type SelectOption } from "@/components/ui/select";
 import { isDesktopBackend } from "@/features/connection/connection-ipc";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import {
+  resolveActiveLiveDevice,
+  resolveActiveStoredSession,
+  resolveDeviceIdentityKey,
+} from "@/features/devices/device-context";
 import { formatLogHeadline, formatSessionOptionLabel } from "@/features/logs/log-format";
 import { clearSessionLogs, exportSessionLogs, fetchLogSessions } from "@/features/logs/logs-ipc";
 import type { LogSessionSummary } from "@/features/logs/log-types";
@@ -43,15 +51,44 @@ export function LogsPage() {
   const status = useConnectionStore((state) => state.status);
   const liveLogRevision = useConnectionStore((state) => state.liveLogRevision);
   const lostLiveLogs = useConnectionStore((state) => state.lostLiveLogs);
-  const liveDevice = status?.devices.find((device) => device.status === "connected") ?? null;
+  const activeDeviceSelection = useActiveDeviceStore((state) => state.selection);
+  const activeSelectionKey = activeDeviceSelection
+    ? `${activeDeviceSelection.identityKey}|${activeDeviceSelection.sessionId ?? ""}`
+    : "auto";
+  const liveDevice = resolveActiveLiveDevice(status, activeDeviceSelection);
   const activeLiveSessionId = liveDevice?.sessionId ?? null;
+  const logTarget = useWorkspaceTargetStore((state) => state.logTarget);
+  const clearLogTarget = useWorkspaceTargetStore((state) => state.clearLogTarget);
 
   const [selection, setSelection] = useState("auto");
+  const [deepLinkEventId, setDeepLinkEventId] = useState<string | null>(null);
   const [pausedSessionId, setPausedSessionId] = useState<string | null>(null);
   const [clearRevision, setClearRevision] = useState(0);
   const [clearTargetSessionId, setClearTargetSessionId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const [exporting, setExporting] = useState(false);
+
+  const [handledActiveSelectionKey, setHandledActiveSelectionKey] = useState(activeSelectionKey);
+  const [handledLogTarget, setHandledLogTarget] = useState<typeof logTarget>(null);
+  if (handledActiveSelectionKey !== activeSelectionKey) {
+    setHandledActiveSelectionKey(activeSelectionKey);
+    setSelection("auto");
+    setDeepLinkEventId(null);
+    setPausedSessionId(null);
+    setClearTargetSessionId(null);
+  }
+  if (logTarget && handledLogTarget !== logTarget) {
+    setHandledLogTarget(logTarget);
+    setSelection(logTarget.sessionId === "demo-fixture" ? "demo" : logTarget.sessionId);
+    setDeepLinkEventId(logTarget.eventId);
+    setPausedSessionId(null);
+    setClearTargetSessionId(null);
+  }
+  useEffect(() => {
+    if (logTarget && handledLogTarget === logTarget) {
+      clearLogTarget();
+    }
+  }, [logTarget, handledLogTarget, clearLogTarget]);
 
   const sessionsQuery = useQuery({
     queryKey: ["log-sessions"],
@@ -91,6 +128,11 @@ export function LogsPage() {
   const liveSummary: LogSessionSummary | null = liveDevice
     ? {
         sessionId: liveDevice.sessionId,
+        identityKey: liveDevice.identityKey ?? resolveDeviceIdentityKey(liveDevice),
+        deviceAlias: liveDevice.localAlias ?? null,
+        capabilities: liveDevice.capabilities,
+        deviceId: liveDevice.deviceId,
+        runtimeVersion: liveDevice.runtimeVersion,
         appName: liveDevice.appName,
         appVersion: liveDevice.appVersion,
         deviceName: liveDevice.deviceName ?? liveDevice.name,
@@ -112,16 +154,32 @@ export function LogsPage() {
     ...storedSessions.filter((session) => session.sessionId !== liveSummary?.sessionId),
   ];
 
+  const activeStoredForSelection = resolveActiveStoredSession(
+    mergedSessions,
+    liveDevice,
+    activeDeviceSelection,
+  );
   let resolvedValue: string | null = null;
   if (selection === "demo") {
     resolvedValue = "demo";
-  } else if (
-    selection !== "auto" &&
-    mergedSessions.some((session) => session.sessionId === selection)
-  ) {
-    resolvedValue = selection;
+  } else if (selection !== "auto") {
+    if (mergedSessions.some((session) => session.sessionId === selection)) {
+      resolvedValue = selection;
+    } else if (!sessionsQuery.isPending) {
+      if (activeLiveSessionId) {
+        resolvedValue = activeLiveSessionId;
+      } else if (mergedSessions[0]) {
+        resolvedValue = mergedSessions[0].sessionId;
+      } else if (!isDesktop) {
+        resolvedValue = "demo";
+      }
+    }
   } else if (activeLiveSessionId) {
     resolvedValue = activeLiveSessionId;
+  } else if (activeStoredForSelection) {
+    resolvedValue = activeStoredForSelection.sessionId;
+  } else if (activeDeviceSelection) {
+    resolvedValue = null;
   } else if (mergedSessions[0]) {
     resolvedValue = mergedSessions[0].sessionId;
   } else if (!isDesktop || workspace === "demo") {
@@ -239,7 +297,7 @@ export function LogsPage() {
   const contextSessionId = selectedSession?.sessionId ?? null;
   const contextAppName = selectedSession?.appName ?? null;
   const contextAppVersion = selectedSession?.appVersion ?? null;
-  const contextDeviceName = selectedSession?.deviceName ?? null;
+  const contextDeviceName = selectedSession?.deviceAlias ?? selectedSession?.deviceName ?? null;
   const contextPlatform = selectedSession?.platform ?? null;
   const contextStartedAt = selectedSession?.startedAtMs ?? 0;
   const contextLogCount = selectedSession?.logCount ?? 0;
@@ -293,11 +351,20 @@ export function LogsPage() {
     setLogsContext,
   ]);
 
+  useEffect(() => {
+    if (!resolvedValue || resolvedValue === "demo" || resolvedValue === "demo-fixture") {
+      return;
+    }
+    return () => {
+      releaseSessionQueries(queryClient, resolvedValue, ["logs", "log-detail", "overview"]);
+    };
+  }, [resolvedValue, queryClient]);
+
   const storageIssue =
     status?.storage && (!status.storage.ok || status.storage.error) ? status.storage : null;
 
   const body = (() => {
-    if (isDesktop && sessionsQuery.isPending && !activeLiveSessionId && selection === "auto") {
+    if (isDesktop && sessionsQuery.isPending && resolvedValue === null) {
       return (
         <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
           <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
@@ -305,7 +372,7 @@ export function LogsPage() {
         </div>
       );
     }
-    if (isDesktop && sessionsQuery.isError && !activeLiveSessionId) {
+    if (isDesktop && sessionsQuery.isError && resolvedValue === null) {
       return (
         <EmptyState
           icon={AlertTriangle}
@@ -348,6 +415,7 @@ export function LogsPage() {
     return (
       <LogsWorkspace
         key={`${resolvedValue}-${clearRevision}`}
+        initialSelectedEventId={deepLinkEventId}
         session={selectedSession}
         isDemo={isDemo}
         isStorage={isStorage}

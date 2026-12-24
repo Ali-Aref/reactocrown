@@ -2,6 +2,8 @@ import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
 import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import { effectiveDeviceName, resolveActiveLiveDevice } from "@/features/devices/device-context";
 import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { cn } from "@/lib/utils";
@@ -15,6 +17,7 @@ export function StatusBar() {
   const route = useRouteStore((state) => state.route);
   const mode = useConnectionStore((state) => state.mode);
   const status = useConnectionStore((state) => state.status);
+  const selection = useActiveDeviceStore((state) => state.selection);
   const logsContext = useLogsSelectionStore((state) => state.context);
   const fixtureEvents = DEMO_LOGS.length + DEMO_REQUESTS.length;
 
@@ -47,14 +50,13 @@ export function StatusBar() {
     }
   }
 
-  const connected = status?.devices.filter((device) => device.status === "connected") ?? [];
-  const activeDevice = connected[0] ?? null;
+  const activeDevice = resolveActiveLiveDevice(status, selection);
   const liveCount = status?.connectedDevices ?? 0;
   const isDesktopStatus = mode === "desktop" && status !== null;
   const storedContext =
     logsContext && !logsContext.isDemo && !logsContext.isLive ? logsContext : null;
   const sessionLabel = activeDevice
-    ? `${activeDevice.appName ?? activeDevice.name}${activeDevice.appVersion ? ` ${activeDevice.appVersion}` : ""} — live`
+    ? `${activeDevice.appName ?? effectiveDeviceName(activeDevice)}${activeDevice.appVersion ? ` ${activeDevice.appVersion}` : ""} — live`
     : storedContext
       ? `${storedContext.appName ?? "Stored session"}${
           storedContext.appVersion ? ` ${storedContext.appVersion}` : ""
