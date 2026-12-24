@@ -23,9 +23,10 @@ use futures_util::{SinkExt, StreamExt};
 use reactocrown_core::{now_ms, Core};
 use reactocrown_protocol::{
     parse_client_message, AckPayload, Capability, ClientMessage, RejectionCode, ServerInfo,
-    ServerMessage, StateEditResultPayload, StateResyncPayload, WelcomePayload,
-    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS,
-    MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    ServerMessage, StateEditResultPayload, StateResyncPayload, StorageOperation,
+    StorageRequestPayload, StorageResponsePayload, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS,
+    DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS, MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -311,6 +312,75 @@ impl PendingStateActions {
     }
 }
 
+const MAX_PENDING_STORAGE_REQUESTS: usize = 32;
+
+struct PendingStorageRequest {
+    session_id: String,
+    provider_id: String,
+    operation: StorageOperation,
+    reply: oneshot::Sender<StorageResponsePayload>,
+}
+
+#[derive(Default)]
+struct PendingStorageRequests {
+    requests: Mutex<HashMap<String, PendingStorageRequest>>,
+}
+
+impl PendingStorageRequests {
+    fn insert(
+        &self,
+        request_id: String,
+        session_id: String,
+        provider_id: String,
+        operation: StorageOperation,
+        reply: oneshot::Sender<StorageResponsePayload>,
+    ) -> bool {
+        let mut requests = self.requests.lock().expect("pending storage requests lock");
+        if requests.len() >= MAX_PENDING_STORAGE_REQUESTS {
+            return false;
+        }
+        requests.insert(
+            request_id,
+            PendingStorageRequest {
+                session_id,
+                provider_id,
+                operation,
+                reply,
+            },
+        );
+        true
+    }
+
+    fn remove(&self, request_id: &str) -> Option<oneshot::Sender<StorageResponsePayload>> {
+        self.requests
+            .lock()
+            .expect("pending storage requests lock")
+            .remove(request_id)
+            .map(|entry| entry.reply)
+    }
+
+    fn resolve(&self, payload: StorageResponsePayload) -> bool {
+        let sender = {
+            let mut requests = self.requests.lock().expect("pending storage requests lock");
+            let Some(entry) = requests.get(&payload.request_id) else {
+                return false;
+            };
+            if entry.provider_id != payload.provider_id || entry.operation != payload.operation {
+                return false;
+            }
+            requests
+                .remove(&payload.request_id)
+                .map(|entry| entry.reply)
+        };
+        sender.is_some_and(|reply| reply.send(payload).is_ok())
+    }
+
+    fn fail_session(&self, session_id: &str) {
+        let mut requests = self.requests.lock().expect("pending storage requests lock");
+        requests.retain(|_, entry| entry.session_id != session_id);
+    }
+}
+
 struct AppState {
     core: Arc<Core>,
     config: Arc<ServerConfig>,
@@ -318,6 +388,7 @@ struct AppState {
     rate_limiter: Arc<Mutex<HandshakeRateLimiter>>,
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
+    pending_storage: Arc<PendingStorageRequests>,
     cancel: CancellationToken,
 }
 
@@ -339,6 +410,7 @@ pub enum ServerActionError {
 pub struct ServerControl {
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
+    pending_storage: Arc<PendingStorageRequests>,
     cancel: CancellationToken,
 }
 
@@ -428,6 +500,47 @@ impl ServerControl {
             }
         }
     }
+
+    /// Sends one bounded storage request to a connected session and waits for
+    /// the correlated response. Requests are never retried automatically.
+    pub async fn request_storage(
+        &self,
+        session_id: &str,
+        mut payload: StorageRequestPayload,
+        timeout: Duration,
+    ) -> Result<StorageResponsePayload, ServerActionError> {
+        if !self.registry.contains(session_id) {
+            return Err(ServerActionError::NotConnected);
+        }
+        let request_id = new_message_id("storage");
+        payload.request_id = request_id.clone();
+        let (reply, receiver) = oneshot::channel();
+        if !self.pending_storage.insert(
+            request_id.clone(),
+            session_id.to_string(),
+            payload.provider_id.clone(),
+            payload.operation,
+            reply,
+        ) {
+            return Err(ServerActionError::SendFailed);
+        }
+        let message = ServerMessage::storage_request(request_id.clone(), now_ms(), payload.clone());
+        if !self.registry.send(session_id, message) {
+            let _ = self.pending_storage.remove(&request_id);
+            return Err(ServerActionError::NotConnected);
+        }
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => {
+                let _ = self.pending_storage.remove(&request_id);
+                Err(ServerActionError::ResponseLost)
+            }
+            Err(_) => {
+                let _ = self.pending_storage.remove(&request_id);
+                Err(ServerActionError::Timeout)
+            }
+        }
+    }
 }
 
 pub struct ServerHandle {
@@ -480,6 +593,7 @@ pub async fn start_server(
     let cancel = CancellationToken::new();
     let registry = Arc::new(ConnectionRegistry::default());
     let pending_actions = Arc::new(PendingStateActions::default());
+    let pending_storage = Arc::new(PendingStorageRequests::default());
     let config = Arc::new(config);
     let state = Arc::new(AppState {
         core,
@@ -491,6 +605,7 @@ pub async fn start_server(
         connection_count: Arc::new(AtomicUsize::new(0)),
         registry: registry.clone(),
         pending_actions: pending_actions.clone(),
+        pending_storage: pending_storage.clone(),
         cancel: cancel.clone(),
     });
 
@@ -514,6 +629,7 @@ pub async fn start_server(
     let control = ServerControl {
         registry,
         pending_actions,
+        pending_storage,
         cancel: cancel.clone(),
     };
     Ok(ServerHandle {
@@ -544,6 +660,7 @@ struct SessionGuard {
     session_id: Option<String>,
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
+    pending_storage: Arc<PendingStorageRequests>,
 }
 
 impl Drop for SessionGuard {
@@ -551,6 +668,7 @@ impl Drop for SessionGuard {
         if let Some(session_id) = &self.session_id {
             self.registry.remove(session_id);
             self.pending_actions.fail_session(session_id);
+            self.pending_storage.fail_session(session_id);
             self.core.disconnect_session(session_id);
         }
         self.connection_count.fetch_sub(1, Ordering::SeqCst);
@@ -619,6 +737,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         session_id: None,
         registry: state.registry.clone(),
         pending_actions: state.pending_actions.clone(),
+        pending_storage: state.pending_storage.clone(),
     };
     let ip = addr.ip();
 
@@ -963,6 +1082,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
                                     }
                                     Ok(ClientMessage::StateEditResult { payload, .. }) => {
                                         state.pending_actions.resolve(payload);
+                                    }
+                                    Ok(ClientMessage::StorageResponse { payload, .. }) => {
+                                        state.pending_storage.resolve(payload);
                                     }
                                     Ok(ClientMessage::Hello { .. }) => {
                                         let message = "Duplicate handshake rejected.";

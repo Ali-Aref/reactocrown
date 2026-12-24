@@ -75,6 +75,29 @@ pub const MAX_STATE_EDIT_TEXT_CHARS: usize = 1024;
 /// Largest integer revision that stays exact in both Rust and JavaScript.
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
+/// Maximum characters for a storage provider display name.
+pub const MAX_STORAGE_PROVIDER_NAME_CHARS: usize = 64;
+/// Maximum characters for a storage key.
+pub const MAX_STORAGE_KEY_CHARS: usize = 256;
+/// Maximum allowed mutation keys advertised by one storage provider.
+pub const MAX_STORAGE_ALLOWED_KEYS: usize = 64;
+/// Maximum rows in one paginated storage key listing.
+pub const MAX_STORAGE_PAGE_LIMIT: usize = 50;
+/// Maximum characters in a storage Inline preview.
+pub const MAX_STORAGE_PREVIEW_CHARS: usize = 192;
+/// Maximum characters in a storage search term.
+pub const MAX_STORAGE_SEARCH_CHARS: usize = 128;
+/// Maximum characters in a storage error message.
+pub const MAX_STORAGE_ERROR_CHARS: usize = 256;
+/// Maximum string characters in a captured storage value.
+pub const MAX_STORAGE_VALUE_STRING_CHARS: usize = 32768;
+/// Maximum string characters in a storage write value.
+pub const MAX_STORAGE_WRITE_STRING_CHARS: usize = 4096;
+/// Maximum items or properties in a captured storage value.
+pub const MAX_STORAGE_VALUE_ITEMS: usize = 50;
+/// Maximum paginated storage key offset accepted on the wire.
+pub const MAX_STORAGE_KEY_OFFSET: u64 = 1_000_000;
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
     #[error("Frame exceeds the maximum size of {MAX_FRAME_BYTES} bytes.")]
@@ -513,6 +536,258 @@ pub struct StateEditResultPayload {
     pub revision: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StorageAdapter {
+    Mmkv,
+    AsyncStorage,
+}
+
+impl StorageAdapter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mmkv => "mmkv",
+            Self::AsyncStorage => "async-storage",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "mmkv" => Some(Self::Mmkv),
+            "async-storage" => Some(Self::AsyncStorage),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageValueType {
+    String,
+    Number,
+    Boolean,
+    Buffer,
+    Unsupported,
+}
+
+impl StorageValueType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+            Self::Buffer => "buffer",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "string" => Some(Self::String),
+            "number" => Some(Self::Number),
+            "boolean" => Some(Self::Boolean),
+            "buffer" => Some(Self::Buffer),
+            "unsupported" => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+
+    pub fn is_supported_read(self) -> bool {
+        !matches!(self, Self::Unsupported)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageWritableType {
+    String,
+    Number,
+    Boolean,
+}
+
+impl StorageWritableType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "string" => Some(Self::String),
+            "number" => Some(Self::Number),
+            "boolean" => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageOperation {
+    List,
+    Get,
+    Add,
+    Edit,
+    Delete,
+    Clear,
+}
+
+impl StorageOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Get => "get",
+            Self::Add => "add",
+            Self::Edit => "edit",
+            Self::Delete => "delete",
+            Self::Clear => "clear",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "list" => Some(Self::List),
+            "get" => Some(Self::Get),
+            "add" => Some(Self::Add),
+            "edit" => Some(Self::Edit),
+            "delete" => Some(Self::Delete),
+            "clear" => Some(Self::Clear),
+            _ => None,
+        }
+    }
+
+    pub fn is_mutation(self) -> bool {
+        matches!(self, Self::Add | Self::Edit | Self::Delete | Self::Clear)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageUnsupportedReason {
+    Unreadable,
+    UnsupportedType,
+    ReadError,
+}
+
+impl StorageUnsupportedReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::UnsupportedType => "unsupported_type",
+            Self::ReadError => "read_error",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "unreadable" => Some(Self::Unreadable),
+            "unsupported_type" => Some(Self::UnsupportedType),
+            "read_error" => Some(Self::ReadError),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageProviderPayload {
+    pub provider_id: String,
+    pub name: String,
+    pub adapter: StorageAdapter,
+    pub readable_types: Vec<StorageValueType>,
+    pub writable_types: Vec<StorageWritableType>,
+    pub mutations_enabled: bool,
+    pub allowed_keys: Vec<String>,
+    pub can_add: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub can_clear: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageKeyRow {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub value_type: StorageValueType,
+    pub size_bytes: u64,
+    pub preview: String,
+    pub masked: bool,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_reason: Option<StorageUnsupportedReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageValueDetail {
+    pub key: String,
+    #[serde(rename = "type")]
+    pub value_type: StorageValueType,
+    pub size_bytes: u64,
+    pub preview: String,
+    pub masked: bool,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported_reason: Option<StorageUnsupportedReason>,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageListPage {
+    pub provider_id: String,
+    pub keys: Vec<StorageKeyRow>,
+    pub total_keys: u64,
+    pub matched_keys: u64,
+    pub scanned_keys: u64,
+    pub has_more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
+    pub keys_truncated: bool,
+    pub refreshed_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageRequestPayload {
+    pub request_id: String,
+    pub provider_id: String,
+    pub operation: StorageOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_type: Option<StorageWritableType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StorageResponsePayload {
+    pub request_id: String,
+    pub provider_id: String,
+    pub operation: StorageOperation,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<StorageListPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<StorageValueDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -564,6 +839,12 @@ pub enum Event {
         timestamp: u64,
         payload: StateUpdatePayload,
     },
+    #[serde(rename = "storage.provider")]
+    StorageProvider {
+        id: String,
+        timestamp: u64,
+        payload: StorageProviderPayload,
+    },
 }
 
 impl Event {
@@ -576,7 +857,8 @@ impl Event {
             | Self::NetworkFailure { id, .. }
             | Self::NetworkCancel { id, .. }
             | Self::StateSnapshot { id, .. }
-            | Self::StateUpdate { id, .. } => id,
+            | Self::StateUpdate { id, .. }
+            | Self::StorageProvider { id, .. } => id,
         }
     }
 
@@ -589,7 +871,8 @@ impl Event {
             | Self::NetworkFailure { timestamp, .. }
             | Self::NetworkCancel { timestamp, .. }
             | Self::StateSnapshot { timestamp, .. }
-            | Self::StateUpdate { timestamp, .. } => *timestamp,
+            | Self::StateUpdate { timestamp, .. }
+            | Self::StorageProvider { timestamp, .. } => *timestamp,
         }
     }
 
@@ -603,6 +886,7 @@ impl Event {
             Self::NetworkCancel { .. } => "network.cancel",
             Self::StateSnapshot { .. } => "state.snapshot",
             Self::StateUpdate { .. } => "state.update",
+            Self::StorageProvider { .. } => "storage.provider",
         }
     }
 }
@@ -654,6 +938,13 @@ pub enum ClientMessage {
         timestamp: u64,
         payload: StateEditResultPayload,
     },
+    #[serde(rename = "control.storage_response")]
+    StorageResponse {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: StorageResponsePayload,
+    },
 }
 
 impl ClientMessage {
@@ -662,7 +953,8 @@ impl ClientMessage {
             Self::Hello { id, .. }
             | Self::EventBatch { id, .. }
             | Self::Ping { id, .. }
-            | Self::StateEditResult { id, .. } => id,
+            | Self::StateEditResult { id, .. }
+            | Self::StorageResponse { id, .. } => id,
         }
     }
 
@@ -672,6 +964,7 @@ impl ClientMessage {
             Self::EventBatch { .. } => "event.batch",
             Self::Ping { .. } => "control.ping",
             Self::StateEditResult { .. } => "control.state_edit_result",
+            Self::StorageResponse { .. } => "control.storage_response",
         }
     }
 }
@@ -786,6 +1079,13 @@ pub enum ServerMessage {
         timestamp: u64,
         payload: StateResyncPayload,
     },
+    #[serde(rename = "control.storage_request")]
+    StorageRequest {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: StorageRequestPayload,
+    },
 }
 
 impl ServerMessage {
@@ -865,6 +1165,19 @@ impl ServerMessage {
         }
     }
 
+    pub fn storage_request(
+        id: impl Into<String>,
+        timestamp: u64,
+        payload: StorageRequestPayload,
+    ) -> Self {
+        Self::StorageRequest {
+            v: PROTOCOL_VERSION,
+            id: id.into(),
+            timestamp,
+            payload,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Welcome { id, .. }
@@ -872,7 +1185,8 @@ impl ServerMessage {
             | Self::Pong { id, .. }
             | Self::Rejected { id, .. }
             | Self::StateEdit { id, .. }
-            | Self::StateResync { id, .. } => id,
+            | Self::StateResync { id, .. }
+            | Self::StorageRequest { id, .. } => id,
         }
     }
 }
@@ -1226,6 +1540,286 @@ fn validate_state_edit_result(payload: &StateEditResultPayload) -> Result<(), Pr
     Ok(())
 }
 
+fn validate_storage_key(value: &str) -> bool {
+    check_chars(value, 1, MAX_STORAGE_KEY_CHARS) && !value.chars().any(char::is_control)
+}
+
+fn validate_storage_json_value(
+    value: &Value,
+    max_string_chars: usize,
+) -> Result<(), ProtocolError> {
+    if json_depth(value) > MAX_JSON_DEPTH {
+        return Err(ProtocolError::NestedTooDeep);
+    }
+    match value {
+        Value::String(text) => {
+            if text.chars().count() > max_string_chars {
+                return Err(ProtocolError::InvalidPayload("storage value"));
+            }
+        }
+        Value::Array(items) => {
+            if items.len() > MAX_STORAGE_VALUE_ITEMS {
+                return Err(ProtocolError::InvalidPayload("storage array"));
+            }
+            for item in items {
+                validate_storage_json_value(item, max_string_chars)?;
+            }
+        }
+        Value::Object(map) => {
+            if map.len() > MAX_STORAGE_VALUE_ITEMS {
+                return Err(ProtocolError::InvalidPayload("storage object"));
+            }
+            for item in map.values() {
+                validate_storage_json_value(item, max_string_chars)?;
+            }
+        }
+        Value::Number(number) if !number.as_f64().is_some_and(f64::is_finite) => {
+            return Err(ProtocolError::InvalidPayload("storage number"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_storage_provider(payload: &StorageProviderPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.provider_id)
+        || !check_chars(&payload.name, 1, MAX_STORAGE_PROVIDER_NAME_CHARS)
+        || !is_single_line(&payload.name)
+        || payload.name.chars().any(char::is_control)
+        || payload.readable_types.is_empty()
+        || payload.readable_types.len() > 4
+        || payload.writable_types.len() > 3
+        || payload.allowed_keys.len() > MAX_STORAGE_ALLOWED_KEYS
+    {
+        return Err(ProtocolError::InvalidPayload("storage.provider"));
+    }
+    for (index, item) in payload.readable_types.iter().enumerate() {
+        if !item.is_supported_read() || payload.readable_types[..index].contains(item) {
+            return Err(ProtocolError::InvalidPayload("storage.provider"));
+        }
+    }
+    for (index, item) in payload.writable_types.iter().enumerate() {
+        if payload.writable_types[..index].contains(item) {
+            return Err(ProtocolError::InvalidPayload("storage.provider"));
+        }
+    }
+    for (index, key) in payload.allowed_keys.iter().enumerate() {
+        if !validate_storage_key(key) || payload.allowed_keys[..index].contains(key) {
+            return Err(ProtocolError::InvalidPayload("storage.provider"));
+        }
+    }
+    let key_mutations = payload.can_add || payload.can_edit || payload.can_delete;
+    let any_mutation = key_mutations || payload.can_clear;
+    if payload.mutations_enabled != any_mutation
+        || (key_mutations && payload.allowed_keys.is_empty())
+        || ((payload.can_add || payload.can_edit) && payload.writable_types.is_empty())
+    {
+        return Err(ProtocolError::InvalidPayload("storage.provider"));
+    }
+    Ok(())
+}
+
+fn validate_storage_key_row(row: &StorageKeyRow) -> Result<(), ProtocolError> {
+    if !validate_storage_key(&row.key)
+        || row.size_bytes > 1_000_000_000
+        || !check_chars(&row.preview, 0, MAX_STORAGE_PREVIEW_CHARS)
+        || row.preview.chars().any(char::is_control)
+    {
+        return Err(ProtocolError::InvalidPayload("storage key row"));
+    }
+    match (row.value_type, row.unsupported_reason) {
+        (StorageValueType::Unsupported, None) => {
+            return Err(ProtocolError::InvalidPayload("storage key row"));
+        }
+        (StorageValueType::Unsupported, Some(_)) => {}
+        (_, Some(_)) => return Err(ProtocolError::InvalidPayload("storage key row")),
+        (_, None) => {}
+    }
+    Ok(())
+}
+
+fn validate_storage_value_detail(detail: &StorageValueDetail) -> Result<(), ProtocolError> {
+    let row = StorageKeyRow {
+        key: detail.key.clone(),
+        value_type: detail.value_type,
+        size_bytes: detail.size_bytes,
+        preview: detail.preview.clone(),
+        masked: detail.masked,
+        truncated: detail.truncated,
+        unsupported_reason: detail.unsupported_reason,
+    };
+    validate_storage_key_row(&row)?;
+    validate_storage_json_value(&detail.value, MAX_STORAGE_VALUE_STRING_CHARS)
+}
+
+fn validate_storage_list_page(page: &StorageListPage) -> Result<(), ProtocolError> {
+    if !is_valid_id(&page.provider_id)
+        || page.keys.len() > MAX_STORAGE_PAGE_LIMIT
+        || page.total_keys > 1_000_000_000
+        || page.matched_keys > 1_000_000_000
+        || page.scanned_keys > 1_000_000_000
+        || !is_valid_timestamp(page.refreshed_at_ms)
+    {
+        return Err(ProtocolError::InvalidPayload("storage list page"));
+    }
+    for row in &page.keys {
+        validate_storage_key_row(row)?;
+    }
+    match (page.has_more, page.next_offset) {
+        (true, Some(offset)) if offset <= MAX_STORAGE_KEY_OFFSET => {}
+        (false, None) => {}
+        (true, _) | (false, Some(_)) => {
+            return Err(ProtocolError::InvalidPayload("storage list page"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_storage_request(payload: &StorageRequestPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id) || !is_valid_id(&payload.provider_id) {
+        return Err(ProtocolError::InvalidPayload("control.storage_request"));
+    }
+    match payload.operation {
+        StorageOperation::List => {
+            if payload.key.is_some() || payload.value_type.is_some() || payload.value.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+            if let Some(search) = &payload.search {
+                if !check_chars(search, 1, MAX_STORAGE_SEARCH_CHARS)
+                    || search.chars().any(char::is_control)
+                {
+                    return Err(ProtocolError::InvalidPayload("control.storage_request"));
+                }
+            }
+            if let Some(offset) = payload.offset {
+                if offset > MAX_STORAGE_KEY_OFFSET {
+                    return Err(ProtocolError::InvalidPayload("control.storage_request"));
+                }
+            }
+            if let Some(limit) = payload.limit {
+                if !(1..=MAX_STORAGE_PAGE_LIMIT as u32).contains(&limit) {
+                    return Err(ProtocolError::InvalidPayload("control.storage_request"));
+                }
+            }
+        }
+        StorageOperation::Get | StorageOperation::Delete => {
+            if payload.search.is_some()
+                || payload.offset.is_some()
+                || payload.limit.is_some()
+                || payload.value_type.is_some()
+                || payload.value.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+            let key = payload
+                .key
+                .as_deref()
+                .ok_or(ProtocolError::InvalidPayload("control.storage_request"))?;
+            if !validate_storage_key(key) {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+        }
+        StorageOperation::Add | StorageOperation::Edit => {
+            if payload.search.is_some() || payload.offset.is_some() || payload.limit.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+            let key = payload
+                .key
+                .as_deref()
+                .ok_or(ProtocolError::InvalidPayload("control.storage_request"))?;
+            if !validate_storage_key(key) {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+            let value_type = payload
+                .value_type
+                .ok_or(ProtocolError::InvalidPayload("control.storage_request"))?;
+            let value = payload
+                .value
+                .as_ref()
+                .ok_or(ProtocolError::InvalidPayload("control.storage_request"))?;
+            validate_storage_json_value(value, MAX_STORAGE_WRITE_STRING_CHARS)?;
+            let type_matches = match value_type {
+                StorageWritableType::String => matches!(value, Value::String(_)),
+                StorageWritableType::Number => matches!(value, Value::Number(_)),
+                StorageWritableType::Boolean => matches!(value, Value::Bool(_)),
+            };
+            if !type_matches {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+        }
+        StorageOperation::Clear => {
+            if payload.search.is_some()
+                || payload.offset.is_some()
+                || payload.limit.is_some()
+                || payload.key.is_some()
+                || payload.value_type.is_some()
+                || payload.value.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.storage_request"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_storage_response(payload: &StorageResponsePayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id) || !is_valid_id(&payload.provider_id) {
+        return Err(ProtocolError::InvalidPayload("control.storage_response"));
+    }
+    if !payload.ok {
+        let error = payload
+            .error
+            .as_deref()
+            .ok_or(ProtocolError::InvalidPayload("control.storage_response"))?;
+        if !check_chars(error, 1, MAX_STORAGE_ERROR_CHARS)
+            || !is_single_line(error)
+            || payload.list.is_some()
+            || payload.item.is_some()
+            || payload.changed.is_some()
+        {
+            return Err(ProtocolError::InvalidPayload("control.storage_response"));
+        }
+        return Ok(());
+    }
+    if payload.error.is_some() {
+        return Err(ProtocolError::InvalidPayload("control.storage_response"));
+    }
+    match payload.operation {
+        StorageOperation::List => {
+            let list = payload
+                .list
+                .as_ref()
+                .ok_or(ProtocolError::InvalidPayload("control.storage_response"))?;
+            if payload.item.is_some()
+                || payload.changed.is_some()
+                || list.provider_id != payload.provider_id
+            {
+                return Err(ProtocolError::InvalidPayload("control.storage_response"));
+            }
+            validate_storage_list_page(list)?;
+        }
+        StorageOperation::Get => {
+            let item = payload
+                .item
+                .as_ref()
+                .ok_or(ProtocolError::InvalidPayload("control.storage_response"))?;
+            if payload.list.is_some() || payload.changed.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.storage_response"));
+            }
+            validate_storage_value_detail(item)?;
+        }
+        StorageOperation::Add
+        | StorageOperation::Edit
+        | StorageOperation::Delete
+        | StorageOperation::Clear => {
+            if payload.changed.is_none() || payload.list.is_some() || payload.item.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.storage_response"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates one event after deserialization, including bounds not expressible
 /// in JSON Schema (nesting depth and serialized event size).
 fn validate_event(event: &Event) -> Result<(), ProtocolError> {
@@ -1317,6 +1911,7 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
         }
         Event::StateSnapshot { payload, .. } => validate_state_snapshot(payload)?,
         Event::StateUpdate { payload, .. } => validate_state_update(payload)?,
+        Event::StorageProvider { payload, .. } => validate_storage_provider(payload)?,
     }
     let encoded = serde_json::to_vec(event).map_err(|_| ProtocolError::InvalidPayload("event"))?;
     if encoded.len() > MAX_EVENT_BYTES {
@@ -1447,6 +2042,17 @@ pub fn parse_client_message(raw: &str) -> Result<ClientMessage, ProtocolError> {
                 payload,
             })
         }
+        "control.storage_response" => {
+            let payload: StorageResponsePayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.storage_response"))?;
+            validate_storage_response(&payload)?;
+            Ok(ClientMessage::StorageResponse {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
         _ => Err(ProtocolError::UnknownMessageType),
     }
 }
@@ -1569,6 +2175,17 @@ pub fn parse_server_message(raw: &str) -> Result<ServerMessage, ProtocolError> {
                 .map_err(|_| ProtocolError::InvalidPayload("control.state_resync"))?;
             validate_state_resync(&payload)?;
             Ok(ServerMessage::StateResync {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
+        "control.storage_request" => {
+            let payload: StorageRequestPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.storage_request"))?;
+            validate_storage_request(&payload)?;
+            Ok(ServerMessage::StorageRequest {
                 v: PROTOCOL_VERSION,
                 id: envelope.id,
                 timestamp: envelope.timestamp,

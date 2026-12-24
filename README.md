@@ -3,34 +3,40 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 06 — Zustand State inspector and
-first-party extension lifecycle** of the approved MVP plan. It keeps the
-Sprint 02 loopback WebSocket server, canonical protocol v1, TypeScript
-core/React Native SDK and Expo playground, Sprint 03 SQLite log
-storage/Logs inspector, Sprint 04 Network Requests inspector and Sprint 05
-multi-device switching/real Overview, and adds:
+Expo. This repository is at **Sprint 07 — MMKV and AsyncStorage Storage
+inspector** of the approved MVP plan. It preserves the Sprint 02 loopback
+WebSocket server, canonical protocol v1, TypeScript core/React Native SDK and
+Expo playground, Sprint 03 SQLite log storage/Logs inspector, Sprint 04 Network
+Requests inspector, Sprint 05 multi-device switching/real Overview and Sprint
+06 Zustand State inspector/extension lifecycle, and adds:
 
-- the typed first-party extension lifecycle in `@reactocrown/core` (registration,
-  capabilities, start/stop/teardown, event publication and allowlisted actions);
-- the independent `@reactocrown/zustand` package (peer dependency
-  `zustand >=4.5 <6`) that registers named stores, publishes redacted bounded
-  snapshots/coalesced diffs with revisions, handles resync and explicit
-  allowlisted primitive edits, and unsubscribes on teardown;
-- additive protocol v1 state events (`state.snapshot`, `state.update`) and
-  correlated control messages (`control.state_edit`,
-  `control.state_edit_result`, `control.state_resync`);
-- SQLite migration 4 storing the current snapshot plus bounded change history,
-  with revision-gap detection/resync and second-pass redaction;
-- typed Tauri commands and the complete **State** inspector (searchable store
-  list, lazy typed tree, previous/current diffs, resync, confirmation-gated
-  allowlisted edits and honest demo/history/unsupported/error states);
-- real playground Zustand stores and State lab controls.
+- separate first-party `@reactocrown/mmkv` (peer `react-native-mmkv >=3 <5`) and
+  `@reactocrown/async-storage` (peer
+  `@react-native-async-storage/async-storage >=2 <4`) provider packages wrapping
+  explicitly supplied real storage instances;
+- the shared `@reactocrown/core` storage extension with capability-aware lazy
+  paginated key listing, value fetching, sensitive-key masking/redaction,
+  bounded previews/values/scan counts and explicit provider metadata;
+- additive protocol v1 `storage.provider` events and correlated
+  `control.storage_request`/`control.storage_response` list/get/mutation
+  messages with shared schemas, fixtures and Rust/TS validators;
+- SQLite migration 5 (`storage_providers`, bounded `storage_keys`) with
+  second-pass redaction, provider/session isolation, retention cascade,
+  persisted read-only history and a sanitized `reactocrown.storage.v1` export;
+- typed Tauri commands and the complete **Storage** inspector route (provider/
+  instance selector, searchable paged key/value preview/type/size table, lazy
+  raw/JSON detail, copy controls, sanitized export, confirmed add/edit/delete/
+  clear actions disabled by default until a provider explicitly allows keys/
+  types/operations, and honest demo/history/error/unsupported states);
+- real playground MMKV and AsyncStorage providers, synthetic sample keys and a
+  **Storage lab · Sprint 07** card with a next-connect mutation toggle.
 
-Sprint 06 does **not** include storage/query/navigation/command inspectors
-(07–10), a full Sessions library/import (Sprint 11) or configurable
-settings/privacy/LAN controls (Sprint 12). State, logs and network data persist
-locally only; there is no Reactotron dependency, protocol or compatibility
-layer, no Redux adapter, no request replay and no unified timeline.
+Sprint 07 does **not** include Query/Navigation/Command inspectors (08–10), a
+full Sessions library/import (Sprint 11) or configurable settings/privacy/LAN
+controls (Sprint 12). Storage, logs, network and state data persist locally
+only; there is no Reactotron dependency, protocol or compatibility layer, no
+Redux adapter, no SecureStore reading, request replay, unified timeline or
+remote command execution.
 
 ## Quick start
 
@@ -164,7 +170,62 @@ that port; update the playground URL and `adb reverse` commands to match
    types and edits on Cart Store are rejected without changing the app. Demo
    fixtures are clearly labeled, fictional and read-only.
 
-## What works in Sprint 06
+### 6. MMKV and AsyncStorage Storage inspector (Sprint 07)
+
+1. Rebuild/install the playground development client after the native storage
+   dependencies were added (`pnpm playground:android`, or `pnpm dev:playground`
+   if your existing dev client already contains `react-native-mmkv`,
+   `react-native-nitro-modules` and `@react-native-async-storage/async-storage`
+   through a fresh prebuild). The playground **Storage lab · Sprint 07** card
+   can populate synthetic keys in both providers; pressing **Connect** also
+   seeds them before registering the storage extension.
+2. Leave **Enable test storage mutations (next connect)** off first. Connect
+   and open **Storage** in ReactoCrown. Inspect **Playground MMKV** and
+   **AsyncStorage (default)**: readable/writable data types, captured/total
+   key counts, search, Prev/Next paging, value previews, types, sizes and
+   masked/truncated/unsupported flags. Select a key to lazily fetch its full
+   value and use Raw/JSON views plus copy key/value. Sensitive keys such as
+   `playground.apiToken` and `@playground/password` show `[redacted]` only;
+   large values and binary buffers show explicit truncation/buffer notes.
+3. Use **Populate storage**, **Update app values**, **Rotate fake secrets** and
+   **Add extra key** in the playground to change real stored values, then
+   refresh/inspect in ReactoCrown. Values are loaded only for the visible key
+   page and the selected key; no full-store values are pushed or loaded.
+4. Disconnect and reconnect with the mutation toggle **on**. Only the MMKV
+   provider enables allowlisted mutations (`playground.note`,
+   `playground.retryCount`, `playground.darkMode`, `playground.extra`) with
+   add/edit/delete/clear allowed; AsyncStorage and other keys remain
+   read-only. Exercise **Add key**, **Edit value**, **Delete key** and
+   **Clear provider** confirmations (synthetic keys only), verify cancel does
+   nothing, adapter/validation rejections stay visible in the dialog, and
+   successful results toast, refresh the table/detail and change the real
+   playground storage.
+5. Switch devices or open a historical session: storage metadata and any
+   values previously fetched are read-only and labeled **History**; keys whose
+   values were never fetched show an explicit not-captured state. Demo fixture
+   sessions are fictional/read-only. Export writes a sanitized
+   `reactocrown.storage.v1` JSON file under the app-data `exports/` directory
+   with mode `0600`.
+
+## What works in Sprint 07
+
+- **Storage inspector and first-party storage extensions** (`packages/mmkv`,
+  `packages/async-storage`, `packages/core`, `packages/protocol`,
+  `crates/{protocol,core,storage,server}`,
+  `apps/desktop/src-tauri/src/server_manager.rs`,
+  `apps/desktop/src/features/storage/`, `apps/playground/src/storage.ts`,
+  `docs/architecture/storage-inspector.md`): explicit real-instance providers,
+  lazy paginated key metadata + detail fetch, sensitive/redacted value
+  masking and unsupported/truncated states, provider-isolated allowlisted
+  mutations off by default, migration 5 persistence/retention/export, typed
+  Tauri commands, complete Storage UI and docs.
+- **Storage playground lab:** real `createMMKV({ id: "playground-mmkv" })` plus
+  the default AsyncStorage export registered before connect, synthetic keys
+  covering strings/numbers/booleans/JSON/buffers/large/masked values, sample
+  value/secrets controls and a next-connect mutation-enable toggle confined to
+  the MMKV test allowlist.
+
+## What works through Sprint 06
 
 - **Zustand State inspector and first-party extension lifecycle** (`packages/core`,
   `packages/zustand`, `packages/protocol`, `crates/{protocol,core,storage,server}`,
@@ -354,19 +415,21 @@ apps/
   desktop/                 React + TypeScript frontend, Tauri v2 Rust backend
     src/app/               routing, providers, preferences store, toasts
     src/components/        shared UI primitives and approved shell pieces
-    src/features/          shell, welcome/connection setup, overview, logs, network, state, devices, settings, …
+    src/features/          shell, welcome/connection setup, overview, logs, network, state, storage, devices, settings, …
     src-tauri/             Tauri backend, preferences and embedded server manager
   playground/              Real Expo SDK 58 development-build test app
 crates/
   protocol/                Rust wire types, validators, fixture contract tests
   core/                    Sessions, pairing, event normalization, storage enqueue, bounded preview
-  storage/                 SQLite worker, migrations, sanitized log persistence, cursor queries, export
+  storage/                 SQLite worker, migrations 1–5, sanitized log/network/state/storage persistence, cursor queries, export
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
   core/                    @reactocrown/core (framework-independent SDK, extension lifecycle, opt-in console hook)
   react-native/            @reactocrown/react-native (RN/Expo SDK)
   zustand/                 @reactocrown/zustand (first-party Zustand state inspection extension)
+  mmkv/                    @reactocrown/mmkv (explicit MMKV storage provider)
+  async-storage/           @reactocrown/async-storage (explicit AsyncStorage provider)
 schemas/
   v1/                      Canonical JSON Schema files (wire-contract source of truth)
   fixtures/                Shared valid/invalid client/server message fixtures
@@ -375,7 +438,7 @@ tools/
   synthetic-clients/       Deterministic 1–10 protocol client simulator (Sprint 05)
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, desktop-shell.md
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
   sprints/                 Sprint completion reports
@@ -397,7 +460,11 @@ in [`docs/sprints/sprint-05.md`](docs/sprints/sprint-05.md). In Sprint 06 no
 Figma connection/exports were available either; the State Inspector was built
 from the approved design brief section 11 and the existing token/component
 system, with visual acceptance marked blocked in
-[`docs/sprints/sprint-06.md`](docs/sprints/sprint-06.md). No redesign was
+[`docs/sprints/sprint-06.md`](docs/sprints/sprint-06.md). In Sprint 07 no
+Figma connection/exports were available either; the Storage inspector was built
+from the approved design brief section 12 and the existing Figma-derived
+token/component system, with visual acceptance marked blocked in
+[`docs/sprints/sprint-07.md`](docs/sprints/sprint-07.md). No redesign was
 invented beyond those documented states.
 
 ## Privacy and security posture

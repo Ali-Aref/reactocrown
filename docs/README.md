@@ -22,6 +22,10 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Zustand State inspector and extension lifecycle](architecture/state-inspector.md) —
   typed extension contract, `@reactocrown/zustand`, state protocol events and
   edit control messages, SQLite migration 4, Tauri commands and State UI.
+- [Storage inspector](architecture/storage-inspector.md) — `@reactocrown/mmkv`
+  and `@reactocrown/async-storage` providers, lazy paginated keys/values,
+  confirmed allowlisted mutations, storage protocol messages, SQLite migration
+  5, Tauri commands, Storage UI and playground storage lab.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -46,6 +50,8 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   real Overview.
 - [Sprint 06](sprints/sprint-06.md) — Zustand State inspector, first-party
   extension lifecycle and state persistence.
+- [Sprint 07](sprints/sprint-07.md) — MMKV and AsyncStorage storage inspector,
+  lazy paginated inspection, confirmed mutations and storage persistence.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

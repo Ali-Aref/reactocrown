@@ -31,6 +31,8 @@ interface ConnectionState {
   liveNetworkRevision: number;
   receivedStateEvents: number;
   liveStateRevision: number;
+  receivedStorageEvents: number;
+  liveStorageRevision: number;
   bridgeError: string | null;
   initialize: () => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -65,6 +67,8 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
   liveNetworkRevision: 0,
   receivedStateEvents: 0,
   liveStateRevision: 0,
+  receivedStorageEvents: 0,
+  liveStorageRevision: 0,
   bridgeError: null,
 
   initialize: async () => {
@@ -106,6 +110,13 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
         set((state) => ({
           receivedStateEvents: state.receivedStateEvents + update.events,
           liveStateRevision: state.liveStateRevision + 1,
+        }));
+        return;
+      }
+      if (update.kind === "storage") {
+        set((state) => ({
+          receivedStorageEvents: state.receivedStorageEvents + update.events,
+          liveStorageRevision: state.liveStorageRevision + 1,
         }));
         return;
       }
@@ -244,6 +255,8 @@ export function resetConnectionStoreForTests(): void {
     liveNetworkRevision: 0,
     receivedStateEvents: 0,
     liveStateRevision: 0,
+    receivedStorageEvents: 0,
+    liveStorageRevision: 0,
     bridgeError: null,
   });
 }

@@ -68,6 +68,46 @@ export const MAX_STATE_EDIT_ERROR_CHARS = 256;
 export const MAX_STATE_EDIT_TEXT_CHARS = 1024;
 export const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
 
+export const MAX_STORAGE_KEY_CHARS = 256;
+export const MAX_STORAGE_PROVIDER_NAME_CHARS = 64;
+export const MAX_STORAGE_ALLOWED_KEYS = 64;
+export const MAX_STORAGE_PAGE_LIMIT = 50;
+export const MAX_STORAGE_PREVIEW_CHARS = 192;
+export const MAX_STORAGE_SEARCH_CHARS = 128;
+export const MAX_STORAGE_ERROR_CHARS = 256;
+export const MAX_STORAGE_VALUE_STRING_CHARS = 32768;
+export const MAX_STORAGE_WRITE_STRING_CHARS = 4096;
+export const MAX_STORAGE_VALUE_ITEMS = 50;
+export const MAX_STORAGE_KEY_OFFSET = 1_000_000;
+
+export const STORAGE_ADAPTERS = ["mmkv", "async-storage"] as const;
+export type StorageAdapter = (typeof STORAGE_ADAPTERS)[number];
+
+export const STORAGE_SUPPORTED_TYPES = ["string", "number", "boolean", "buffer"] as const;
+export type StorageSupportedType = (typeof STORAGE_SUPPORTED_TYPES)[number];
+
+export const STORAGE_WRITABLE_TYPES = ["string", "number", "boolean"] as const;
+export type StorageWritableType = (typeof STORAGE_WRITABLE_TYPES)[number];
+
+export const STORAGE_VALUE_TYPES = [
+  "string",
+  "number",
+  "boolean",
+  "buffer",
+  "unsupported",
+] as const;
+export type StorageValueType = (typeof STORAGE_VALUE_TYPES)[number];
+
+export const STORAGE_OPERATIONS = ["list", "get", "add", "edit", "delete", "clear"] as const;
+export type StorageOperation = (typeof STORAGE_OPERATIONS)[number];
+
+export const STORAGE_UNSUPPORTED_REASONS = [
+  "unreadable",
+  "unsupported_type",
+  "read_error",
+] as const;
+export type StorageUnsupportedReason = (typeof STORAGE_UNSUPPORTED_REASONS)[number];
+
 export const STATE_CHANGE_KINDS = ["set", "delete"] as const;
 export type StateChangeKind = (typeof STATE_CHANGE_KINDS)[number];
 
@@ -230,6 +270,69 @@ export interface StateEditResultPayload {
   revision?: number;
 }
 
+export interface StorageProviderPayload {
+  providerId: string;
+  name: string;
+  adapter: StorageAdapter;
+  readableTypes: StorageSupportedType[];
+  writableTypes: StorageWritableType[];
+  mutationsEnabled: boolean;
+  allowedKeys: string[];
+  canAdd: boolean;
+  canEdit: boolean;
+  canDelete: boolean;
+  canClear: boolean;
+}
+
+export interface StorageKeyRow {
+  key: string;
+  type: StorageValueType;
+  sizeBytes: number;
+  preview: string;
+  masked: boolean;
+  truncated: boolean;
+  unsupportedReason?: StorageUnsupportedReason;
+}
+
+export interface StorageValueDetail extends StorageKeyRow {
+  value: JsonValue;
+}
+
+export interface StorageListPage {
+  providerId: string;
+  keys: StorageKeyRow[];
+  totalKeys: number;
+  matchedKeys: number;
+  scannedKeys: number;
+  hasMore: boolean;
+  nextOffset?: number;
+  keysTruncated: boolean;
+  refreshedAtMs: number;
+}
+
+export interface StorageRequestPayload {
+  requestId: string;
+  providerId: string;
+  operation: StorageOperation;
+  search?: string;
+  offset?: number;
+  limit?: number;
+  key?: string;
+  valueType?: StorageWritableType;
+  value?: JsonValue;
+}
+
+export interface StorageResponsePayload {
+  requestId: string;
+  providerId: string;
+  operation: StorageOperation;
+  ok: boolean;
+  error?: string;
+  list?: StorageListPage;
+  item?: StorageValueDetail;
+  changed?: boolean;
+}
+
 export type Event =
   | {
       id: string;
@@ -278,6 +381,12 @@ export type Event =
       type: "state.update";
       timestamp: number;
       payload: StateUpdatePayload;
+    }
+  | {
+      id: string;
+      type: "storage.provider";
+      timestamp: number;
+      payload: StorageProviderPayload;
     };
 
 export interface EventBatchPayload {
@@ -318,6 +427,13 @@ export type ClientMessage =
       id: string;
       timestamp: number;
       payload: StateEditResultPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.storage_response";
+      id: string;
+      timestamp: number;
+      payload: StorageResponsePayload;
     };
 
 export interface ServerInfo {
@@ -400,6 +516,13 @@ export type ServerMessage =
       id: string;
       timestamp: number;
       payload: StateResyncPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.storage_request";
+      id: string;
+      timestamp: number;
+      payload: StorageRequestPayload;
     };
 
 type UnknownRecord = Record<string, unknown>;
@@ -1075,6 +1198,408 @@ function validateStateEditResultPayload(value: unknown): asserts value is StateE
   }
 }
 
+function isStorageAdapter(value: unknown): value is StorageAdapter {
+  return typeof value === "string" && (STORAGE_ADAPTERS as readonly string[]).includes(value);
+}
+
+function isStorageSupportedType(value: unknown): value is StorageSupportedType {
+  return (
+    typeof value === "string" && (STORAGE_SUPPORTED_TYPES as readonly string[]).includes(value)
+  );
+}
+
+function isStorageWritableType(value: unknown): value is StorageWritableType {
+  return typeof value === "string" && (STORAGE_WRITABLE_TYPES as readonly string[]).includes(value);
+}
+
+function isStorageValueType(value: unknown): value is StorageValueType {
+  return typeof value === "string" && (STORAGE_VALUE_TYPES as readonly string[]).includes(value);
+}
+
+function isStorageOperation(value: unknown): value is StorageOperation {
+  return typeof value === "string" && (STORAGE_OPERATIONS as readonly string[]).includes(value);
+}
+
+function isStorageUnsupportedReason(value: unknown): value is StorageUnsupportedReason {
+  return (
+    typeof value === "string" && (STORAGE_UNSUPPORTED_REASONS as readonly string[]).includes(value)
+  );
+}
+
+function validateStorageKey(value: unknown, context: string): asserts value is string {
+  if (!isBoundedString(value, 1, MAX_STORAGE_KEY_CHARS) || hasControlCharacter(value)) {
+    malformed(`${context} key is invalid.`);
+  }
+}
+
+function validateStorageJsonValue(
+  value: unknown,
+  depth: number,
+  maxStringChars: number,
+  context: string,
+): void {
+  if (depth > MAX_JSON_DEPTH) {
+    malformed(`${context} exceeds the maximum nesting depth.`);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      malformed(`${context} number is invalid.`);
+    }
+    return;
+  }
+  if (typeof value === "string") {
+    if (charLength(value) > maxStringChars) {
+      malformed(`${context} text is too long.`);
+    }
+    return;
+  }
+  if (value === null || typeof value === "boolean") {
+    return;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > MAX_STORAGE_VALUE_ITEMS) {
+      malformed(`${context} has too many items.`);
+    }
+    for (const item of value) {
+      validateStorageJsonValue(item, depth + 1, maxStringChars, context);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    const entries = Object.entries(value);
+    if (entries.length > MAX_STORAGE_VALUE_ITEMS) {
+      malformed(`${context} has too many properties.`);
+    }
+    for (const [, item] of entries) {
+      validateStorageJsonValue(item, depth + 1, maxStringChars, context);
+    }
+    return;
+  }
+  malformed(`${context} contains an unsupported value.`);
+}
+
+function validateStorageProviderPayload(value: unknown): asserts value is StorageProviderPayload {
+  const record = requireRecord(value, "storage.provider payload");
+  assertExactKeys(
+    record,
+    [
+      "providerId",
+      "name",
+      "adapter",
+      "readableTypes",
+      "writableTypes",
+      "mutationsEnabled",
+      "allowedKeys",
+      "canAdd",
+      "canEdit",
+      "canDelete",
+      "canClear",
+    ],
+    [],
+    "storage.provider payload",
+  );
+  if (!isId(record.providerId)) {
+    malformed("storage.provider providerId is invalid.");
+  }
+  if (
+    !isBoundedString(record.name, 1, MAX_STORAGE_PROVIDER_NAME_CHARS) ||
+    !isSingleLine(record.name) ||
+    hasControlCharacter(record.name)
+  ) {
+    malformed("storage.provider name is invalid.");
+  }
+  if (!isStorageAdapter(record.adapter)) {
+    malformed("storage.provider adapter is invalid.");
+  }
+  for (const [field, validator, max] of [
+    ["readableTypes", isStorageSupportedType, 4],
+    ["writableTypes", isStorageWritableType, 3],
+  ] as const) {
+    const list = record[field];
+    if (!Array.isArray(list) || list.length > max) {
+      malformed(`storage.provider ${field} is invalid.`);
+    }
+    const seen = new Set<string>();
+    for (const item of list) {
+      if (!validator(item) || seen.has(item)) {
+        malformed(`storage.provider ${field} is invalid.`);
+      }
+      seen.add(item);
+    }
+  }
+  if (
+    (record.readableTypes as unknown[]).length === 0 ||
+    typeof record.mutationsEnabled !== "boolean" ||
+    typeof record.canAdd !== "boolean" ||
+    typeof record.canEdit !== "boolean" ||
+    typeof record.canDelete !== "boolean" ||
+    typeof record.canClear !== "boolean"
+  ) {
+    malformed("storage.provider mutation flags are invalid.");
+  }
+  if (!Array.isArray(record.allowedKeys) || record.allowedKeys.length > MAX_STORAGE_ALLOWED_KEYS) {
+    malformed("storage.provider allowedKeys is invalid.");
+  }
+  const seenKeys = new Set<string>();
+  for (const key of record.allowedKeys) {
+    validateStorageKey(key, "storage.provider allowedKeys");
+    if (seenKeys.has(key)) {
+      malformed("storage.provider allowedKeys contains duplicates.");
+    }
+    seenKeys.add(key);
+  }
+  const keyMutations = Boolean(record.canAdd || record.canEdit || record.canDelete);
+  const anyMutation = keyMutations || Boolean(record.canClear);
+  if (
+    record.mutationsEnabled !== anyMutation ||
+    (keyMutations && record.allowedKeys.length === 0) ||
+    ((record.canAdd || record.canEdit) && (record.writableTypes as unknown[]).length === 0)
+  ) {
+    malformed("storage.provider mutation flags are inconsistent.");
+  }
+}
+
+function validateStorageKeyRow(value: unknown, context: string): asserts value is StorageKeyRow {
+  const record = requireRecord(value, context);
+  assertExactKeys(
+    record,
+    ["key", "type", "sizeBytes", "preview", "masked", "truncated"],
+    ["unsupportedReason"],
+    context,
+  );
+  validateStorageKey(record.key, context);
+  if (!isStorageValueType(record.type)) {
+    malformed(`${context} type is invalid.`);
+  }
+  if (!isIntegerInRange(record.sizeBytes, 0, 1_000_000_000)) {
+    malformed(`${context} sizeBytes is invalid.`);
+  }
+  if (
+    !isBoundedString(record.preview, 0, MAX_STORAGE_PREVIEW_CHARS) ||
+    hasControlCharacter(record.preview)
+  ) {
+    malformed(`${context} preview is invalid.`);
+  }
+  if (typeof record.masked !== "boolean" || typeof record.truncated !== "boolean") {
+    malformed(`${context} flags are invalid.`);
+  }
+  if (
+    record.unsupportedReason !== undefined &&
+    !isStorageUnsupportedReason(record.unsupportedReason)
+  ) {
+    malformed(`${context} unsupportedReason is invalid.`);
+  }
+  if (record.type === "unsupported" && record.unsupportedReason === undefined) {
+    malformed(`${context} unsupported values require a reason.`);
+  }
+  if (record.type !== "unsupported" && record.unsupportedReason !== undefined) {
+    malformed(`${context} only unsupported values carry a reason.`);
+  }
+}
+
+function validateStorageValueDetail(
+  value: unknown,
+  context: string,
+): asserts value is StorageValueDetail {
+  const record = requireRecord(value, context);
+  assertExactKeys(
+    record,
+    ["key", "type", "sizeBytes", "preview", "masked", "truncated", "value"],
+    ["unsupportedReason"],
+    context,
+  );
+  const { value: detailValue, ...row } = record;
+  validateStorageKeyRow(row, context);
+  validateStorageJsonValue(detailValue, 0, MAX_STORAGE_VALUE_STRING_CHARS, `${context} value`);
+}
+
+function validateStorageListPage(
+  value: unknown,
+  context: string,
+): asserts value is StorageListPage {
+  const record = requireRecord(value, context);
+  assertExactKeys(
+    record,
+    [
+      "providerId",
+      "keys",
+      "totalKeys",
+      "matchedKeys",
+      "scannedKeys",
+      "hasMore",
+      "keysTruncated",
+      "refreshedAtMs",
+    ],
+    ["nextOffset"],
+    context,
+  );
+  if (!isId(record.providerId)) {
+    malformed(`${context} providerId is invalid.`);
+  }
+  if (!Array.isArray(record.keys) || record.keys.length > MAX_STORAGE_PAGE_LIMIT) {
+    malformed(`${context} keys are invalid.`);
+  }
+  for (const row of record.keys) {
+    validateStorageKeyRow(row, `${context} key`);
+  }
+  if (
+    !isIntegerInRange(record.totalKeys, 0, 1_000_000_000) ||
+    !isIntegerInRange(record.matchedKeys, 0, 1_000_000_000) ||
+    !isIntegerInRange(record.scannedKeys, 0, 1_000_000_000) ||
+    typeof record.hasMore !== "boolean" ||
+    typeof record.keysTruncated !== "boolean" ||
+    !isTimestamp(record.refreshedAtMs)
+  ) {
+    malformed(`${context} counters are invalid.`);
+  }
+  if (record.nextOffset !== undefined) {
+    if (!isIntegerInRange(record.nextOffset, 0, MAX_STORAGE_KEY_OFFSET)) {
+      malformed(`${context} nextOffset is invalid.`);
+    }
+  }
+  if (record.hasMore && record.nextOffset === undefined) {
+    malformed(`${context} hasMore requires nextOffset.`);
+  }
+  if (!record.hasMore && record.nextOffset !== undefined) {
+    malformed(`${context} nextOffset requires hasMore.`);
+  }
+}
+
+function validateStorageRequestPayload(value: unknown): asserts value is StorageRequestPayload {
+  const record = requireRecord(value, "control.storage_request payload");
+  if (
+    !isId(record.requestId) ||
+    !isId(record.providerId) ||
+    !isStorageOperation(record.operation)
+  ) {
+    malformed("control.storage_request identifiers are invalid.");
+  }
+  const operation = record.operation;
+  if (operation === "list") {
+    assertExactKeys(
+      record,
+      ["requestId", "providerId", "operation"],
+      ["search", "offset", "limit"],
+      "control.storage_request payload",
+    );
+    if (
+      record.search !== undefined &&
+      (!isBoundedString(record.search, 1, MAX_STORAGE_SEARCH_CHARS) ||
+        hasControlCharacter(record.search))
+    ) {
+      malformed("control.storage_request search is invalid.");
+    }
+    if (
+      record.offset !== undefined &&
+      !isIntegerInRange(record.offset, 0, MAX_STORAGE_KEY_OFFSET)
+    ) {
+      malformed("control.storage_request offset is invalid.");
+    }
+    if (record.limit !== undefined && !isIntegerInRange(record.limit, 1, MAX_STORAGE_PAGE_LIMIT)) {
+      malformed("control.storage_request limit is invalid.");
+    }
+    return;
+  }
+  if (operation === "get" || operation === "delete") {
+    assertExactKeys(
+      record,
+      ["requestId", "providerId", "operation", "key"],
+      [],
+      "control.storage_request payload",
+    );
+    validateStorageKey(record.key, "control.storage_request");
+    return;
+  }
+  if (operation === "add" || operation === "edit") {
+    assertExactKeys(
+      record,
+      ["requestId", "providerId", "operation", "key", "valueType", "value"],
+      [],
+      "control.storage_request payload",
+    );
+    validateStorageKey(record.key, "control.storage_request");
+    if (!isStorageWritableType(record.valueType)) {
+      malformed("control.storage_request valueType is invalid.");
+    }
+    validateStorageJsonValue(
+      record.value,
+      0,
+      MAX_STORAGE_WRITE_STRING_CHARS,
+      "control.storage_request value",
+    );
+    const typeMatches =
+      record.valueType === "string"
+        ? typeof record.value === "string"
+        : record.valueType === "number"
+          ? typeof record.value === "number"
+          : typeof record.value === "boolean";
+    if (!typeMatches) {
+      malformed("control.storage_request value does not match valueType.");
+    }
+    return;
+  }
+  assertExactKeys(
+    record,
+    ["requestId", "providerId", "operation"],
+    [],
+    "control.storage_request payload",
+  );
+}
+
+function validateStorageResponsePayload(value: unknown): asserts value is StorageResponsePayload {
+  const record = requireRecord(value, "control.storage_response payload");
+  assertExactKeys(
+    record,
+    ["requestId", "providerId", "operation", "ok"],
+    ["error", "list", "item", "changed"],
+    "control.storage_response payload",
+  );
+  if (
+    !isId(record.requestId) ||
+    !isId(record.providerId) ||
+    !isStorageOperation(record.operation) ||
+    typeof record.ok !== "boolean"
+  ) {
+    malformed("control.storage_response identifiers are invalid.");
+  }
+  if (!record.ok) {
+    if (!isBoundedString(record.error, 1, MAX_STORAGE_ERROR_CHARS) || !isSingleLine(record.error)) {
+      malformed("control.storage_response error is invalid.");
+    }
+    if (record.list !== undefined || record.item !== undefined || record.changed !== undefined) {
+      malformed("control.storage_response failure must not include result data.");
+    }
+    return;
+  }
+  if (record.error !== undefined) {
+    malformed("control.storage_response must not include an error when ok.");
+  }
+  if (record.operation === "list") {
+    if (record.list === undefined || record.item !== undefined || record.changed !== undefined) {
+      malformed("control.storage_response list result is invalid.");
+    }
+    validateStorageListPage(record.list, "control.storage_response list");
+    if ((record.list as StorageListPage).providerId !== record.providerId) {
+      malformed("control.storage_response list provider mismatch.");
+    }
+    return;
+  }
+  if (record.operation === "get") {
+    if (record.item === undefined || record.list !== undefined || record.changed !== undefined) {
+      malformed("control.storage_response get result is invalid.");
+    }
+    validateStorageValueDetail(record.item, "control.storage_response item");
+    return;
+  }
+  if (
+    typeof record.changed !== "boolean" ||
+    record.list !== undefined ||
+    record.item !== undefined
+  ) {
+    malformed("control.storage_response mutation result is invalid.");
+  }
+}
+
 function validateEvent(value: unknown): asserts value is Event {
   const record = requireRecord(value, "event");
   assertExactKeys(record, ["id", "type", "timestamp", "payload"], [], "event");
@@ -1097,6 +1622,8 @@ function validateEvent(value: unknown): asserts value is Event {
     validateStateSnapshotPayload(record.payload);
   } else if (record.type === "state.update") {
     validateStateUpdatePayload(record.payload);
+  } else if (record.type === "storage.provider") {
+    validateStorageProviderPayload(record.payload);
   } else {
     malformed("Unknown event type.");
   }
@@ -1231,6 +1758,16 @@ export function parseClientMessage(raw: string): ClientMessage {
       id: envelope.id as string,
       timestamp: envelope.timestamp as number,
       payload: payload as StateEditResultPayload,
+    };
+  }
+  if (envelope.type === "control.storage_response") {
+    validateStorageResponsePayload(payload);
+    return {
+      v: PROTOCOL_VERSION,
+      type: "control.storage_response",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: payload as StorageResponsePayload,
     };
   }
   malformed("Unknown message type.");
@@ -1388,6 +1925,14 @@ export function parseServerMessage(raw: string): ServerMessage {
               requestId: (payload as StateResyncPayload).requestId,
               storeId: (payload as StateResyncPayload).storeId,
             },
+    };
+  }
+  if (envelope.type === "control.storage_request") {
+    validateStorageRequestPayload(payload);
+    return {
+      ...base,
+      type: "control.storage_request",
+      payload: payload as StorageRequestPayload,
     };
   }
   malformed("Unknown message type.");

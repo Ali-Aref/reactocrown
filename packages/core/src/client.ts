@@ -27,6 +27,9 @@ import {
   type StateEditResultPayload,
   type StateSnapshotPayload,
   type StateUpdatePayload,
+  type StorageProviderPayload,
+  type StorageRequestPayload,
+  type StorageResponsePayload,
 } from "@reactocrown/protocol";
 import {
   consoleArgsToLog,
@@ -41,6 +44,11 @@ import {
 } from "./network";
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
+import {
+  sanitizeStorageListPage,
+  sanitizeStorageProviderPayload,
+  sanitizeStorageValueDetail,
+} from "./storage";
 import { defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
 import {
   EXTENSION_ACTION_TYPES,
@@ -103,6 +111,7 @@ interface ExtensionRecord {
 const STATE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const MAX_STATE_SNAPSHOT_BYTES = 24 * 1024;
 const MAX_STATE_VALUE_BYTES = 8 * 1024;
+const MAX_STORAGE_RESPONSE_BYTES = 48 * 1024;
 const TRUNCATION_MARKER_CHARS = Array.from("…[truncated]").length;
 
 function boundedStateText(value: string, maxChars: number): string {
@@ -508,9 +517,15 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   function buildEvent(type: "device.info", payload: DeviceInfoPayload): Event;
   function buildEvent(type: "state.snapshot", payload: StateSnapshotPayload): Event;
   function buildEvent(type: "state.update", payload: StateUpdatePayload): Event;
+  function buildEvent(type: "storage.provider", payload: StorageProviderPayload): Event;
   function buildEvent(
-    type: "log.entry" | "device.info" | "state.snapshot" | "state.update",
-    payload: LogEntryPayload | DeviceInfoPayload | StateSnapshotPayload | StateUpdatePayload,
+    type: "log.entry" | "device.info" | "state.snapshot" | "state.update" | "storage.provider",
+    payload:
+      | LogEntryPayload
+      | DeviceInfoPayload
+      | StateSnapshotPayload
+      | StateUpdatePayload
+      | StorageProviderPayload,
   ): Event {
     return {
       id: nextId("evt"),
@@ -1132,6 +1147,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       case "control.state_resync":
         dispatchExtensionAction({ type: "state.resync", payload: message.payload });
         break;
+      case "control.storage_request":
+        dispatchExtensionAction(storageRequestToAction(message.payload));
+        break;
       case "control.rejected": {
         const payload = message.payload;
         failTerminal(payload.message, payload.code, "rejected", true);
@@ -1422,7 +1440,163 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     }
   }
 
+  function storageRequestToAction(payload: StorageRequestPayload): ExtensionActionRequest {
+    if (payload.operation === "list") {
+      return {
+        type: "storage.list",
+        payload: {
+          requestId: payload.requestId,
+          providerId: payload.providerId,
+          ...(payload.search !== undefined ? { search: payload.search } : {}),
+          ...(payload.offset !== undefined ? { offset: payload.offset } : {}),
+          ...(payload.limit !== undefined ? { limit: payload.limit } : {}),
+        },
+      };
+    }
+    if (payload.operation === "get") {
+      return {
+        type: "storage.get",
+        payload: {
+          requestId: payload.requestId,
+          providerId: payload.providerId,
+          key: payload.key ?? "",
+        },
+      };
+    }
+    return {
+      type: "storage.mutate",
+      payload: {
+        requestId: payload.requestId,
+        providerId: payload.providerId,
+        operation: payload.operation,
+        ...(payload.key !== undefined ? { key: payload.key } : {}),
+        ...(payload.valueType !== undefined ? { valueType: payload.valueType } : {}),
+        ...(payload.value !== undefined ? { value: payload.value } : {}),
+      },
+    };
+  }
+
+  function sendStorageResponse(payload: StorageResponsePayload): void {
+    if (!enabled || currentStatus.state !== "connected" || !transport) {
+      return;
+    }
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: "control.storage_response",
+      id: nextId("storage-res"),
+      timestamp: now(),
+      payload,
+    };
+    try {
+      transport.send(serializeClientMessage(message));
+    } catch (error) {
+      handleTransportFailure(error);
+    }
+  }
+
+  function storageErrorResponse(
+    action: ExtensionActionRequest,
+    message: string,
+  ): StorageResponsePayload | null {
+    if (action.type === "storage.list") {
+      return {
+        requestId: action.payload.requestId,
+        providerId: action.payload.providerId,
+        operation: "list",
+        ok: false,
+        error: message,
+      };
+    }
+    if (action.type === "storage.get") {
+      return {
+        requestId: action.payload.requestId,
+        providerId: action.payload.providerId,
+        operation: "get",
+        ok: false,
+        error: message,
+      };
+    }
+    if (action.type === "storage.mutate") {
+      return {
+        requestId: action.payload.requestId,
+        providerId: action.payload.providerId,
+        operation: action.payload.operation,
+        ok: false,
+        error: message,
+      };
+    }
+    return null;
+  }
+
+  function buildStorageResponse(
+    action: ExtensionActionRequest,
+    outcome: ExtensionActionOutcome | undefined,
+  ): StorageResponsePayload | null {
+    if (
+      action.type !== "storage.list" &&
+      action.type !== "storage.get" &&
+      action.type !== "storage.mutate"
+    ) {
+      return null;
+    }
+    if (!outcome || outcome.ok !== true) {
+      const rawError =
+        outcome && outcome.ok === false && typeof outcome.error === "string"
+          ? outcome.error
+          : undefined;
+      return storageErrorResponse(
+        action,
+        safeActionError(rawError, "Storage request was rejected."),
+      );
+    }
+    if (action.type === "storage.list") {
+      const page =
+        outcome.list && outcome.list.providerId === action.payload.providerId
+          ? sanitizeStorageListPage(outcome.list, resolved.redactor)
+          : null;
+      if (!page || page.providerId !== action.payload.providerId) {
+        return storageErrorResponse(action, "Storage listing response was invalid.");
+      }
+      return {
+        requestId: action.payload.requestId,
+        providerId: action.payload.providerId,
+        operation: "list",
+        ok: true,
+        list: page,
+      };
+    }
+    if (action.type === "storage.get") {
+      const item = outcome.item
+        ? sanitizeStorageValueDetail(outcome.item, resolved.redactor, MAX_STORAGE_RESPONSE_BYTES)
+        : null;
+      if (!item) {
+        return storageErrorResponse(action, "Storage value response was invalid.");
+      }
+      return {
+        requestId: action.payload.requestId,
+        providerId: action.payload.providerId,
+        operation: "get",
+        ok: true,
+        item,
+      };
+    }
+    if (typeof outcome.changed !== "boolean") {
+      return storageErrorResponse(action, "Storage mutation result was invalid.");
+    }
+    return {
+      requestId: action.payload.requestId,
+      providerId: action.payload.providerId,
+      operation: action.payload.operation,
+      ok: true,
+      changed: outcome.changed,
+    };
+  }
+
   function dispatchExtensionAction(action: ExtensionActionRequest): void {
+    const isStorageAction =
+      action.type === "storage.list" ||
+      action.type === "storage.get" ||
+      action.type === "storage.mutate";
     const record = Array.from(extensions.values()).find(
       (candidate) =>
         !candidate.stopped &&
@@ -1438,6 +1612,14 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           ok: false,
           error: "State editing is not supported by this application.",
         });
+      } else if (isStorageAction) {
+        const response = storageErrorResponse(
+          action,
+          "Storage inspection is not supported by this application.",
+        );
+        if (response) {
+          sendStorageResponse(response);
+        }
       }
       return;
     }
@@ -1447,6 +1629,16 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         return;
       }
       settled = true;
+      if (action.type === "state.resync") {
+        return;
+      }
+      if (isStorageAction) {
+        const response = buildStorageResponse(action, outcome);
+        if (response) {
+          sendStorageResponse(response);
+        }
+        return;
+      }
       if (action.type !== "state.edit") {
         return;
       }
@@ -1492,14 +1684,12 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       if (isThenable<ExtensionActionOutcome>(result)) {
         void Promise.resolve(result)
           .then((outcome) => finish(outcome))
-          .catch((error) =>
-            finish({ ok: false, error: safeActionError(error, "State action failed.") }),
-          );
+          .catch((error) => finish({ ok: false, error: safeActionError(error, "Action failed.") }));
       } else {
         finish(result);
       }
     } catch (error) {
-      finish({ ok: false, error: safeActionError(error, "State action failed.") });
+      finish({ ok: false, error: safeActionError(error, "Action failed.") });
     }
   }
 
@@ -1541,6 +1731,17 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
             return null;
           }
           const built = buildEvent("state.snapshot", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "storage.provider") {
+          const payload = sanitizeStorageProviderPayload(event.payload, resolved.redactor);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("storage.provider", payload);
           if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
             return null;
           }

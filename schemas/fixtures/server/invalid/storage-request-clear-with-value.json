@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "control.storage_request",
+  "id": "storage-req-clear-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "requestId": "storage-clear-1",
+    "providerId": "playground-mmkv",
+    "operation": "clear",
+    "value": "x"
+  }
+}

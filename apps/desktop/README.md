@@ -4,8 +4,14 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 05 adds stable multi-device identity and the active-device switcher /
-management dialog (switch, local alias rename, disconnect, revoke future
+Sprint 07 adds the **Storage** inspector backed by real `@reactocrown/mmkv` and
+`@reactocrown/async-storage` providers: registered provider/instance selector,
+searchable paginated key/value preview/type/size table, lazy raw/JSON detail,
+copy controls, confirmed add/edit/delete/clear actions (off by default and
+limited to explicitly allowlisted providers/keys/types), sanitized export and
+clearly labeled read-only demo/history/unsupported states. Sprint 06 delivered
+the **State** inspector and extension lifecycle; Sprint 05 added stable
+multi-device identity and the active-device switcher / management dialog (switch, local alias rename, disconnect, revoke future
 pairing, connection details, reconnect state, capability indicators), SQLite
 migration 3 for local aliases, typed Overview aggregates from local SQLite,
 the real Overview screen (metrics, application info, request activity, severity
@@ -18,6 +24,7 @@ Sessions library arrive in later sprints; see the
 [MVP plan](../../docs/plans/project-plan.md),
 [protocol contract](../../docs/architecture/protocol.md),
 [state inspector architecture](../../docs/architecture/state-inspector.md),
+[storage inspector architecture](../../docs/architecture/storage-inspector.md),
 [multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
 and [log storage architecture](../../docs/architecture/log-storage.md).
 
@@ -37,8 +44,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
 - `src/components/` — shared UI primitives in `ui/` plus reusable presentation
   components.
 - `src/features/` — feature modules such as shell, welcome, overview, logs,
-  network, state, settings, connection, devices, palette, demo fixtures and
-  upcoming screens.
+  network, state, storage, settings, connection, devices, palette, demo
+  fixtures and upcoming screens.
 - `src/lib/` — formatting, theme, preferences schema, platform helpers and
   clipboard utilities.
 - `src/styles/index.css` — approved dark/light semantic design tokens and the
@@ -56,7 +63,10 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
   `get_network_request_detail`, `clear_session_network`,
   `export_session_network`, `export_network_request`,
   `set_network_preservation`, `list_state_stores`,
-  `get_state_store_detail`, `request_state_resync`, `edit_state`.
+  `get_state_store_detail`, `request_state_resync`, `edit_state`,
+  `list_storage_providers`, `query_storage_keys`, `refresh_storage_keys`,
+  `get_storage_key_detail`, `fetch_storage_value`, `mutate_storage`,
+  `export_session_storage`.
 - `public/` — static frontend assets.
 
 ## Development
@@ -90,21 +100,26 @@ pnpm check                                    # Formatting, lint, types and Rust
 - The webview has no filesystem, shell, HTTP, opener or remote-content
   capabilities; its capabilities remain limited to the custom title bar and
   window events. Typed commands expose preferences, server status/actions, the
-  bounded live channel and typed log/network/state queries, clear/export and
-  allowlisted confirmed state edits only — no raw SQL, arbitrary file paths,
-  generic property mutation or shell. Exports (logs, sessions, requests) are
-  written by the backend into `app-data/exports/` with mode `0600`.
+  bounded live channel and typed log/network/state/storage queries, clear/
+  export and allowlisted confirmed state/storage mutations only — no raw SQL,
+  arbitrary file paths, generic property mutation or shell. Exports (logs,
+  sessions, requests, storage) are written by the backend into
+  `app-data/exports/` with mode `0600`.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never
   persisted, logged, put in URLs or exported), expires after 30 minutes and
   can be regenerated. Failed handshakes are rate-limited.
 - Demo fixtures remain fictional, clearly labeled and isolated from real
-  sessions; they cannot be exported or cleared. Captured logs and network
-  metadata/details are sanitized in the SDK and again before SQLite
-  persistence/export, bounded by retention limits, and shown with explicit
-  storage error, loss, redaction and truncation indicators. Network body
-  capture is opt-in; the Preserve switch controls whether new live requests are
-  persisted (existing rows are never deleted by turning it off).
+  sessions; they cannot be exported or cleared. Captured logs, network
+  metadata/details and storage provider metadata/listed previews/lazily
+  fetched values are sanitized in the SDK and again before SQLite persistence/
+  export (sensitive storage keys masked to `[redacted]`), bounded by retention
+  limits, and shown with explicit storage error, loss, redaction and
+  truncation indicators. Network body capture is opt-in; the Preserve switch
+  controls whether new live requests are persisted (existing rows are never
+  deleted by turning it off). Storage mutations are off by default, limited to
+  a provider's explicit allowlist/type/capability set and require live
+  confirmation; historical/demo storage is read-only.
 - Preferences are validated JSON stored in the OS app-data directory, with a
   localStorage mirror used for fast theme paint and browser previews. The SQLite
   database (`reactocrown.sqlite3`) lives in the same app-data directory.

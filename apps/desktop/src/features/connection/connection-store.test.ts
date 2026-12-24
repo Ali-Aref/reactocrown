@@ -135,6 +135,13 @@ describe("connection store desktop bridge", () => {
     expect(useConnectionStore.getState().liveLogs).toEqual(snapshotLogs);
     expect(useConnectionStore.getState().receivedLiveLogs).toBe(1);
     expect(useConnectionStore.getState().lostLiveLogs).toBe(0);
+
+    mocks.onUpdate!({ kind: "state", events: 1 });
+    mocks.onUpdate!({ kind: "storage", events: 2 });
+    expect(useConnectionStore.getState().receivedStateEvents).toBe(1);
+    expect(useConnectionStore.getState().liveStateRevision).toBe(1);
+    expect(useConnectionStore.getState().receivedStorageEvents).toBe(2);
+    expect(useConnectionStore.getState().liveStorageRevision).toBe(1);
   });
 
   it("stays preview-only without a desktop backend", async () => {

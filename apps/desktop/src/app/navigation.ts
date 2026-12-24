@@ -93,8 +93,8 @@ export const ROUTES: readonly RouteMeta[] = [
     label: "Storage",
     group: "Inspectors",
     icon: Database,
-    upcomingSprint: 7,
-    summary: "Browse registered MMKV and AsyncStorage instances with lazy value inspection.",
+    summary:
+      "Inspect registered MMKV and AsyncStorage providers with paginated keys, lazy values and confirmed mutations.",
   },
   {
     id: "queries",

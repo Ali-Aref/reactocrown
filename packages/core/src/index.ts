@@ -25,6 +25,24 @@ export {
   type ConsoleListener,
   type ConsoleMethod,
 } from "./console";
+export {
+  createStorageExtension,
+  sanitizeStorageKeyRow,
+  sanitizeStorageListPage,
+  sanitizeStorageProviderPayload,
+  sanitizeStorageValueDetail,
+  buildStorageErrorMessage,
+  MAX_STORAGE_ERROR_CHARS,
+  MAX_STORAGE_PAGE_LIMIT,
+  MAX_STORAGE_SEARCH_CHARS,
+  type StorageAdapterEntry,
+  type StorageExtensionConfig,
+  type StorageProviderAdapter,
+  type StorageProviderMutations,
+  type StorageProviderSensitivity,
+  type StorageReadOptions,
+  type StorageWritableType,
+} from "./storage";
 export { EXTENSION_ACTION_TYPES } from "./types";
 export type {
   BatchConfig,
@@ -48,6 +66,10 @@ export type {
   ServerNegotiation,
   StateEditActionPayload,
   StateResyncActionPayload,
+  StorageGetActionPayload,
+  StorageListActionPayload,
+  StorageMutateActionPayload,
+  StorageMutationOperation,
   Transport,
   TransportCloseEvent,
   TransportFactory,

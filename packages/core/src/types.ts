@@ -8,6 +8,10 @@ import type {
   RejectionCode,
   StateSnapshotPayload,
   StateUpdatePayload,
+  StorageListPage,
+  StorageProviderPayload,
+  StorageValueDetail,
+  StorageWritableType,
 } from "@reactocrown/protocol";
 
 export type ConnectionState =
@@ -143,7 +147,13 @@ export interface LogEntryInput {
   stack?: string;
 }
 
-export const EXTENSION_ACTION_TYPES = ["state.edit", "state.resync"] as const;
+export const EXTENSION_ACTION_TYPES = [
+  "state.edit",
+  "state.resync",
+  "storage.list",
+  "storage.get",
+  "storage.mutate",
+] as const;
 export type ExtensionActionType = (typeof EXTENSION_ACTION_TYPES)[number];
 
 export interface StateEditActionPayload {
@@ -159,16 +169,55 @@ export interface StateResyncActionPayload {
   storeId?: string;
 }
 
+export interface StorageListActionPayload {
+  requestId: string;
+  providerId: string;
+  search?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface StorageGetActionPayload {
+  requestId: string;
+  providerId: string;
+  key: string;
+}
+
+export type StorageMutationOperation = "add" | "edit" | "delete" | "clear";
+
+export interface StorageMutateActionPayload {
+  requestId: string;
+  providerId: string;
+  operation: StorageMutationOperation;
+  key?: string;
+  valueType?: StorageWritableType;
+  value?: JsonValue;
+}
+
 export interface ExtensionActionPayloadMap {
   "state.edit": StateEditActionPayload;
   "state.resync": StateResyncActionPayload;
+  "storage.list": StorageListActionPayload;
+  "storage.get": StorageGetActionPayload;
+  "storage.mutate": StorageMutateActionPayload;
 }
 
 export type ExtensionActionRequest =
   | { type: "state.edit"; payload: StateEditActionPayload }
-  | { type: "state.resync"; payload: StateResyncActionPayload };
+  | { type: "state.resync"; payload: StateResyncActionPayload }
+  | { type: "storage.list"; payload: StorageListActionPayload }
+  | { type: "storage.get"; payload: StorageGetActionPayload }
+  | { type: "storage.mutate"; payload: StorageMutateActionPayload };
 
-export type ExtensionActionOutcome = { ok: true; revision?: number } | { ok: false; error: string };
+export type ExtensionActionOutcome =
+  | {
+      ok: true;
+      revision?: number;
+      list?: StorageListPage;
+      item?: StorageValueDetail;
+      changed?: boolean;
+    }
+  | { ok: false; error: string };
 
 export interface ExtensionContext {
   readonly clientInfo: ClientMetadata;
@@ -183,7 +232,8 @@ export type PublishableEvent =
   | { type: "log.entry"; payload: LogEntryPayload }
   | { type: "device.info"; payload: DeviceInfoPayload }
   | { type: "state.snapshot"; payload: StateSnapshotPayload }
-  | { type: "state.update"; payload: StateUpdatePayload };
+  | { type: "state.update"; payload: StateUpdatePayload }
+  | { type: "storage.provider"; payload: StorageProviderPayload };
 
 export interface ReactoCrownExtension {
   /** Unique extension name used to prevent duplicate registration. */

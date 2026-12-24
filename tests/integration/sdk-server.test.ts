@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ReactoCrownError, createReactoCrown } from "../../packages/react-native/src/index";
 import { createZustandStateExtension } from "../../packages/zustand/src/index";
+import { createStorageExtension, type StorageProviderAdapter } from "../../packages/core/src/index";
 
 interface ReadyInfo {
   port: number;
@@ -20,10 +21,12 @@ interface ServerHarness {
   deviceLines: string[];
   networkLines: string[];
   stateLines: string[];
+  storageLines: string[];
   waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForNetwork(timeoutMs?: number): Promise<string>;
   waitForStateCount(count: number, timeoutMs?: number): Promise<void>;
+  waitForStorageCount(count: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -50,7 +53,14 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     const deviceLines: string[] = [];
     const networkLines: string[] = [];
     const stateLines: string[] = [];
+    const storageLines: string[] = [];
     const stateWaiters: Array<{
+      count: number;
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    const storageWaiters: Array<{
       count: number;
       resolve: () => void;
       reject: (error: Error) => void;
@@ -62,6 +72,16 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
         if (stateLines.length >= waiter.count) {
           clearTimeout(waiter.timer);
           stateWaiters.splice(index, 1);
+          waiter.resolve();
+        }
+      }
+    };
+    const notifyStorageWaiters = () => {
+      for (let index = storageWaiters.length - 1; index >= 0; index -= 1) {
+        const waiter = storageWaiters[index]!;
+        if (storageLines.length >= waiter.count) {
+          clearTimeout(waiter.timer);
+          storageWaiters.splice(index, 1);
           waiter.resolve();
         }
       }
@@ -107,6 +127,9 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       } else if (line === "STATE") {
         stateLines.push(line);
         notifyStateWaiters();
+      } else if (line === "STORAGE") {
+        storageLines.push(line);
+        notifyStorageWaiters();
       } else if (line.startsWith("READY ") && !harness) {
         try {
           const ready = JSON.parse(line.slice(6)) as ReadyInfo;
@@ -149,6 +172,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
             deviceLines,
             networkLines,
             stateLines,
+            storageLines,
             waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
             waitForDevice: (predicate, timeoutMs) =>
               wait(deviceLines, deviceWaiters, predicate, timeoutMs),
@@ -195,6 +219,30 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
                   }, timeoutMs),
                 };
                 stateWaiters.push(waiter);
+              });
+            },
+            waitForStorageCount: (count, timeoutMs = 5000) => {
+              if (storageLines.length >= count) {
+                return Promise.resolve();
+              }
+              return new Promise<void>((resolveStorage, rejectStorage) => {
+                const waiter = {
+                  count,
+                  resolve: resolveStorage,
+                  reject: rejectStorage,
+                  timer: setTimeout(() => {
+                    const index = storageWaiters.indexOf(waiter);
+                    if (index >= 0) {
+                      storageWaiters.splice(index, 1);
+                    }
+                    rejectStorage(
+                      new Error(
+                        `Timed out waiting for ${count} storage event line(s); saw ${storageLines.length}.`,
+                      ),
+                    );
+                  }, timeoutMs),
+                };
+                storageWaiters.push(waiter);
               });
             },
             stop: () =>
@@ -483,6 +531,90 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       );
       expect(server.logLines.join("\n")).not.toContain("integration-state-password");
       expect(server.logLines.join("\n")).not.toContain("integration-state-token");
+    } finally {
+      unregister();
+      client.disconnect();
+    }
+  });
+
+  it("registers storage providers and publishes sanitized metadata over a real socket", async () => {
+    const values = new Map<string, string>([
+      ["playground.note", "Integration synthetic note"],
+      ["playground.apiToken", "integration-storage-secret"],
+    ]);
+    const provider: StorageProviderAdapter = {
+      providerId: "integration-mmkv",
+      name: "Integration MMKV",
+      adapter: "mmkv",
+      readableTypes: ["string"],
+      writableTypes: ["string"],
+      sensitivity: { sensitiveKeys: ["apiToken"] },
+      listKeys: () => Array.from(values.keys()),
+      readEntry: (key: string, options: { maxBytes: number }) => {
+        const value = values.get(key);
+        if (value === undefined) {
+          return null;
+        }
+        return {
+          type: "string" as const,
+          value: value.slice(0, options.maxBytes),
+          sizeBytes: value.length,
+          truncated: value.length > options.maxBytes,
+        };
+      },
+      writeEntry: (key: string, type: string, value: unknown) => {
+        if (type !== "string" || typeof value !== "string") {
+          throw new Error("Only string values are supported.");
+        }
+        values.set(key, value);
+      },
+      deleteEntry: (key: string) => {
+        values.delete(key);
+      },
+      clearEntries: () => {
+        values.clear();
+      },
+    };
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: {
+        deviceName: "Storage Integration Pixel",
+        appName: "Storage Integration App",
+        platform: "android",
+      },
+      capabilities: ["logs"],
+      consoleCapture: false,
+      networkCapture: false,
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    const baseline = server.storageLines.length;
+    const unregister = client.use(
+      createStorageExtension({
+        name: "integration-storage",
+        providers: [provider],
+        redaction: { secrets: ["integration-literal-secret"] },
+      }),
+    );
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId &&
+          JSON.parse(line).capabilities.includes("storage"),
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "storage"]);
+      await server.waitForStorageCount(baseline + 1);
+      unregister();
+      client.disconnect();
+      await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId && JSON.parse(line).status === "disconnected",
+      );
+      expect(server.logLines.join("\n")).not.toContain("integration-storage-secret");
     } finally {
       unregister();
       client.disconnect();

@@ -1,9 +1,10 @@
 # ReactoCrown protocol v1 and connection security
 
 Status: implemented in Sprint 02, extended additively for network lifecycle
-events in Sprint 04 and for Zustand state snapshots/diffs plus correlated state
-edit/resync control messages in Sprint 06. This document is the contract for
-the first-party Rust server and TypeScript SDK packages.
+events in Sprint 04, Zustand state snapshots/diffs plus correlated state
+edit/resync control messages in Sprint 06, and storage provider metadata plus
+correlated storage list/get/mutation requests in Sprint 07. This document is
+the contract for the first-party Rust server and TypeScript SDK packages.
 
 ## Source of truth and drift control
 
@@ -102,11 +103,12 @@ SDK client                                   ReactoCrown embedded server
 - The server sends `capabilities: ["logs"]` in v1. Client-declared capabilities
   are validated against the known list (`logs`, `network`, `state`, `storage`,
   `queries`, `navigation`, `commands`) and bounded to 8 unique entries. v1
-  defines log, device, network lifecycle and state snapshot/update events;
-  other families are reserved. The SDK adds `network` when `networkCapture`
-  is enabled, adds extension capabilities such as `state` when the extension
-  declares them, and the server rejects state events from sessions that did
-  not declare `state`.
+  defines log, device, network lifecycle, state snapshot/update and
+  storage.provider metadata events; other families are reserved. The SDK adds
+  `network` when `networkCapture` is enabled and adds extension capabilities
+  such as `state`/`storage` when an extension declares them; the server
+  rejects state/storage events from sessions that did not declare the matching
+  capability.
 
 ### Envelope fields
 
@@ -126,17 +128,19 @@ Every message is `{ "v": 1, "type": string, "id": id, "timestamp": integer, "pay
 | `event.batch`               | `seq` (integer ≥1, monotonic per connection, starts at 1), `events` (≤100), optional `dropped` (integer 0–1,000,000)                                                                                                                               |
 | `control.ping`              | optional `nonce` (1–64 chars)                                                                                                                                                                                                                      |
 | `control.state_edit_result` | correlated response to `control.state_edit`: `requestId`, `storeId`, `path`, `ok`, optional `error` (required when `!ok`, ≤256 single-line chars, forbidden when `ok`), optional `revision`                                                        |
+| `control.storage_response`  | correlated response to `control.storage_request`: `requestId`, `providerId`, `operation`, `ok`, optional `error` (required with `!ok`), `list` (list ok), `item` (get ok), `changed` (mutation ok)                                                 |
 
 ### Server messages
 
-| `type`                 | Payload                                                                                                                                                                                                                                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `control.welcome`      | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                              |
-| `control.ack`          | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                |
-| `control.pong`         | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                              |
-| `control.rejected`     | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                |
-| `control.state_edit`   | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically. |
-| `control.state_resync` | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                 |
+| `type`                    | Payload                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `control.welcome`         | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                              |
+| `control.ack`             | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                |
+| `control.pong`            | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                              |
+| `control.rejected`        | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                |
+| `control.state_edit`      | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically. |
+| `control.state_resync`    | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                 |
+| `control.storage_request` | `requestId`, `providerId`, `operation` (`list                                                                                                                                                                                                                                                          | get | add | edit | delete | clear`) and only operation-specific fields: list optional `search` (≤128)/`offset` (≤1,000,000)/`limit`(1–50); get/delete`key`(1–256 printable); add/edit`key`, `valueType` (`string | number | boolean`) and type-matched primitive `value`; clear none. Server caps 32 pending storage requests globally, times out after 5 s, ignores mismatched results and never retries automatically. |
 
 ### Events (v1)
 
@@ -171,6 +175,16 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   session's `state` capability. See
   [state-inspector.md](state-inspector.md) for revision/resync, redaction,
   storage and edit validation semantics.
+- `storage.provider`: `providerId`, bounded display `name`, `adapter`
+  (`mmkv|async-storage`), unique `readableTypes` subset of
+  `string|number|boolean|buffer`, unique `writableTypes` subset of
+  `string|number|boolean`, `mutationsEnabled`, `allowedKeys` (≤64 unique keys
+  of 1–256 printable chars) and `canAdd`/`canEdit`/`canDelete`/`canClear`.
+  Flags must be consistent with mutation enablement, allowlists and writable
+  types; events require the session's `storage` capability and carry metadata
+  only (never key values). See
+  [storage-inspector.md](storage-inspector.md) for lazy pagination, sensitive
+  masking, bounds, mutation allowlists and storage-layer details.
 
 Network bodies are `{ "value": <bounded JSON/text>, "bytes"?: integer,
 "truncated"?: boolean }`; omitted reasons are `capture_disabled`, `empty`,
@@ -244,8 +258,13 @@ in [network-capture.md](network-capture.md).
 - This is a documented best-effort key/pattern policy, not a claim to catch
   every secret. Network capture follows the same rule: metadata and sanitized
   headers by default, bodies only with explicit opt-in and bounded/redacted
-  before queueing; pairing credentials are removed as literal secrets. State,
-  storage, query and navigation capture arrive with later inspectors.
+  before queueing; pairing credentials are removed as literal secrets. State
+  and storage events follow the same pre-queue sanitization: state snapshots/
+  diffs and storage provider metadata/listed previews/fetched values/detail
+  responses are bounded and redacted (sensitive storage keys masked to
+  `[redacted]` with explicit `masked` flags) before transmission, then redacted
+  again in Rust storage/export. Query and navigation inspectors arrive in later
+  sprints.
 - The desktop preferences file still contains only local UI preferences. The
   pairing token is never persisted. Safe serialization bounds depth, object
   keys, array items, string lengths, total bytes, circular references, getters,
@@ -268,11 +287,17 @@ false` as disabled. Disabled clients never construct a transport, open a
 `@reactocrown/core` exposes `use(extension)` with a unique `name`, optional
 capability declarations, `start(context)`/`stop()` and teardown. `start` may
 return a cleanup function or a promise of one; disposing is idempotent and
-errors are isolated. Extensions publish only bounded, redacted `log.entry` or
-`device.info` events through the same queue (`context.publish`). The full
-extension lifecycle is finalized in Sprint 06; no marketplace or remote code
-loading exists. `registerCommand` and correlated command messages are reserved
-for Sprint 10 and are not part of the v1 wire catalogue yet.
+errors are isolated. Extensions publish only bounded, redacted events
+(`log.entry`, `device.info`, `state.snapshot`, `state.update`,
+`storage.provider`) through the same queue (`context.publish`) and handle only
+allowlisted server actions (`state.edit`, `state.resync`, `storage.list`,
+`storage.get`, `storage.mutate`). The extension lifecycle was finalized in
+Sprint 06 and extended with the shared storage extension in Sprint 07;
+`createStorageExtension` plus `@reactocrown/mmkv`/
+`@reactocrown/async-storage` provider adapters use the same surface. No
+marketplace or remote code loading exists. `registerCommand` and correlated
+command messages remain reserved for Sprint 10 and are not part of the v1
+wire catalogue yet.
 
 ## Public SDK surface (Sprint 02, extended in Sprint 03/04)
 

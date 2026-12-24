@@ -1,0 +1,30 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-storage-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "dropped": 0,
+    "events": [
+      {
+        "id": "evt-storage-provider-1",
+        "type": "storage.provider",
+        "timestamp": 1766500000000,
+        "payload": {
+          "providerId": "playground-mmkv",
+          "name": "Playground MMKV",
+          "adapter": "sqlite",
+          "readableTypes": ["string", "number", "boolean", "buffer"],
+          "writableTypes": ["string", "number", "boolean"],
+          "mutationsEnabled": true,
+          "allowedKeys": ["playground.note", "playground.retryCount"],
+          "canAdd": true,
+          "canEdit": true,
+          "canDelete": true,
+          "canClear": true
+        }
+      }
+    ]
+  }
+}

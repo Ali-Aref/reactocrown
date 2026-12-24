@@ -947,3 +947,230 @@ async fn state_edit_and_resync_actions_round_trip_with_correlation_and_timeouts(
     wait_for(|| core.snapshot().connected_devices == 0).await;
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn storage_requests_correlate_validate_mismatches_timeout_and_disconnect() {
+    use reactocrown_protocol::{
+        StorageKeyRow, StorageListPage, StorageOperation, StorageRequestPayload,
+        StorageResponsePayload, StorageValueType,
+    };
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut hello = hello_message(&token);
+    if let ClientMessage::Hello { payload, .. } = &mut hello {
+        payload.capabilities.push(Capability::Storage);
+    }
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello).await;
+    let session_id = match recv_server(&mut client).await {
+        ServerMessage::Welcome { payload, .. } => payload.session_id,
+        other => panic!("expected welcome, got {other:?}"),
+    };
+    assert!(core.session_has_capability(&session_id, Capability::Storage));
+    let control = handle.control();
+
+    let request_control = control.clone();
+    let request_session = session_id.clone();
+    let request = tokio::spawn(async move {
+        request_control
+            .request_storage(
+                &request_session,
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: "playground-mmkv".to_string(),
+                    operation: StorageOperation::List,
+                    search: Some("playground".to_string()),
+                    offset: Some(0),
+                    limit: Some(25),
+                    key: None,
+                    value_type: None,
+                    value: None,
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    let request_id = match recv_server(&mut client).await {
+        ServerMessage::StorageRequest { id, payload, .. } => {
+            assert_eq!(payload.request_id, id);
+            assert_eq!(payload.provider_id, "playground-mmkv");
+            assert_eq!(payload.operation, StorageOperation::List);
+            assert_eq!(payload.search.as_deref(), Some("playground"));
+            assert_eq!(payload.limit, Some(25));
+            payload.request_id
+        }
+        other => panic!("expected storage request, got {other:?}"),
+    };
+
+    let make_page = |provider_id: &str| StorageListPage {
+        provider_id: provider_id.to_string(),
+        keys: vec![StorageKeyRow {
+            key: "playground.note".to_string(),
+            value_type: StorageValueType::String,
+            size_bytes: 7,
+            preview: "updated".to_string(),
+            masked: false,
+            truncated: false,
+            unsupported_reason: None,
+        }],
+        total_keys: 1,
+        matched_keys: 1,
+        scanned_keys: 1,
+        has_more: false,
+        next_offset: None,
+        keys_truncated: false,
+        refreshed_at_ms: reactocrown_core::now_ms(),
+    };
+
+    // A response for the wrong provider is ignored; the request stays pending.
+    send_json(
+        &mut client,
+        &ClientMessage::StorageResponse {
+            v: PROTOCOL_VERSION,
+            id: "storage-res-mismatch".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: StorageResponsePayload {
+                request_id: request_id.clone(),
+                provider_id: "other-provider".to_string(),
+                operation: StorageOperation::List,
+                ok: true,
+                error: None,
+                list: Some(make_page("other-provider")),
+                item: None,
+                changed: None,
+            },
+        },
+    )
+    .await;
+
+    send_json(
+        &mut client,
+        &ClientMessage::StorageResponse {
+            v: PROTOCOL_VERSION,
+            id: "storage-res-ok".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: StorageResponsePayload {
+                request_id,
+                provider_id: "playground-mmkv".to_string(),
+                operation: StorageOperation::List,
+                ok: true,
+                error: None,
+                list: Some(make_page("playground-mmkv")),
+                item: None,
+                changed: None,
+            },
+        },
+    )
+    .await;
+    let outcome = request.await.expect("task joined").expect("storage result");
+    assert!(outcome.ok);
+    assert_eq!(outcome.operation, StorageOperation::List);
+    assert_eq!(
+        outcome.list.expect("list page").keys[0].key,
+        "playground.note"
+    );
+
+    // Unknown/disconnected sessions never receive requests.
+    assert_eq!(
+        control
+            .request_storage(
+                "sess_missing",
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: "playground-mmkv".to_string(),
+                    operation: StorageOperation::Clear,
+                    search: None,
+                    offset: None,
+                    limit: None,
+                    key: None,
+                    value_type: None,
+                    value: None,
+                },
+                Duration::from_millis(50),
+            )
+            .await
+            .unwrap_err(),
+        ServerActionError::NotConnected
+    );
+
+    // A silent client times out cleanly and remains usable.
+    let timeout_control = control.clone();
+    let timeout_session = session_id.clone();
+    let timeout_request = tokio::spawn(async move {
+        timeout_control
+            .request_storage(
+                &timeout_session,
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: "playground-mmkv".to_string(),
+                    operation: StorageOperation::Get,
+                    search: None,
+                    offset: None,
+                    limit: None,
+                    key: Some("playground.note".to_string()),
+                    value_type: None,
+                    value: None,
+                },
+                Duration::from_millis(80),
+            )
+            .await
+    });
+    match recv_server(&mut client).await {
+        ServerMessage::StorageRequest { payload, .. } => {
+            assert_eq!(payload.operation, StorageOperation::Get);
+            assert_eq!(payload.key.as_deref(), Some("playground.note"));
+        }
+        other => panic!("expected storage get request, got {other:?}"),
+    }
+    assert_eq!(
+        timeout_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::Timeout
+    );
+    send_json(
+        &mut client,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-after-storage-timeout".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload { nonce: None },
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::Pong { .. }
+    ));
+
+    // Disconnecting fails any pending storage request rather than hanging.
+    let pending_control = control.clone();
+    let pending_session = session_id.clone();
+    let pending_request = tokio::spawn(async move {
+        pending_control
+            .request_storage(
+                &pending_session,
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: "playground-mmkv".to_string(),
+                    operation: StorageOperation::Clear,
+                    search: None,
+                    offset: None,
+                    limit: None,
+                    key: None,
+                    value_type: None,
+                    value: None,
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::StorageRequest { .. }
+    ));
+    client.close(None).await.expect("close client");
+    assert_eq!(
+        pending_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::ResponseLost
+    );
+    handle.shutdown().await;
+}

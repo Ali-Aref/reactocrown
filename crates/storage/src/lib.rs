@@ -24,6 +24,7 @@ mod network;
 mod overview;
 mod redaction;
 mod state;
+mod storage_inspector;
 
 use network::{
     apply_network_events, clear_session_network, export_network_request, export_session_network,
@@ -54,6 +55,19 @@ pub use state::{
     DEFAULT_MAX_STATE_CHANGES_PER_STORE, DEFAULT_MAX_STATE_STORES_PER_SESSION,
     MAX_STATE_SNAPSHOT_BYTES, MAX_STATE_STRING_CHARS, MAX_STATE_VALUE_BYTES,
     STATE_RECENT_CHANGES_LIMIT,
+};
+use storage_inspector::{
+    apply_storage_list_page, apply_storage_provider, apply_storage_value_detail,
+    clear_storage_provider_keys, delete_storage_key, export_session_storage,
+    get_storage_key_detail, list_storage_providers, query_storage_keys,
+};
+pub use storage_inspector::{
+    sanitize_captured_storage_provider, storage_key_is_sensitive, CapturedStorageProvider,
+    StorageExportDocument, StorageKeyDetail, StorageKeyPage, StorageKeyQuery,
+    StorageProviderExport, StorageProviderSummary, StoredStorageKeyRow,
+    DEFAULT_MAX_STORAGE_EXPORT_KEYS, DEFAULT_MAX_STORAGE_KEYS_PER_PROVIDER,
+    DEFAULT_MAX_STORAGE_PROVIDERS_PER_SESSION, DEFAULT_MAX_STORAGE_VALUE_BYTES,
+    DEFAULT_STORAGE_KEY_PAGE_LIMIT, MAX_STORAGE_KEY_PAGE_LIMIT, MAX_STORAGE_VALUE_BYTES,
 };
 
 pub const MAX_MESSAGE_CHARS: usize = 8192;
@@ -106,6 +120,11 @@ pub struct StorageConfig {
     pub max_state_stores_per_session: usize,
     pub max_state_snapshot_bytes: usize,
     pub max_state_value_bytes: usize,
+    pub max_storage_providers_per_session: usize,
+    pub max_storage_keys_per_provider: usize,
+    pub max_storage_value_bytes: usize,
+    pub max_storage_preview_chars: usize,
+    pub max_storage_export_keys: usize,
 }
 
 impl Default for StorageConfig {
@@ -125,6 +144,11 @@ impl Default for StorageConfig {
             max_state_stores_per_session: DEFAULT_MAX_STATE_STORES_PER_SESSION,
             max_state_snapshot_bytes: MAX_STATE_SNAPSHOT_BYTES,
             max_state_value_bytes: MAX_STATE_VALUE_BYTES,
+            max_storage_providers_per_session: DEFAULT_MAX_STORAGE_PROVIDERS_PER_SESSION,
+            max_storage_keys_per_provider: DEFAULT_MAX_STORAGE_KEYS_PER_PROVIDER,
+            max_storage_value_bytes: DEFAULT_MAX_STORAGE_VALUE_BYTES,
+            max_storage_preview_chars: 160,
+            max_storage_export_keys: DEFAULT_MAX_STORAGE_EXPORT_KEYS,
         }
     }
 }
@@ -146,6 +170,14 @@ impl StorageConfig {
             .max_state_snapshot_bytes
             .clamp(1024, MAX_STATE_SNAPSHOT_BYTES);
         self.max_state_value_bytes = self.max_state_value_bytes.clamp(512, MAX_STATE_VALUE_BYTES);
+        self.max_storage_providers_per_session =
+            self.max_storage_providers_per_session.clamp(1, 64);
+        self.max_storage_keys_per_provider = self.max_storage_keys_per_provider.clamp(1, 20_000);
+        self.max_storage_value_bytes = self
+            .max_storage_value_bytes
+            .clamp(1024, MAX_STORAGE_VALUE_BYTES);
+        self.max_storage_preview_chars = self.max_storage_preview_chars.clamp(32, 192);
+        self.max_storage_export_keys = self.max_storage_export_keys.clamp(1, 20_000);
         self
     }
 }
@@ -400,6 +432,52 @@ enum Command {
     InsertLogs(Vec<CapturedLog>),
     InsertNetworkEvents(Vec<CapturedNetworkEvent>),
     InsertStateEvents(Vec<CapturedStateEvent>),
+    InsertStorageProviders(Vec<CapturedStorageProvider>),
+    ListStorageProviders {
+        session_id: String,
+        reply: oneshot::Sender<Result<Vec<StorageProviderSummary>, StorageError>>,
+    },
+    QueryStorageKeys {
+        query: StorageKeyQuery,
+        reply: oneshot::Sender<Result<Option<StorageKeyPage>, StorageError>>,
+    },
+    GetStorageKeyDetail {
+        session_id: String,
+        provider_id: String,
+        key: String,
+        reply: oneshot::Sender<Result<Option<StorageKeyDetail>, StorageError>>,
+    },
+    ApplyStorageListPage {
+        session_id: String,
+        page: Box<reactocrown_protocol::StorageListPage>,
+        received_at_ms: u64,
+        secrets: Vec<String>,
+        reply: oneshot::Sender<Result<bool, StorageError>>,
+    },
+    ApplyStorageValueDetail {
+        session_id: String,
+        provider_id: String,
+        detail: Box<reactocrown_protocol::StorageValueDetail>,
+        received_at_ms: u64,
+        secrets: Vec<String>,
+        reply: oneshot::Sender<Result<bool, StorageError>>,
+    },
+    DeleteStoredStorageKey {
+        session_id: String,
+        provider_id: String,
+        key: String,
+        reply: oneshot::Sender<Result<bool, StorageError>>,
+    },
+    ClearStoredStorageProvider {
+        session_id: String,
+        provider_id: String,
+        updated_at_ms: u64,
+        reply: oneshot::Sender<Result<u64, StorageError>>,
+    },
+    ExportSessionStorage {
+        session_id: String,
+        reply: oneshot::Sender<Result<StorageExportDocument, StorageError>>,
+    },
     ListStateStores {
         session_id: String,
         reply: oneshot::Sender<Result<Vec<StateStoreSummary>, StorageError>>,
@@ -791,6 +869,55 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 5 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE storage_providers (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                provider_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                adapter TEXT NOT NULL,
+                readable_types_json TEXT NOT NULL DEFAULT '[]',
+                writable_types_json TEXT NOT NULL DEFAULT '[]',
+                mutations_enabled INTEGER NOT NULL DEFAULT 0,
+                allowed_keys_json TEXT NOT NULL DEFAULT '[]',
+                can_add INTEGER NOT NULL DEFAULT 0,
+                can_edit INTEGER NOT NULL DEFAULT 0,
+                can_delete INTEGER NOT NULL DEFAULT 0,
+                can_clear INTEGER NOT NULL DEFAULT 0,
+                total_keys INTEGER NOT NULL DEFAULT 0,
+                keys_truncated INTEGER NOT NULL DEFAULT 0,
+                refreshed_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, provider_id)
+            );
+            CREATE INDEX storage_providers_session_idx
+                ON storage_providers(session_id, name COLLATE NOCASE, provider_id);
+            CREATE TABLE storage_keys (
+                session_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                storage_key TEXT NOT NULL,
+                value_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                preview TEXT NOT NULL DEFAULT '',
+                masked INTEGER NOT NULL DEFAULT 0,
+                truncated INTEGER NOT NULL DEFAULT 0,
+                unsupported_reason TEXT,
+                value_json TEXT,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, provider_id, storage_key),
+                FOREIGN KEY(session_id, provider_id)
+                    REFERENCES storage_providers(session_id, provider_id) ON DELETE CASCADE
+            );
+            CREATE INDEX storage_keys_provider_idx
+                ON storage_keys(session_id, provider_id, storage_key COLLATE NOCASE);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![5_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1124,6 +1251,136 @@ impl Storage {
         .await
     }
 
+    pub fn insert_storage_providers(&self, providers: Vec<CapturedStorageProvider>) {
+        if providers.is_empty() {
+            return;
+        }
+        let dropped = providers.len() as u64;
+        self.enqueue(Command::InsertStorageProviders(providers), dropped);
+    }
+
+    pub async fn list_storage_providers(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<StorageProviderSummary>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ListStorageProviders { session_id, reply })
+            .await
+    }
+
+    pub async fn query_storage_keys(
+        &self,
+        query: StorageKeyQuery,
+    ) -> Result<Option<StorageKeyPage>, StorageError> {
+        self.request(|reply| Command::QueryStorageKeys { query, reply })
+            .await
+    }
+
+    pub async fn get_storage_key_detail(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        key: &str,
+    ) -> Result<Option<StorageKeyDetail>, StorageError> {
+        let session_id = session_id.to_string();
+        let provider_id = provider_id.to_string();
+        let key = key.to_string();
+        self.request(|reply| Command::GetStorageKeyDetail {
+            session_id,
+            provider_id,
+            key,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn apply_storage_list_page(
+        &self,
+        session_id: &str,
+        page: &reactocrown_protocol::StorageListPage,
+        received_at_ms: u64,
+        secrets: &[&str],
+    ) -> Result<bool, StorageError> {
+        let session_id = session_id.to_string();
+        let page = Box::new(page.clone());
+        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
+        self.request(|reply| Command::ApplyStorageListPage {
+            session_id,
+            page,
+            received_at_ms,
+            secrets,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn apply_storage_value_detail(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        detail: &reactocrown_protocol::StorageValueDetail,
+        received_at_ms: u64,
+        secrets: &[&str],
+    ) -> Result<bool, StorageError> {
+        let session_id = session_id.to_string();
+        let provider_id = provider_id.to_string();
+        let detail = Box::new(detail.clone());
+        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
+        self.request(|reply| Command::ApplyStorageValueDetail {
+            session_id,
+            provider_id,
+            detail,
+            received_at_ms,
+            secrets,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn delete_stored_storage_key(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        key: &str,
+    ) -> Result<bool, StorageError> {
+        let session_id = session_id.to_string();
+        let provider_id = provider_id.to_string();
+        let key = key.to_string();
+        self.request(|reply| Command::DeleteStoredStorageKey {
+            session_id,
+            provider_id,
+            key,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn clear_stored_storage_provider(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        updated_at_ms: u64,
+    ) -> Result<u64, StorageError> {
+        let session_id = session_id.to_string();
+        let provider_id = provider_id.to_string();
+        self.request(|reply| Command::ClearStoredStorageProvider {
+            session_id,
+            provider_id,
+            updated_at_ms,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn export_session_storage(
+        &self,
+        session_id: &str,
+    ) -> Result<StorageExportDocument, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ExportSessionStorage { session_id, reply })
+            .await
+    }
+
     pub async fn query_session_overview(
         &self,
         session_id: &str,
@@ -1350,6 +1607,135 @@ fn worker_loop(
                         );
                     }
                 }
+            }
+            Command::InsertStorageProviders(providers) => {
+                let mut applied = 0u64;
+                for provider in &providers {
+                    let mut clean = provider.clone();
+                    sanitize_captured_storage_provider(&mut clean, &config, &[]);
+                    match apply_storage_provider(&mut connection, &config, &clean) {
+                        Ok(true) => applied += 1,
+                        Ok(false) => {}
+                        Err(_) => {
+                            record_worker_error(
+                                &health,
+                                "Local storage inspector could not save provider metadata.",
+                                providers.len() as u64,
+                            );
+                        }
+                    }
+                }
+                if applied > 0 {
+                    record_worker_success(&health, 1, 0);
+                }
+            }
+            Command::ListStorageProviders { session_id, reply } => {
+                let _ = reply.send(list_storage_providers(&connection, &session_id));
+            }
+            Command::QueryStorageKeys { query, reply } => {
+                let _ = reply.send(query_storage_keys(&connection, &query));
+            }
+            Command::GetStorageKeyDetail {
+                session_id,
+                provider_id,
+                key,
+                reply,
+            } => {
+                let _ = reply.send(get_storage_key_detail(
+                    &connection,
+                    &config,
+                    &session_id,
+                    &provider_id,
+                    &key,
+                ));
+            }
+            Command::ApplyStorageListPage {
+                session_id,
+                page,
+                received_at_ms,
+                secrets,
+                reply,
+            } => {
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let result = apply_storage_list_page(
+                    &mut connection,
+                    &config,
+                    &session_id,
+                    &page,
+                    received_at_ms,
+                    &secret_refs,
+                );
+                if result.is_ok() {
+                    record_worker_success(&health, 1, 0);
+                } else {
+                    record_worker_error(
+                        &health,
+                        "Local storage inspector could not save a key listing.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::ApplyStorageValueDetail {
+                session_id,
+                provider_id,
+                detail,
+                received_at_ms,
+                secrets,
+                reply,
+            } => {
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let result = apply_storage_value_detail(
+                    &mut connection,
+                    &config,
+                    &session_id,
+                    &provider_id,
+                    &detail,
+                    received_at_ms,
+                    &secret_refs,
+                );
+                if result.is_ok() {
+                    record_worker_success(&health, 1, 0);
+                } else {
+                    record_worker_error(
+                        &health,
+                        "Local storage inspector could not save a captured value.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::DeleteStoredStorageKey {
+                session_id,
+                provider_id,
+                key,
+                reply,
+            } => {
+                let result = delete_storage_key(&connection, &session_id, &provider_id, &key);
+                if result.is_ok() {
+                    record_worker_success(&health, 1, 0);
+                }
+                let _ = reply.send(result);
+            }
+            Command::ClearStoredStorageProvider {
+                session_id,
+                provider_id,
+                updated_at_ms,
+                reply,
+            } => {
+                let result = clear_storage_provider_keys(
+                    &connection,
+                    &session_id,
+                    &provider_id,
+                    updated_at_ms,
+                );
+                if result.is_ok() {
+                    record_worker_success(&health, 1, 0);
+                }
+                let _ = reply.send(result);
+            }
+            Command::ExportSessionStorage { session_id, reply } => {
+                let _ = reply.send(export_session_storage(&connection, &config, &session_id));
             }
             Command::ListStateStores { session_id, reply } => {
                 let _ = reply.send(list_state_stores(&connection, &session_id));
@@ -4209,7 +4595,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_four_creates_device_aliases_and_state_tables() {
+    fn migration_five_creates_storage_tables_and_preserves_prior_tables() {
         let mut connection = Connection::open_in_memory().expect("open");
         run_migrations(&mut connection).expect("migrations");
         let version: i64 = connection
@@ -4217,8 +4603,14 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 4);
-        for expected in ["device_aliases", "state_stores", "state_changes"] {
+        assert_eq!(version, 5);
+        for expected in [
+            "device_aliases",
+            "state_stores",
+            "state_changes",
+            "storage_providers",
+            "storage_keys",
+        ] {
             let table: Option<String> = connection
                 .query_row(
                     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -4254,5 +4646,480 @@ mod tests {
         assert_eq!(aliases[0].alias, "Lab Phone");
         drop(reopened);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+    fn storage_provider_fixture(session_id: &str) -> CapturedStorageProvider {
+        CapturedStorageProvider {
+            event_id: "evt-storage-provider".to_string(),
+            session_id: session_id.to_string(),
+            timestamp_ms: 1_700_000_000_000,
+            received_at_ms: 1_700_000_000_010,
+            provider_id: "mmkv-primary".to_string(),
+            name: "Playground MMKV".to_string(),
+            adapter: "mmkv".to_string(),
+            readable_types: vec![
+                "string".to_string(),
+                "number".to_string(),
+                "boolean".to_string(),
+                "buffer".to_string(),
+            ],
+            writable_types: vec![
+                "string".to_string(),
+                "number".to_string(),
+                "boolean".to_string(),
+            ],
+            mutations_enabled: true,
+            allowed_keys: vec![
+                "playground.note".to_string(),
+                "playground.retryCount".to_string(),
+            ],
+            can_add: true,
+            can_edit: true,
+            can_delete: true,
+            can_clear: true,
+        }
+    }
+
+    fn storage_list_page(
+        provider_id: &str,
+        keys: Vec<(&str, &str, u64, &str)>,
+    ) -> reactocrown_protocol::StorageListPage {
+        use reactocrown_protocol::StorageValueType;
+        let rows = keys
+            .into_iter()
+            .map(|(key, value_type, size_bytes, preview)| {
+                let value_type = match value_type {
+                    "number" => StorageValueType::Number,
+                    "boolean" => StorageValueType::Boolean,
+                    "buffer" => StorageValueType::Buffer,
+                    "unsupported" => StorageValueType::Unsupported,
+                    _ => StorageValueType::String,
+                };
+                reactocrown_protocol::StorageKeyRow {
+                    key: key.to_string(),
+                    value_type,
+                    size_bytes,
+                    preview: preview.to_string(),
+                    masked: false,
+                    truncated: false,
+                    unsupported_reason: if value_type == StorageValueType::Unsupported {
+                        Some(reactocrown_protocol::StorageUnsupportedReason::UnsupportedType)
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect::<Vec<_>>();
+        let total = rows.len() as u64;
+        reactocrown_protocol::StorageListPage {
+            provider_id: provider_id.to_string(),
+            keys: rows,
+            total_keys: total,
+            matched_keys: total,
+            scanned_keys: total,
+            has_more: false,
+            next_offset: None,
+            keys_truncated: false,
+            refreshed_at_ms: 1_700_000_000_500,
+        }
+    }
+
+    #[tokio::test]
+    async fn storage_provider_meta_and_listed_keys_are_sanitized_and_paginated() {
+        let storage = open_test().await;
+        storage.upsert_session(metadata("sess-storage"));
+        storage.upsert_session(SessionMetadata {
+            session_id: "sess-other".to_string(),
+            ..metadata("sess-other")
+        });
+        let mut provider = storage_provider_fixture("sess-storage");
+        provider.name = "Playground pairing rc_pairing_secret".to_string();
+        provider
+            .allowed_keys
+            .push("token rc_pairing_secret".to_string());
+        sanitize_captured_storage_provider(
+            &mut provider,
+            &StorageConfig::default(),
+            &["rc_pairing_secret"],
+        );
+        assert!(!provider.name.contains("rc_pairing_secret"));
+        assert!(provider.name.contains("[redacted]"));
+        storage.insert_storage_providers(vec![provider]);
+        storage.flush().await.expect("flush provider");
+
+        let providers = storage
+            .list_storage_providers("sess-storage")
+            .await
+            .expect("providers");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].provider_id, "mmkv-primary");
+        assert_eq!(providers[0].adapter, "mmkv");
+        assert_eq!(providers[0].total_keys, 0);
+        assert!(storage
+            .list_storage_providers("sess-missing")
+            .await
+            .is_err());
+
+        let mut keys = Vec::new();
+        let large_preview = "x".repeat(160);
+        keys.push(("playground.apiToken", "string", 20, "synthetic-secret"));
+        keys.push(("playground.large", "string", 40_000, large_preview.as_str()));
+        keys.push(("playground.weird", "unsupported", 0, "unsupported"));
+        for index in 0..27 {
+            keys.push((
+                Box::leak(format!("key-{index:02}").into_boxed_str()),
+                "string",
+                5,
+                "value",
+            ));
+        }
+        let page = storage_list_page("mmkv-primary", keys);
+        let secrets = ["rc_pairing_secret"];
+        let applied = storage
+            .apply_storage_list_page("sess-storage", &page, 1_700_000_001_000, &secrets)
+            .await
+            .expect("apply list");
+        assert!(applied);
+        storage.flush().await.expect("flush keys");
+
+        let first = storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-storage".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: Some(0),
+                limit: Some(10),
+            })
+            .await
+            .expect("query")
+            .expect("page");
+        assert_eq!(first.keys.len(), 10);
+        assert!(first.has_more);
+        assert_eq!(first.next_offset, Some(10));
+        assert_eq!(first.total_keys, 30);
+        assert_eq!(first.captured_keys, 30);
+        assert_eq!(first.matched_keys, 30);
+        assert_eq!(first.refreshed_at_ms, 1_700_000_000_500);
+        let encoded = serde_json::to_string(&first).expect("serialize page");
+        assert!(!encoded.contains("synthetic-secret"));
+
+        let second = storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-storage".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: Some(10),
+                limit: Some(25),
+            })
+            .await
+            .expect("query")
+            .expect("page");
+        assert_eq!(second.keys.len(), 20);
+        assert!(!second.has_more);
+
+        let search = storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-storage".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: Some("KEY-1".to_string()),
+                offset: None,
+                limit: None,
+            })
+            .await
+            .expect("query search")
+            .expect("page");
+        assert_eq!(search.matched_keys, 10);
+        assert_eq!(search.keys.len(), 10);
+
+        let all = storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-storage".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: Some(0),
+                limit: Some(50),
+            })
+            .await
+            .expect("query all")
+            .expect("page");
+        let all_encoded = serde_json::to_string(&all).expect("serialize all");
+        assert!(!all_encoded.contains("synthetic-secret"));
+        assert!(all_encoded.contains("[redacted]"));
+        let token_row = all
+            .keys
+            .iter()
+            .find(|row| row.key == "playground.apiToken")
+            .expect("token row present");
+        assert!(token_row.masked);
+        assert_eq!(token_row.preview, "[redacted]");
+        let large_row = all
+            .keys
+            .iter()
+            .find(|row| row.key == "playground.large")
+            .expect("large row");
+        assert_eq!(large_row.size_bytes, 40_000);
+        let weird_row = all
+            .keys
+            .iter()
+            .find(|row| row.key == "playground.weird")
+            .expect("unsupported row");
+        assert_eq!(weird_row.value_type, "unsupported");
+        assert_eq!(
+            weird_row.unsupported_reason.as_deref(),
+            Some("unsupported_type")
+        );
+
+        // Other sessions cannot see or mutate this provider's rows.
+        assert!(storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-other".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: None,
+                limit: None,
+            })
+            .await
+            .expect("isolated query")
+            .is_none());
+        let foreign_page = storage_list_page("mmkv-primary", vec![("x", "string", 1, "x")]);
+        assert!(!storage
+            .apply_storage_list_page("sess-other", &foreign_page, 1, &[])
+            .await
+            .expect("foreign list ignored"));
+    }
+
+    #[tokio::test]
+    async fn storage_value_details_are_redacted_bounded_and_survive_reopen() {
+        use reactocrown_protocol::{StorageValueDetail, StorageValueType};
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-storage-reopen-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("storage.sqlite3");
+        let config = StorageConfig {
+            max_storage_value_bytes: 1024,
+            ..StorageConfig::default()
+        };
+        {
+            let storage = Storage::open(&path, config.clone()).expect("open");
+            storage.upsert_session(metadata("sess-storage"));
+            storage.insert_storage_providers(vec![storage_provider_fixture("sess-storage")]);
+            storage.flush().await.expect("flush provider");
+            let secrets = ["rc_literal_secret"];
+
+            let sensitive = StorageValueDetail {
+                key: "playground.apiToken".to_string(),
+                value_type: StorageValueType::String,
+                size_bytes: 30,
+                preview: "raw-token-value".to_string(),
+                masked: false,
+                truncated: false,
+                unsupported_reason: None,
+                value: json!("raw-token-value"),
+            };
+            assert!(storage
+                .apply_storage_value_detail(
+                    "sess-storage",
+                    "mmkv-primary",
+                    &sensitive,
+                    1_700_000_002_000,
+                    &secrets,
+                )
+                .await
+                .expect("apply sensitive"));
+            storage.flush().await.expect("flush sensitive");
+            let detail = storage
+                .get_storage_key_detail("sess-storage", "mmkv-primary", "playground.apiToken")
+                .await
+                .expect("detail")
+                .expect("stored detail");
+            assert!(detail.row.masked);
+            assert_eq!(detail.row.preview, "[redacted]");
+            assert_eq!(detail.value, Some(json!("[redacted]")));
+            let encoded = serde_json::to_string(&detail).expect("serialize detail");
+            assert!(!encoded.contains("raw-token-value"));
+
+            let config_detail = StorageValueDetail {
+                key: "playground.config".to_string(),
+                value_type: StorageValueType::String,
+                size_bytes: 150,
+                preview: "{\"safe\":\"visible\"}".to_string(),
+                masked: false,
+                truncated: false,
+                unsupported_reason: None,
+                value: json!({
+                    "safe": "visible",
+                    "password": "nested-password",
+                    "note": format!("pair with {}", secrets[0]),
+                }),
+            };
+            assert!(storage
+                .apply_storage_value_detail(
+                    "sess-storage",
+                    "mmkv-primary",
+                    &config_detail,
+                    1_700_000_003_000,
+                    &secrets,
+                )
+                .await
+                .expect("apply config"));
+            let detail = storage
+                .get_storage_key_detail("sess-storage", "mmkv-primary", "playground.config")
+                .await
+                .expect("detail")
+                .expect("stored config");
+            let encoded = serde_json::to_string(&detail).expect("serialize config");
+            assert!(!encoded.contains("nested-password"));
+            assert!(!encoded.contains("rc_literal_secret"));
+            assert!(encoded.contains("visible"));
+            assert!(encoded.contains("[redacted]"));
+
+            let large = StorageValueDetail {
+                key: "playground.large".to_string(),
+                value_type: StorageValueType::String,
+                size_bytes: 5000,
+                preview: "large".to_string(),
+                masked: false,
+                truncated: false,
+                unsupported_reason: None,
+                value: json!("z".repeat(5000)),
+            };
+            assert!(storage
+                .apply_storage_value_detail(
+                    "sess-storage",
+                    "mmkv-primary",
+                    &large,
+                    1_700_000_004_000,
+                    &[],
+                )
+                .await
+                .expect("apply large"));
+            let detail = storage
+                .get_storage_key_detail("sess-storage", "mmkv-primary", "playground.large")
+                .await
+                .expect("detail")
+                .expect("stored large");
+            assert!(detail.row.truncated);
+            assert!(detail.value.as_ref().is_some_and(|value| value.is_string()));
+        }
+        {
+            let reopened = Storage::open(&path, config).expect("reopen");
+            let detail = reopened
+                .get_storage_key_detail("sess-storage", "mmkv-primary", "playground.config")
+                .await
+                .expect("detail after reopen")
+                .expect("stored config");
+            assert_eq!(detail.row.key, "playground.config");
+            let providers = reopened
+                .list_storage_providers("sess-storage")
+                .await
+                .expect("providers after reopen");
+            assert_eq!(providers[0].captured_keys, 3);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn storage_keys_prune_to_config_and_clear_delete_and_export() {
+        use reactocrown_protocol::{StorageValueDetail, StorageValueType};
+        let config = StorageConfig {
+            max_storage_keys_per_provider: 3,
+            max_storage_export_keys: 2,
+            ..StorageConfig::default()
+        };
+        let storage = Storage::open_in_memory(config).expect("open");
+        storage.upsert_session(metadata("sess-storage"));
+        storage.insert_storage_providers(vec![storage_provider_fixture("sess-storage")]);
+        storage.flush().await.expect("flush provider");
+        let page = storage_list_page(
+            "mmkv-primary",
+            vec![
+                ("key-a", "string", 1, "a"),
+                ("key-b", "string", 1, "b"),
+                ("key-c", "string", 1, "c"),
+                ("key-d", "string", 1, "d"),
+                ("key-e", "string", 1, "e"),
+            ],
+        );
+        storage
+            .apply_storage_list_page("sess-storage", &page, 1_700_000_000_000, &[])
+            .await
+            .expect("apply");
+        storage.flush().await.expect("flush");
+        let all = storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-storage".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: None,
+                limit: Some(50),
+            })
+            .await
+            .expect("query")
+            .expect("page");
+        assert_eq!(all.keys.len(), 3);
+        assert_eq!(all.captured_keys, 3);
+
+        let detail = StorageValueDetail {
+            key: "key-c".to_string(),
+            value_type: StorageValueType::String,
+            size_bytes: 1,
+            preview: "c".to_string(),
+            masked: false,
+            truncated: false,
+            unsupported_reason: None,
+            value: json!("c"),
+        };
+        storage
+            .apply_storage_value_detail(
+                "sess-storage",
+                "mmkv-primary",
+                &detail,
+                1_700_000_001_000,
+                &[],
+            )
+            .await
+            .expect("apply detail");
+        storage.flush().await.expect("flush detail");
+
+        let export = storage
+            .export_session_storage("sess-storage")
+            .await
+            .expect("export");
+        assert_eq!(export.format, "reactocrown.storage.v1");
+        assert_eq!(export.session.session_id, "sess-storage");
+        assert_eq!(export.providers.len(), 1);
+        assert!(export.truncated);
+
+        assert!(storage
+            .delete_stored_storage_key("sess-storage", "mmkv-primary", "key-c")
+            .await
+            .expect("delete"));
+        storage.flush().await.expect("flush delete");
+        assert!(storage
+            .get_storage_key_detail("sess-storage", "mmkv-primary", "key-c")
+            .await
+            .expect("detail")
+            .is_none());
+        let cleared = storage
+            .clear_stored_storage_provider("sess-storage", "mmkv-primary", 1_700_000_005_000)
+            .await
+            .expect("clear");
+        assert_eq!(cleared, 2);
+        storage.flush().await.expect("flush clear");
+        let empty = storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: "sess-storage".to_string(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: None,
+                limit: None,
+            })
+            .await
+            .expect("query")
+            .expect("page");
+        assert!(empty.keys.is_empty());
+        assert_eq!(empty.total_keys, 0);
     }
 }

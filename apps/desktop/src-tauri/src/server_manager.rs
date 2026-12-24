@@ -13,7 +13,9 @@ use std::time::Duration;
 use reactocrown_core::Core;
 use reactocrown_core::{now_ms, ConnectingClient, DeviceSnapshot, HandshakeFailure, LogPreview};
 use reactocrown_protocol::{
-    Capability, StateEditResultPayload, MAX_STATE_EDIT_TEXT_CHARS, PROTOCOL_VERSION,
+    Capability, StateEditResultPayload, StorageOperation, StorageRequestPayload,
+    MAX_STATE_EDIT_TEXT_CHARS, MAX_STORAGE_KEY_CHARS, MAX_STORAGE_SEARCH_CHARS,
+    MAX_STORAGE_WRITE_STRING_CHARS, PROTOCOL_VERSION,
 };
 use reactocrown_server::{
     start_server as start_loopback_server, ServerConfig, ServerControl, ServerHandle,
@@ -23,7 +25,8 @@ use reactocrown_storage::{
     ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
     LogSessionSummary, NetworkDetail, NetworkExportDocument, NetworkPage, NetworkQuery,
     NetworkRequestExportDocument, SessionOverview, StateStoreDetail, StateStoreSummary, Storage,
-    StorageHealth,
+    StorageExportDocument, StorageHealth, StorageKeyDetail, StorageKeyPage, StorageKeyQuery,
+    StorageProviderSummary,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -106,6 +109,26 @@ pub struct ExportNetworkResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportStorageResult {
+    pub session_id: String,
+    pub path: String,
+    pub provider_count: usize,
+    pub key_count: usize,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub exported_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageMutationResult {
+    pub provider_id: String,
+    pub operation: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LiveUpdate {
     Snapshot {
@@ -123,6 +146,9 @@ pub enum LiveUpdate {
         events: u64,
     },
     State {
+        events: u64,
+    },
+    Storage {
         events: u64,
     },
 }
@@ -226,6 +252,77 @@ fn require_state_capability(core: &Core, session_id: &str) -> Result<(), String>
         );
     }
     Ok(())
+}
+
+fn validate_storage_provider_id(provider_id: &str) -> Result<(), String> {
+    validate_identifier(provider_id, "storage provider")
+}
+
+fn validate_storage_key(key: &str) -> Result<(), String> {
+    let count = key.chars().count();
+    if !(1..=MAX_STORAGE_KEY_CHARS).contains(&count) || key.chars().any(char::is_control) {
+        return Err("Storage key is invalid.".to_string());
+    }
+    Ok(())
+}
+
+fn validate_storage_search(search: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = search.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.chars().count() > MAX_STORAGE_SEARCH_CHARS || raw.chars().any(char::is_control) {
+        return Err("Storage search term is invalid.".to_string());
+    }
+    Ok(Some(raw.to_string()))
+}
+
+fn require_storage_capability(core: &Core, session_id: &str) -> Result<(), String> {
+    if !core.is_session_connected(session_id) {
+        return Err("The selected device is not connected.".to_string());
+    }
+    if !core.session_has_capability(session_id, Capability::Storage) {
+        return Err(
+            "The connected application did not report storage inspection capability.".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_storage_write(
+    value_type: Option<&String>,
+    value: Option<&serde_json::Value>,
+) -> Result<(reactocrown_protocol::StorageWritableType, serde_json::Value), String> {
+    let raw_type = value_type.ok_or_else(|| "Storage value type is required.".to_string())?;
+    let parsed = match raw_type.as_str() {
+        "string" => reactocrown_protocol::StorageWritableType::String,
+        "number" => reactocrown_protocol::StorageWritableType::Number,
+        "boolean" => reactocrown_protocol::StorageWritableType::Boolean,
+        _ => return Err("Storage value type is invalid.".to_string()),
+    };
+    let raw_value = value
+        .cloned()
+        .ok_or_else(|| "Storage value is required.".to_string())?;
+    let valid = match parsed {
+        reactocrown_protocol::StorageWritableType::String => match &raw_value {
+            serde_json::Value::String(text) => {
+                text.chars().count() <= MAX_STORAGE_WRITE_STRING_CHARS
+                    && serde_json::to_vec(text)
+                        .map(|bytes| bytes.len())
+                        .unwrap_or(usize::MAX)
+                        <= 16 * 1024
+            }
+            _ => false,
+        },
+        reactocrown_protocol::StorageWritableType::Number => match &raw_value {
+            serde_json::Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+            _ => false,
+        },
+        reactocrown_protocol::StorageWritableType::Boolean => raw_value.is_boolean(),
+    };
+    if !valid {
+        return Err("Storage value does not match the declared value type.".to_string());
+    }
+    Ok((parsed, raw_value))
 }
 
 fn sanitize_device_alias(alias: Option<String>) -> Option<String> {
@@ -563,6 +660,286 @@ impl ServerManager {
         Ok(result)
     }
 
+    pub async fn list_storage_providers(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<StorageProviderSummary>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .list_storage_providers(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn query_storage_keys(
+        &self,
+        query: StorageKeyQuery,
+    ) -> Result<Option<StorageKeyPage>, String> {
+        validate_session_id(&query.session_id)?;
+        validate_storage_provider_id(&query.provider_id)?;
+        if let Some(search) = &query.search {
+            if search.chars().count() > MAX_STORAGE_SEARCH_CHARS
+                || search.chars().any(char::is_control)
+            {
+                return Err("Storage search term is invalid.".to_string());
+            }
+        }
+        let storage = self.require_storage()?;
+        storage
+            .query_storage_keys(query)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn active_storage_control(&self) -> Result<ServerControl, String> {
+        let runtime = self.runtime.lock().await;
+        runtime
+            .running
+            .as_ref()
+            .map(|running| running.control.clone())
+            .ok_or_else(|| "The local server is not running.".to_string())
+    }
+
+    pub async fn refresh_storage_keys(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        search: Option<String>,
+        offset: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<StorageKeyPage, String> {
+        validate_session_id(session_id)?;
+        validate_storage_provider_id(provider_id)?;
+        let cleaned_search = validate_storage_search(search.as_deref())?;
+        if offset.is_some_and(|value| value > 1_000_000) {
+            return Err("Storage page offset is invalid.".to_string());
+        }
+        if limit.is_some_and(|value| !(1..=50).contains(&value)) {
+            return Err("Storage page limit is invalid.".to_string());
+        }
+        require_storage_capability(&self.core, session_id)?;
+        let control = self.active_storage_control().await?;
+        let response = control
+            .request_storage(
+                session_id,
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: provider_id.to_string(),
+                    operation: StorageOperation::List,
+                    search: cleaned_search.clone(),
+                    offset: offset.map(u64::from),
+                    limit,
+                    key: None,
+                    value_type: None,
+                    value: None,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "Storage keys could not be listed.".to_string()));
+        }
+        let page = response
+            .list
+            .ok_or_else(|| "The storage listing response was invalid.".to_string())?;
+        if page.provider_id != provider_id {
+            return Err("The storage listing response did not match the provider.".to_string());
+        }
+        let token = self.core.pairing_info().token;
+        let storage = self.require_storage()?;
+        storage
+            .apply_storage_list_page(session_id, &page, now_ms(), &[token.as_str()])
+            .await
+            .map_err(|error| error.to_string())?;
+        storage.flush().await.map_err(|error| error.to_string())?;
+        storage
+            .query_storage_keys(StorageKeyQuery {
+                session_id: session_id.to_string(),
+                provider_id: provider_id.to_string(),
+                search: cleaned_search,
+                offset,
+                limit,
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Storage provider was not found for this session.".to_string())
+    }
+
+    pub async fn get_storage_key_detail(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        key: &str,
+    ) -> Result<Option<StorageKeyDetail>, String> {
+        validate_session_id(session_id)?;
+        validate_storage_provider_id(provider_id)?;
+        validate_storage_key(key)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_storage_key_detail(session_id, provider_id, key)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn fetch_storage_value(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        key: &str,
+    ) -> Result<StorageKeyDetail, String> {
+        validate_session_id(session_id)?;
+        validate_storage_provider_id(provider_id)?;
+        validate_storage_key(key)?;
+        require_storage_capability(&self.core, session_id)?;
+        let control = self.active_storage_control().await?;
+        let response = control
+            .request_storage(
+                session_id,
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: provider_id.to_string(),
+                    operation: StorageOperation::Get,
+                    search: None,
+                    offset: None,
+                    limit: None,
+                    key: Some(key.to_string()),
+                    value_type: None,
+                    value: None,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "Storage value could not be read.".to_string()));
+        }
+        let item = response
+            .item
+            .ok_or_else(|| "The storage value response was invalid.".to_string())?;
+        let token = self.core.pairing_info().token;
+        let storage = self.require_storage()?;
+        storage
+            .apply_storage_value_detail(session_id, provider_id, &item, now_ms(), &[token.as_str()])
+            .await
+            .map_err(|error| error.to_string())?;
+        storage.flush().await.map_err(|error| error.to_string())?;
+        storage
+            .get_storage_key_detail(session_id, provider_id, key)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Storage key was not found for this session.".to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mutate_storage(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        operation: &str,
+        key: Option<&str>,
+        value_type: Option<&String>,
+        value: Option<&serde_json::Value>,
+    ) -> Result<StorageMutationResult, String> {
+        validate_session_id(session_id)?;
+        validate_storage_provider_id(provider_id)?;
+        let parsed_operation = StorageOperation::parse(operation)
+            .filter(|operation| {
+                matches!(
+                    operation,
+                    StorageOperation::Add
+                        | StorageOperation::Edit
+                        | StorageOperation::Delete
+                        | StorageOperation::Clear
+                )
+            })
+            .ok_or_else(|| "Unsupported storage mutation operation.".to_string())?;
+        let key = match parsed_operation {
+            StorageOperation::Clear => None,
+            _ => {
+                let key = key.ok_or_else(|| "Storage key is required.".to_string())?;
+                validate_storage_key(key)?;
+                Some(key.to_string())
+            }
+        };
+        let write = match parsed_operation {
+            StorageOperation::Add | StorageOperation::Edit => {
+                let (parsed_type, parsed_value) = validate_storage_write(value_type, value)?;
+                Some((parsed_type, parsed_value))
+            }
+            _ => None,
+        };
+        require_storage_capability(&self.core, session_id)?;
+        let control = self.active_storage_control().await?;
+        let response = control
+            .request_storage(
+                session_id,
+                StorageRequestPayload {
+                    request_id: String::new(),
+                    provider_id: provider_id.to_string(),
+                    operation: parsed_operation,
+                    search: None,
+                    offset: None,
+                    limit: None,
+                    key: key.clone(),
+                    value_type: write.as_ref().map(|(value_type, _)| *value_type),
+                    value: write.as_ref().map(|(_, value)| value.clone()),
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "The storage mutation was rejected.".to_string()));
+        }
+        let changed = response.changed.unwrap_or(false);
+        if changed {
+            let storage = self.require_storage()?;
+            match parsed_operation {
+                StorageOperation::Delete => {
+                    if let Some(key) = &key {
+                        storage
+                            .delete_stored_storage_key(session_id, provider_id, key)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+                StorageOperation::Clear => {
+                    storage
+                        .clear_stored_storage_provider(session_id, provider_id, now_ms())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                _ => {}
+            }
+            storage.flush().await.map_err(|error| error.to_string())?;
+        }
+        Ok(StorageMutationResult {
+            provider_id: provider_id.to_string(),
+            operation: parsed_operation.as_str().to_string(),
+            changed,
+        })
+    }
+
+    pub async fn export_session_storage(
+        &self,
+        session_id: &str,
+    ) -> Result<StorageExportDocument, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .export_session_storage(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
         let storage = self.require_storage()?;
         storage
@@ -741,6 +1118,7 @@ impl ServerManager {
             let mut lost_logs: u64 = 0;
             let mut pending_network_events: u64 = 0;
             let mut pending_state_events: u64 = 0;
+            let mut pending_storage_events: u64 = 0;
             let mut status_dirty = false;
             let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
@@ -766,6 +1144,11 @@ impl ServerManager {
                             Ok(reactocrown_core::CoreEvent::State) => {
                                 pending_state_events =
                                     pending_state_events.saturating_add(1).min(1_000_000);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::Storage) => {
+                                pending_storage_events =
+                                    pending_storage_events.saturating_add(1).min(1_000_000);
                                 status_dirty = true;
                             }
                             Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
@@ -812,6 +1195,13 @@ impl ServerManager {
                             let events = pending_state_events;
                             pending_state_events = 0;
                             if channel.send(LiveUpdate::State { events }).is_err() {
+                                break;
+                            }
+                        }
+                        if pending_storage_events > 0 {
+                            let events = pending_storage_events;
+                            pending_storage_events = 0;
+                            if channel.send(LiveUpdate::Storage { events }).is_err() {
                                 break;
                             }
                         }
@@ -929,6 +1319,135 @@ pub async fn edit_state(
     manager
         .edit_state(&session_id, &store_id, &path, value, expected_revision)
         .await
+}
+
+#[tauri::command]
+pub async fn list_storage_providers(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<StorageProviderSummary>, String> {
+    manager.list_storage_providers(&session_id).await
+}
+
+#[tauri::command]
+pub async fn query_storage_keys(
+    query: StorageKeyQuery,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<StorageKeyPage>, String> {
+    manager.query_storage_keys(query).await
+}
+
+#[tauri::command]
+pub async fn refresh_storage_keys(
+    session_id: String,
+    provider_id: String,
+    search: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<StorageKeyPage, String> {
+    manager
+        .refresh_storage_keys(&session_id, &provider_id, search, offset, limit)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_storage_key_detail(
+    session_id: String,
+    provider_id: String,
+    key: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<StorageKeyDetail>, String> {
+    manager
+        .get_storage_key_detail(&session_id, &provider_id, &key)
+        .await
+}
+
+#[tauri::command]
+pub async fn fetch_storage_value(
+    session_id: String,
+    provider_id: String,
+    key: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<StorageKeyDetail, String> {
+    manager
+        .fetch_storage_value(&session_id, &provider_id, &key)
+        .await
+}
+
+#[tauri::command]
+pub async fn mutate_storage(
+    session_id: String,
+    provider_id: String,
+    operation: String,
+    key: Option<String>,
+    value_type: Option<String>,
+    value: Option<serde_json::Value>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<StorageMutationResult, String> {
+    manager
+        .mutate_storage(
+            &session_id,
+            &provider_id,
+            &operation,
+            key.as_deref(),
+            value_type.as_ref(),
+            value.as_ref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn export_session_storage(
+    app: tauri::AppHandle,
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ExportStorageResult, String> {
+    use tauri::Manager;
+    let file_part = safe_session_file_part(&session_id)
+        .ok_or_else(|| "Invalid session identifier.".to_string())?;
+    let document = manager.export_session_storage(&session_id).await?;
+    let export_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve the app data directory.".to_string())?
+        .join("exports");
+    std::fs::create_dir_all(&export_dir)
+        .map_err(|_| "Could not create the exports directory.".to_string())?;
+    let file_name = format!(
+        "reactocrown-storage-{file_part}-{}.json",
+        document.exported_at_ms
+    );
+    let target_path = export_dir.join(file_name);
+    let temporary_path = export_dir.join(format!(
+        "reactocrown-storage-export-{}.tmp",
+        document.exported_at_ms
+    ));
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| "Could not serialize the sanitized storage export.".to_string())?;
+    std::fs::write(&temporary_path, &bytes)
+        .map_err(|_| "Could not write the sanitized storage export.".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temporary_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temporary_path, &target_path)
+        .map_err(|_| "Could not finalize the sanitized storage export.".to_string())?;
+    let key_count = document
+        .providers
+        .iter()
+        .map(|provider| provider.keys.len())
+        .sum::<usize>();
+    Ok(ExportStorageResult {
+        session_id,
+        path: target_path.to_string_lossy().to_string(),
+        provider_count: document.providers.len(),
+        key_count,
+        bytes: bytes.len(),
+        truncated: document.truncated,
+        exported_at_ms: document.exported_at_ms,
+    })
 }
 
 #[tauri::command]
@@ -1802,5 +2321,189 @@ path",
             .await
             .expect_err("capability check");
         assert!(error.contains("state inspection capability"));
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exposes_storage_inspector_commands_and_rejects_unsafe_operations() {
+        use reactocrown_protocol::{
+            ClientMetadata, Event, EventBatchPayload, StorageAdapter, StorageProviderPayload,
+            StorageValueType, StorageWritableType,
+        };
+        use reactocrown_storage::StorageConfig;
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let manager = ServerManager::with_storage(Some(storage.clone()), None);
+        let (session_id, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Storage Pixel".to_string()),
+                    device_id: Some("storage-device".to_string()),
+                    app_name: Some("Storage Playground".to_string()),
+                    app_version: Some("0.1.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs, Capability::Storage],
+            )
+            .expect("register storage session");
+        manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::StorageProvider {
+                        id: "evt-manager-storage-1".to_string(),
+                        timestamp: now_ms(),
+                        payload: StorageProviderPayload {
+                            provider_id: "playground-mmkv".to_string(),
+                            name: "Playground MMKV".to_string(),
+                            adapter: StorageAdapter::Mmkv,
+                            readable_types: vec![
+                                StorageValueType::String,
+                                StorageValueType::Number,
+                            ],
+                            writable_types: vec![StorageWritableType::String],
+                            mutations_enabled: true,
+                            allowed_keys: vec!["playground.note".to_string()],
+                            can_add: false,
+                            can_edit: true,
+                            can_delete: false,
+                            can_clear: false,
+                        },
+                    }],
+                },
+            )
+            .expect("ingest storage provider");
+        storage.flush().await.expect("flush storage provider");
+
+        let providers = manager
+            .list_storage_providers(&session_id)
+            .await
+            .expect("list providers");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].provider_id, "playground-mmkv");
+        assert!(providers[0].mutations_enabled);
+        assert!(!providers[0].can_add);
+
+        let page = manager
+            .query_storage_keys(reactocrown_storage::StorageKeyQuery {
+                session_id: session_id.clone(),
+                provider_id: "playground-mmkv".to_string(),
+                search: None,
+                offset: Some(0),
+                limit: Some(25),
+            })
+            .await
+            .expect("query keys")
+            .expect("persisted page");
+        assert_eq!(page.keys.len(), 0);
+        assert_eq!(page.total_keys, 0);
+
+        let exported = manager
+            .export_session_storage(&session_id)
+            .await
+            .expect("export storage");
+        assert_eq!(exported.format, "reactocrown.storage.v1");
+        assert_eq!(exported.providers.len(), 1);
+
+        // No embedded server is running here, so live-only storage actions fail visibly.
+        assert!(manager
+            .refresh_storage_keys(&session_id, "playground-mmkv", None, None, None)
+            .await
+            .is_err());
+        assert!(manager
+            .fetch_storage_value(&session_id, "playground-mmkv", "playground.note")
+            .await
+            .is_err());
+        let error = manager
+            .mutate_storage(
+                &session_id,
+                "playground-mmkv",
+                "edit",
+                Some("playground.note"),
+                Some(&"string".to_string()),
+                Some(&serde_json::json!("Updated")),
+            )
+            .await
+            .expect_err("no server running");
+        assert!(error.contains("not running"));
+
+        // Mutations reject invalid identifiers, operations and type/value mismatches.
+        assert!(manager
+            .mutate_storage(
+                &session_id,
+                "../bad",
+                "edit",
+                Some("playground.note"),
+                Some(&"string".to_string()),
+                Some(&serde_json::json!("Updated")),
+            )
+            .await
+            .is_err());
+        assert!(manager
+            .mutate_storage(&session_id, "playground-mmkv", "list", None, None, None,)
+            .await
+            .is_err());
+        assert!(manager
+            .mutate_storage(
+                &session_id,
+                "playground-mmkv",
+                "edit",
+                Some("playground.note"),
+                Some(&"number".to_string()),
+                Some(&serde_json::json!("not-a-number")),
+            )
+            .await
+            .is_err());
+        assert!(manager
+            .mutate_storage(
+                &session_id,
+                "playground-mmkv",
+                "edit",
+                Some("bad\nkey"),
+                Some(&"string".to_string()),
+                Some(&serde_json::json!("Updated")),
+            )
+            .await
+            .is_err());
+        assert!(manager
+            .query_storage_keys(reactocrown_storage::StorageKeyQuery {
+                session_id: session_id.clone(),
+                provider_id: "bad provider id!".to_string(),
+                search: None,
+                offset: None,
+                limit: None,
+            })
+            .await
+            .is_err());
+
+        // Sessions without the storage capability are gated before any request.
+        let (logs_only, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Logs Pixel".to_string()),
+                    device_id: Some("storage-logs-only".to_string()),
+                    app_name: Some("Logs Playground".to_string()),
+                    app_version: Some("0.1.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only session");
+        let error = manager
+            .refresh_storage_keys(&logs_only, "playground-mmkv", None, None, None)
+            .await
+            .expect_err("storage capability check");
+        assert!(error.contains("storage inspection capability"));
     }
 }

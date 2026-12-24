@@ -122,6 +122,23 @@ describe("ReactoCrown app integration", () => {
     );
   });
 
+  it("opens the complete Storage inspector route with the fictional demo fixture", async () => {
+    const user = userEvent.setup();
+    await renderDemoApp();
+    const sidebar = screen.getByRole("complementary", { name: "Primary navigation" });
+    await user.click(within(sidebar).getByRole("link", { name: /^Storage/ }));
+    await screen.findByRole("heading", { name: "Storage", level: 1 });
+    expect(screen.getByTestId("storage-inspector")).toBeInTheDocument();
+    expect(screen.getByTestId("storage-table")).toBeInTheDocument();
+    expect(screen.getAllByText(/Demo fixture/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Add storage key" })).toBeDisabled();
+    expect(screen.queryByText(/not-yet-implemented/i)).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: /^Storage/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   it("opens the device dialog and switches workspaces without losing the persisted workspace", async () => {
     const user = userEvent.setup();
     await renderDemoApp();

@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "control.storage_response",
+  "id": "storage-res-mut-1",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "storage-edit-1",
+    "providerId": "playground-mmkv",
+    "operation": "edit",
+    "ok": true,
+    "changed": true
+  }
+}

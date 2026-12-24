@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "control.storage_response",
+  "id": "storage-res-get-1",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "storage-get-1",
+    "providerId": "playground-mmkv",
+    "operation": "get",
+    "ok": true,
+    "item": {
+      "key": "playground.note",
+      "type": "string",
+      "sizeBytes": 23,
+      "preview": "Editable synthetic note",
+      "masked": false,
+      "truncated": false,
+      "value": "Editable synthetic note"
+    }
+  }
+}

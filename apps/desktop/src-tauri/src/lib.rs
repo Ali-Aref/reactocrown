@@ -8,11 +8,13 @@ use tauri::Manager;
 
 use server_manager::{
     clear_session_logs, clear_session_network, disconnect_device, edit_state,
-    export_network_request, export_session_logs, export_session_network, get_log_detail,
-    get_network_request_detail, get_server_status, get_session_overview, get_state_store_detail,
-    get_storage_health, list_log_sessions, list_state_stores, query_logs, query_network,
-    rename_device, request_state_resync, rotate_pairing_token, set_network_preservation,
-    start_server, stop_server, subscribe_live, ServerManager,
+    export_network_request, export_session_logs, export_session_network, export_session_storage,
+    fetch_storage_value, get_log_detail, get_network_request_detail, get_server_status,
+    get_session_overview, get_state_store_detail, get_storage_health, get_storage_key_detail,
+    list_log_sessions, list_state_stores, list_storage_providers, mutate_storage, query_logs,
+    query_network, query_storage_keys, refresh_storage_keys, rename_device, request_state_resync,
+    rotate_pairing_token, set_network_preservation, start_server, stop_server, subscribe_live,
+    ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -61,6 +63,13 @@ pub fn run() {
             get_state_store_detail,
             request_state_resync,
             edit_state,
+            list_storage_providers,
+            query_storage_keys,
+            refresh_storage_keys,
+            get_storage_key_detail,
+            fetch_storage_value,
+            mutate_storage,
+            export_session_storage,
             subscribe_live,
             get_storage_health,
             list_log_sessions,

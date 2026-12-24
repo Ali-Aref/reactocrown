@@ -18,10 +18,11 @@ use reactocrown_protocol::{
 use reactocrown_storage::{
     sanitize_captured_log, sanitize_captured_network_cancel, sanitize_captured_network_complete,
     sanitize_captured_network_failure, sanitize_captured_network_start,
-    sanitize_captured_state_event, CapturedLog, CapturedNetworkCancel, CapturedNetworkComplete,
-    CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart, CapturedStateChange,
-    CapturedStateEvent, CapturedStateSnapshot, CapturedStateUpdate, SessionMetadata, Storage,
-    StorageConfig, StorageHealth,
+    sanitize_captured_state_event, sanitize_captured_storage_provider, CapturedLog,
+    CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
+    CapturedNetworkStart, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
+    CapturedStateUpdate, CapturedStorageProvider, SessionMetadata, Storage, StorageConfig,
+    StorageHealth,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -152,6 +153,7 @@ pub enum CoreEvent {
     Log(LogPreview),
     Network,
     State,
+    Storage,
     DeviceUpdated(DeviceSnapshot),
     StatusChanged,
 }
@@ -643,6 +645,7 @@ impl Core {
         let mut captured_logs: Vec<CapturedLog> = Vec::new();
         let mut captured_network: Vec<CapturedNetworkEvent> = Vec::new();
         let mut captured_state: Vec<CapturedStateEvent> = Vec::new();
+        let mut captured_storage: Vec<CapturedStorageProvider> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -896,6 +899,33 @@ impl Core {
                     sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
                     captured_state.push(event);
                 }
+                Event::StorageProvider {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Storage)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut captured = CapturedStorageProvider::from_payload(
+                        id,
+                        session_id.to_string(),
+                        timestamp,
+                        now,
+                        &payload,
+                    );
+                    let config = StorageConfig::default();
+                    sanitize_captured_storage_provider(&mut captured, &config, &[&pairing_token]);
+                    captured_storage.push(captured);
+                }
             }
         }
 
@@ -917,7 +947,8 @@ impl Core {
         }
         let has_network = !captured_network.is_empty();
         let has_state = !captured_state.is_empty();
-        if !previews.is_empty() || has_network || has_state {
+        let has_storage = !captured_storage.is_empty();
+        if !previews.is_empty() || has_network || has_state || has_storage {
             state.last_event_at_ms = Some(now);
         }
         let updated_device = if device_updated {
@@ -940,6 +971,9 @@ impl Core {
             if has_state {
                 storage.insert_state_events(captured_state);
             }
+            if has_storage {
+                storage.insert_storage_providers(captured_storage);
+            }
             if dropped > 0 {
                 storage.record_dropped(session_id, dropped);
             }
@@ -953,6 +987,9 @@ impl Core {
         }
         if has_state {
             let _ = self.events.send(CoreEvent::State);
+        }
+        if has_storage {
+            let _ = self.events.send(CoreEvent::Storage);
         }
         if let Some(device) = updated_device {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device));
@@ -1867,5 +1904,121 @@ mod tests {
         core.disconnect_session(&session_id).expect("disconnect");
         assert!(!core.is_session_connected(&session_id));
         assert!(!core.session_has_capability(&session_id, Capability::State));
+    }
+    #[tokio::test]
+    async fn persists_storage_provider_metadata_with_capability_and_redaction() {
+        use reactocrown_protocol::{
+            StorageAdapter, StorageProviderPayload, StorageValueType, StorageWritableType,
+        };
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage(storage.clone());
+        let token = core.pairing_info().token;
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::Storage])
+            .expect("register storage session");
+        assert!(core.is_session_connected(&session_id));
+        assert!(core.session_has_capability(&session_id, Capability::Storage));
+        let mut core_events = core.subscribe();
+        let provider_event = Event::StorageProvider {
+            id: "evt-storage-provider".to_string(),
+            timestamp: now_ms(),
+            payload: StorageProviderPayload {
+                provider_id: "playground-mmkv".to_string(),
+                name: format!("Playground MMKV {token}"),
+                adapter: StorageAdapter::Mmkv,
+                readable_types: vec![
+                    StorageValueType::String,
+                    StorageValueType::Number,
+                    StorageValueType::Boolean,
+                    StorageValueType::Buffer,
+                ],
+                writable_types: vec![
+                    StorageWritableType::String,
+                    StorageWritableType::Number,
+                    StorageWritableType::Boolean,
+                ],
+                mutations_enabled: true,
+                allowed_keys: vec!["playground.note".to_string(), format!("token-{token}")],
+                can_add: true,
+                can_edit: true,
+                can_delete: true,
+                can_clear: false,
+            },
+        };
+        let outcome = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![provider_event],
+                },
+            )
+            .expect("storage batch accepted");
+        assert_eq!(outcome.accepted, 1);
+        assert_eq!(outcome.rejected, 0);
+        assert_eq!(
+            core_events.try_recv().expect("storage event"),
+            CoreEvent::Storage
+        );
+        storage.flush().await.expect("flush provider");
+        let providers = storage
+            .list_storage_providers(&session_id)
+            .await
+            .expect("providers");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].provider_id, "playground-mmkv");
+        assert!(providers[0].mutations_enabled);
+        let encoded = serde_json::to_string(&providers).expect("serialize providers");
+        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("[redacted]"));
+        assert!(encoded.contains("playground.note"));
+
+        // A session that did not declare storage cannot persist provider events.
+        let (logs_only_session, _, _) = core
+            .register_session(
+                ClientMetadata {
+                    device_id: Some("storage-logs-only".to_string()),
+                    ..metadata()
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only session");
+        let rejected = core
+            .handle_batch(
+                &logs_only_session,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::StorageProvider {
+                        id: "evt-storage-denied".to_string(),
+                        timestamp: now_ms(),
+                        payload: StorageProviderPayload {
+                            provider_id: "denied".to_string(),
+                            name: "Denied".to_string(),
+                            adapter: StorageAdapter::AsyncStorage,
+                            readable_types: vec![StorageValueType::String],
+                            writable_types: vec![StorageWritableType::String],
+                            mutations_enabled: false,
+                            allowed_keys: vec![],
+                            can_add: false,
+                            can_edit: false,
+                            can_delete: false,
+                            can_clear: false,
+                        },
+                    }],
+                },
+            )
+            .expect("batch handled");
+        assert_eq!(rejected.accepted, 0);
+        assert_eq!(rejected.rejected, 1);
+        storage.flush().await.expect("flush rejected");
+        assert!(storage
+            .list_storage_providers(&logs_only_session)
+            .await
+            .expect("providers")
+            .is_empty());
+        core.disconnect_session(&session_id).expect("disconnect");
+        assert!(!core.session_has_capability(&session_id, Capability::Storage));
     }
 }

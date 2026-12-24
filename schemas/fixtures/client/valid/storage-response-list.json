@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "type": "control.storage_response",
+  "id": "storage-res-list-1",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "storage-list-1",
+    "providerId": "playground-mmkv",
+    "operation": "list",
+    "ok": true,
+    "list": {
+      "providerId": "playground-mmkv",
+      "keys": [
+        {
+          "key": "playground.note",
+          "type": "string",
+          "sizeBytes": 23,
+          "preview": "Editable synthetic note",
+          "masked": false,
+          "truncated": false
+        }
+      ],
+      "totalKeys": 1,
+      "matchedKeys": 1,
+      "scannedKeys": 1,
+      "hasMore": false,
+      "keysTruncated": false,
+      "refreshedAtMs": 1766500000100
+    }
+  }
+}

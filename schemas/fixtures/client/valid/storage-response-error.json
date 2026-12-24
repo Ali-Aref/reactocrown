@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "control.storage_response",
+  "id": "storage-res-err-1",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "storage-edit-2",
+    "providerId": "playground-mmkv",
+    "operation": "edit",
+    "ok": false,
+    "error": "Storage mutations are disabled for this provider."
+  }
+}

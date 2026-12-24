@@ -400,7 +400,7 @@
       }
     },
     "event": {
-      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry, device.info, network lifecycle and state snapshot/update events. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
+      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry, device.info, network lifecycle, state snapshot/update and storage.provider metadata events. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
       "oneOf": [
         {
           "type": "object",
@@ -551,6 +551,25 @@
             },
             "payload": {
               "$ref": "#/$defs/stateUpdatePayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "storage.provider"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/storageProviderPayload"
             }
           }
         }
@@ -743,6 +762,351 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "storageValueType": {
+      "type": "string",
+      "enum": ["string", "number", "boolean", "buffer", "unsupported"]
+    },
+    "storageSupportedType": {
+      "type": "string",
+      "enum": ["string", "number", "boolean", "buffer"]
+    },
+    "storageWritableType": {
+      "type": "string",
+      "enum": ["string", "number", "boolean"]
+    },
+    "storageAdapter": {
+      "type": "string",
+      "enum": ["mmkv", "async-storage"]
+    },
+    "storageOperation": {
+      "type": "string",
+      "enum": ["list", "get", "add", "edit", "delete", "clear"]
+    },
+    "storageUnsupportedReason": {
+      "type": "string",
+      "enum": ["unreadable", "unsupported_type", "read_error"]
+    },
+    "storageKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Storage key; control characters are rejected by validators."
+    },
+    "storageJsonValue": {
+      "description": "Bounded JSON value captured from storage; depth max 8, strings max 32768 chars, containers max 50 entries.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 32768
+        },
+        {
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "type": "object",
+          "maxProperties": 50
+        }
+      ]
+    },
+    "storageWriteValue": {
+      "description": "Bounded JSON value written through an explicitly enabled storage mutation; strings max 4096 chars, containers max 50 entries.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 4096
+        },
+        {
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "type": "object",
+          "maxProperties": 50
+        }
+      ]
+    },
+    "storageProviderPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "providerId",
+        "name",
+        "adapter",
+        "readableTypes",
+        "writableTypes",
+        "mutationsEnabled",
+        "allowedKeys",
+        "canAdd",
+        "canEdit",
+        "canDelete",
+        "canClear"
+      ],
+      "properties": {
+        "providerId": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "adapter": {
+          "$ref": "#/$defs/storageAdapter"
+        },
+        "readableTypes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/storageSupportedType"
+          }
+        },
+        "writableTypes": {
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/storageWritableType"
+          }
+        },
+        "mutationsEnabled": {
+          "type": "boolean"
+        },
+        "allowedKeys": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/storageKey"
+          }
+        },
+        "canAdd": {
+          "type": "boolean"
+        },
+        "canEdit": {
+          "type": "boolean"
+        },
+        "canDelete": {
+          "type": "boolean"
+        },
+        "canClear": {
+          "type": "boolean"
+        }
+      }
+    },
+    "storageKeyRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type", "sizeBytes", "preview", "masked", "truncated"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/storageKey"
+        },
+        "type": {
+          "$ref": "#/$defs/storageValueType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 192
+        },
+        "masked": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "$ref": "#/$defs/storageUnsupportedReason"
+        }
+      }
+    },
+    "storageValueDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type", "sizeBytes", "preview", "masked", "truncated", "value"],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/storageKey"
+        },
+        "type": {
+          "$ref": "#/$defs/storageValueType"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "preview": {
+          "type": "string",
+          "maxLength": 192
+        },
+        "masked": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "unsupportedReason": {
+          "$ref": "#/$defs/storageUnsupportedReason"
+        },
+        "value": {
+          "$ref": "#/$defs/storageJsonValue"
+        }
+      }
+    },
+    "storageListPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "providerId",
+        "keys",
+        "totalKeys",
+        "matchedKeys",
+        "scannedKeys",
+        "hasMore",
+        "keysTruncated",
+        "refreshedAtMs"
+      ],
+      "properties": {
+        "providerId": {
+          "$ref": "#/$defs/id"
+        },
+        "keys": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/storageKeyRow"
+          }
+        },
+        "totalKeys": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "matchedKeys": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "scannedKeys": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "nextOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "keysTruncated": {
+          "type": "boolean"
+        },
+        "refreshedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        }
+      }
+    },
+    "storageRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "providerId", "operation"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "providerId": {
+          "$ref": "#/$defs/id"
+        },
+        "operation": {
+          "$ref": "#/$defs/storageOperation"
+        },
+        "search": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "key": {
+          "$ref": "#/$defs/storageKey"
+        },
+        "valueType": {
+          "$ref": "#/$defs/storageWritableType"
+        },
+        "value": {
+          "$ref": "#/$defs/storageWriteValue"
+        }
+      }
+    },
+    "storageResponsePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "providerId", "operation", "ok"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "providerId": {
+          "$ref": "#/$defs/id"
+        },
+        "operation": {
+          "$ref": "#/$defs/storageOperation"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "list": {
+          "$ref": "#/$defs/storageListPage"
+        },
+        "item": {
+          "$ref": "#/$defs/storageValueDetail"
+        },
+        "changed": {
+          "type": "boolean"
         }
       }
     }

@@ -28,6 +28,13 @@ import {
   useCartStore,
   useProfileStore,
 } from "./src/stores";
+import {
+  addPlaygroundStorageExtraKey,
+  createPlaygroundStorageExtension,
+  rotatePlaygroundStorageSecrets,
+  seedPlaygroundStorage,
+  updatePlaygroundStorageValues,
+} from "./src/storage";
 
 const C = {
   bg: "#0C1219",
@@ -125,14 +132,17 @@ export default function App() {
   const [sentCount, setSentCount] = useState(0);
   const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
   const [captureBodies, setCaptureBodies] = useState(false);
+  const [storageMutations, setStorageMutations] = useState(false);
   const [deviceProfile, setDeviceProfile] = useState<PlaygroundDeviceProfile>("a");
   const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
   const [networkMessage, setNetworkMessage] = useState<string | null>(null);
   const [stateMessage, setStateMessage] = useState<string | null>(null);
+  const [storageMessage, setStorageMessage] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const clientRef = useRef<ReactoCrownClient | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const stateTeardownRef = useRef<(() => void) | null>(null);
+  const storageTeardownRef = useRef<(() => void) | null>(null);
   const burstCancelRef = useRef(false);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const labSequenceRef = useRef(0);
@@ -154,6 +164,12 @@ export default function App() {
         // Extension teardown already isolates failures; keep unmount safe.
       }
       stateTeardownRef.current = null;
+      try {
+        storageTeardownRef.current?.();
+      } catch {
+        // Extension teardown already isolates failures; keep unmount safe.
+      }
+      storageTeardownRef.current = null;
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
@@ -169,11 +185,21 @@ export default function App() {
   const isConnected = state === "connected";
   const isBusy = state === "connecting" || state === "authenticating" || state === "reconnecting";
 
-  const handleConnect = () => {
+  const handleConnect = async () => {
     setLocalError(null);
     const trimmedToken = token.trim();
     if (trimmedToken.length === 0) {
       setLocalError("Paste the development pairing credential from ReactoCrown first.");
+      return;
+    }
+    try {
+      await seedPlaygroundStorage();
+    } catch (error) {
+      setLocalError(
+        error instanceof Error
+          ? `Synthetic storage could not be initialized: ${error.message}`
+          : "Synthetic storage could not be initialized.",
+      );
       return;
     }
     try {
@@ -183,16 +209,24 @@ export default function App() {
         // Isolated teardown of the previous client's extension.
       }
       stateTeardownRef.current = null;
+      try {
+        storageTeardownRef.current?.();
+      } catch {
+        // Isolated teardown of the previous client's extension.
+      }
+      storageTeardownRef.current = null;
       const client = configureClient({
         url: serverUrl,
         token: trimmedToken,
         captureNetworkBodies: captureBodies,
         deviceProfile,
       });
-      // Register the first-party Zustand state extension before connecting so
-      // the handshake advertises the `state` capability and initial snapshots
-      // are queued immediately.
+      // Register the first-party Zustand state and storage extensions before
+      // connecting so the handshake advertises `state` and `storage`.
       stateTeardownRef.current = client.use(createPlaygroundStateExtension());
+      storageTeardownRef.current = client.use(
+        createPlaygroundStorageExtension({ mutationsEnabled: storageMutations }),
+      );
       unsubscribeRef.current?.();
       clientRef.current = client;
       setConfigured(true);
@@ -469,6 +503,17 @@ export default function App() {
     }
   };
 
+  const runStorageLabAction = async (action: () => Promise<unknown> | unknown, detail: string) => {
+    try {
+      await action();
+      setStorageMessage(detail);
+    } catch (error) {
+      setStorageMessage(
+        error instanceof Error ? error.message : "Synthetic storage action failed.",
+      );
+    }
+  };
+
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
@@ -618,7 +663,7 @@ export default function App() {
             <Pressable
               testID="connect-button"
               accessibilityRole="button"
-              onPress={handleConnect}
+              onPress={() => void handleConnect()}
               disabled={isConnected || isBusy}
               style={({ pressed }) => [
                 styles.primaryButton,
@@ -990,6 +1035,129 @@ export default function App() {
 
         <View style={styles.card}>
           <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Storage lab · Sprint 07</Text>
+            <Badge label="MMKV + ASYNC" color={C.primary} background={C.primaryMuted} />
+          </View>
+          <Text style={styles.bodyText}>
+            Registers one real MMKV instance and the default AsyncStorage through{" "}
+            <Text style={styles.inlineCode}>@reactocrown/mmkv</Text> and{" "}
+            <Text style={styles.inlineCode}>@reactocrown/async-storage</Text>. Only synthetic keys
+            are used; sensitive keys are masked before leaving the app and values are fetched lazily
+            page by page.
+          </Text>
+          <Pressable
+            testID="storage-mutations-toggle"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: storageMutations }}
+            accessibilityLabel="Enable allowlisted storage mutations for the playground MMKV test instance"
+            onPress={() => setStorageMutations((value) => !value)}
+            disabled={isConnected || isBusy}
+            style={({ pressed }) => [
+              styles.toggleRow,
+              storageMutations && styles.toggleRowActive,
+              (isConnected || isBusy) && styles.disabledButton,
+              pressed && styles.pressedButton,
+            ]}
+          >
+            <View style={styles.toggleText}>
+              <Text style={styles.toggleTitle}>Enable test storage mutations (next connect)</Text>
+              <Text style={styles.helperText}>
+                Off by default. When enabled, only the allowlisted MMKV playground keys can be
+                added, edited or deleted; clear requires confirmation in ReactoCrown. AsyncStorage
+                stays read-only.
+              </Text>
+            </View>
+            <Badge
+              label={storageMutations ? "TEST MUTATIONS ON" : "MUTATIONS OFF"}
+              color={storageMutations ? C.warning : C.muted}
+              background={storageMutations ? "#2A2415" : C.elevated}
+            />
+          </Pressable>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="storage-populate-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runStorageLabAction(
+                  () => seedPlaygroundStorage({ force: true }),
+                  "Synthetic MMKV and AsyncStorage keys populated/refreshed",
+                )
+              }
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Populate storage</Text>
+            </Pressable>
+            <Pressable
+              testID="storage-update-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runStorageLabAction(
+                  () => updatePlaygroundStorageValues(),
+                  "Updated synthetic MMKV and AsyncStorage values from the app",
+                )
+              }
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Update app values</Text>
+            </Pressable>
+            <Pressable
+              testID="storage-secrets-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runStorageLabAction(
+                  () => rotatePlaygroundStorageSecrets(),
+                  "Rotated fake secrets (must remain masked in ReactoCrown)",
+                )
+              }
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Rotate fake secrets</Text>
+            </Pressable>
+            <Pressable
+              testID="storage-extra-button"
+              accessibilityRole="button"
+              onPress={() =>
+                runStorageLabAction(
+                  () => addPlaygroundStorageExtraKey(),
+                  "Added synthetic allowlisted playground.extra key",
+                )
+              }
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Add extra key</Text>
+            </Pressable>
+          </View>
+          {storageMessage ? (
+            <Text testID="storage-status" style={styles.helperText}>
+              {storageMessage}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              Open Storage in ReactoCrown to inspect Playground MMKV and AsyncStorage (default),
+              search keys, page through results and open values lazily. Masked keys show [redacted]
+              only; large values and buffers show explicit truncation/type notes.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Network lab · Sprint 04</Text>
             <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
           </View>
@@ -1220,8 +1388,9 @@ export default function App() {
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
-            <Row label="Capabilities" value="logs, network, state" />
+            <Row label="Capabilities" value="logs, network, state, storage" />
             <Row label="Zustand stores" value="playground-cart · playground-profile" />
+            <Row label="Storage providers" value="playground-mmkv · playground-async-storage" />
             <Row
               label="Instance"
               value={`Instance ${deviceProfile.toUpperCase()} · playground-instance-${deviceProfile}`}
@@ -1251,6 +1420,10 @@ export default function App() {
             XMLHttpRequest.{"\n"}
             6. For State: open State in ReactoCrown to inspect Cart Store and Profile Store, then
             use the State lab controls below. Confirm profile.displayName is validated before edit.
+            {"\n"}
+            7. For Storage: open Storage in ReactoCrown to inspect Playground MMKV and AsyncStorage,
+            search and page keys, and open values. Toggle test mutations before Connect to exercise
+            confirmed add/edit/delete/clear against synthetic keys only.
           </Text>
         </View>
 

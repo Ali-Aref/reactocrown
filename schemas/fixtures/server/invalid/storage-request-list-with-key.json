@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "control.storage_request",
+  "id": "storage-req-list-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "requestId": "storage-list-1",
+    "providerId": "playground-mmkv",
+    "operation": "list",
+    "key": "playground.note"
+  }
+}

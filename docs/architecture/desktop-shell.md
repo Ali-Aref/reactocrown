@@ -1,4 +1,4 @@
-# Desktop shell architecture (through Sprint 06)
+# Desktop shell architecture (through Sprint 07)
 
 ## Runtime shape
 
@@ -15,17 +15,22 @@ Tauri window (native OS WebView)
               │   subscribe_live / get_session_overview
               ├── list_state_stores / get_state_store_detail /
               │   request_state_resync / edit_state
+              ├── list_storage_providers / query_storage_keys /
+              │   refresh_storage_keys / get_storage_key_detail /
+              │   fetch_storage_value / mutate_storage / export_session_storage
               └── list_log_sessions / query_logs / get_log_detail /
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
                           ├── crates/core: pairing, sessions, normalized capture
-                          ├── crates/storage: dedicated SQLite WAL worker thread
+                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–5)
                           ├── crates/server: Tokio/Axum WebSocket loopback :9090
                           ├── crates/protocol: v1 wire types/validation
                           ├── reactocrown.sqlite3 + exports/ in app-data dir
                           └── preferences.json in the OS app-data directory
 
 Expo dev-build playground (Android, development only)
+  ├── @reactocrown/zustand → core state extension
+  ├── @reactocrown/mmkv + @reactocrown/async-storage → core storage extension
   └── @reactocrown/react-native → @reactocrown/core → ws://127.0.0.1:9090
         └── adb reverse tcp:9090 tcp:9090 (USB/emulator loopback)
 ```
@@ -55,9 +60,9 @@ and security contract is in [protocol.md](protocol.md).
 - **React UI (`apps/desktop/src`)**: renders the approved shell and handles only
   explicit, typed actions. `features/connection/connection-ipc.ts` wraps every
   invoke/channel; `connection-store.ts` keeps only bounded live state
-  (status snapshot, up to 200 preview logs, loss counters) — never full history
-  or credentials in localStorage. No path or raw file access is exposed to the
-  webview.
+  (status snapshot, up to 200 preview logs, loss counters and coalesced
+  network/state/storage revision triggers) — never full history or credentials
+  in localStorage. No path or raw file access is exposed to the webview.
 - **Web preview**: when running through plain Vite (not Tauri), the same schema
   is validated in TypeScript and persisted to `localStorage`. The Tauri file
   remains authoritative in the desktop app. A localStorage mirror is also kept
@@ -110,7 +115,8 @@ data:`; `font-src 'self' data:`; `connect-src 'self' ipc: http://ipc.localhost`;
 - **Routing**: a small typed hash router (`app/router.ts`, `app/navigation.ts`)
   with route metadata, `hashchange`/`popstate` sync and workspace alignment.
   Each primary feature is a separate route (`#/logs`, `#/network-requests`,
-  `#/welcome`, `#/settings`, planned routes render clear upcoming states).
+  `#/state`, `#/storage`, `#/welcome`, `#/settings`; remaining planned routes
+  render clear upcoming states).
 - **Preferences store** (`app/preferences-store.ts`): Zustand store; guarded
   hydration, optimistic normalized updates, async persistence with error toasts.
 - **Theme** (`lib/theme.ts`, `lib/use-resolved-theme.ts`): semantic CSS variables
@@ -148,6 +154,47 @@ preferences store). It supports:
 | Native window smoke       | Sprint 01 report                               | Tauri release/dev binary launch on Linux                                                      |
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
+
+## Sprint 07 Storage inspector boundaries
+
+- **Provider packages:** `@reactocrown/mmkv` (peer `react-native-mmkv >=3 <5`,
+  tested 4.3.2 with `react-native-nitro-modules` 0.37.2) and
+  `@reactocrown/async-storage` (peer
+  `@react-native-async-storage/async-storage >=2 <4`, tested 2.2.0) wrap
+  explicitly supplied real library instances. MMKV exposes string/number/
+  boolean/buffer reads and string/number/boolean writes; AsyncStorage exposes
+  string reads/writes only. No SecureStore or unrelated instances are touched.
+- **Shared extension (`@reactocrown/core`):** `createStorageExtension`
+  registers providers under `storage`, publishes bounded metadata-only
+  `storage.provider` events, handles `storage.list`/`storage.get`/
+  `storage.mutate` actions, paginates/limits key scans (default 2,000, max
+  5,000; 25 default/50 max rows), previews (160/192 chars), lazy detail
+  values (32 KiB default, 48 KiB ceiling), masks sensitive keys to
+  `[redacted]`, redacts JSON strings/literal secrets and rejects mutations
+  unless a provider explicitly enables allowlisted keys/types/operations.
+- **Protocol/storage/server:** additive `storage.provider` events plus
+  correlated `control.storage_request`/`control.storage_response` messages,
+  shared schema/fixture/validator coverage, SQLite migration 5
+  (`storage_providers`, bounded `storage_keys`, cascade retention,
+  `reactocrown.storage.v1` sanitized export), and server pending storage
+  request correlation (32 global, 5 s timeout, mismatch ignore, disconnect
+  cleanup, no retry). See [storage-inspector.md](storage-inspector.md).
+- **Desktop UI (`features/storage/`):** `/storage` route with provider/instance
+  selector, counts/readable/writable types, searchable paged key/value preview
+  table (key, preview, type, size, masked/truncated/unsupported flags), lazy
+  raw/JSON detail with copy controls, resizable right/bottom detail inspector,
+  confirmed add/edit/delete/clear dialogs with visible errors/acknowledgements,
+  sanitized export, health/error/demo/history/unsupported states and live
+  storage count triggers. Demo fixtures are isolated fictional data.
+- **Playground:** real `createMMKV({ id: "playground-mmkv" })` and default
+  AsyncStorage registered together before connect; synthetic keys incl.
+  JSON/number/boolean/buffer/large/masked values; Storage lab buttons and a
+  next-connect toggle enabling allowlisted MMKV test mutations only
+  (AsyncStorage stays read-only). Native dev client rebuild is required for
+  the new MMKV/AsyncStorage native modules.
+- **Still later sprint scope:** Query/Navigation/Commands inspectors (08–10),
+  full Sessions library/import (11), configurable settings/privacy/LAN
+  controls (12) and packaging/benchmarks (13).
 
 ## Sprint 06 State inspector and extension boundaries
 
@@ -203,9 +250,10 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   (read-only) and Profile Store (edits enabled only for `profile.displayName`)
   with synthetic secrets, nested objects, rapid-update/coalescing and
   sensitive-rotation controls; teardown runs on client replacement/unmount.
-- **Still later sprint scope:** storage/queries/navigation/commands inspectors
-  (07–10), Sessions library/import (11), configurable settings/privacy/LAN
-  controls (12) and packaging/benchmarks (13).
+- **Later sprint scope:** Query/Navigation/Commands inspectors (08–10),
+  Sessions library/import (11), configurable settings/privacy/LAN controls
+  (12) and packaging/benchmarks (13). Storage inspection is delivered in
+  Sprint 07 above.
 
 ## Sprint 05 multi-device and Overview boundaries
 
