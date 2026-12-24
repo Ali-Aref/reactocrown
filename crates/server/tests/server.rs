@@ -1,0 +1,718 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use reactocrown_core::{Core, CoreEvent, DeviceStatus};
+use reactocrown_protocol::{
+    parse_server_message, AckPayload, Capability, ClientMessage, ClientMetadata, Event,
+    EventBatchPayload, HelloPayload, LogEntryPayload, LogLevel, PingPayload, RejectionCode,
+    ServerMessage, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+};
+use reactocrown_server::{start_server, ServerConfig, ServerHandle, ServerStartError};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+
+type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+fn fast_config(port: u16) -> ServerConfig {
+    ServerConfig {
+        port,
+        handshake_timeout: Duration::from_millis(400),
+        heartbeat_interval: Duration::from_millis(1000),
+        heartbeat_timeout: Duration::from_millis(5000),
+        ..ServerConfig::default()
+    }
+}
+
+async fn start_with(config: ServerConfig, core: Arc<Core>) -> ServerHandle {
+    start_server(config, core).await.expect("server starts")
+}
+
+async fn start(config: ServerConfig) -> (Arc<Core>, ServerHandle) {
+    let core = Arc::new(Core::new());
+    let handle = start_with(config, core.clone()).await;
+    (core, handle)
+}
+
+async fn connect(port: u16) -> Client {
+    let (socket, _) = connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .expect("websocket connects");
+    socket
+}
+
+fn hello_message(token: &str) -> ClientMessage {
+    ClientMessage::Hello {
+        v: PROTOCOL_VERSION,
+        id: "hello-001".to_string(),
+        timestamp: reactocrown_core::now_ms(),
+        payload: Box::new(HelloPayload {
+            protocol_version: 1,
+            client: ClientMetadata {
+                name: "@reactocrown/react-native".to_string(),
+                version: "0.1.0".to_string(),
+                platform: Some("android".to_string()),
+                device_name: Some("Pixel 8".to_string()),
+                device_id: Some("emulator-5554".to_string()),
+                app_name: Some("ReactoCrown Playground".to_string()),
+                app_version: Some("0.1.0".to_string()),
+                os_version: Some("15".to_string()),
+                runtime_version: Some("0.81.0".to_string()),
+            },
+            capabilities: vec![Capability::Logs],
+            pairing_token: token.to_string(),
+        }),
+    }
+}
+
+fn log_event(id: &str, message: &str) -> Event {
+    Event::LogEntry {
+        id: id.to_string(),
+        timestamp: reactocrown_core::now_ms(),
+        payload: LogEntryPayload {
+            level: LogLevel::Info,
+            message: message.to_string(),
+            source: Some("test".to_string()),
+            args: None,
+            stack: None,
+        },
+    }
+}
+
+fn batch_message(id: &str, seq: u64, events: Vec<Event>, dropped: u64) -> ClientMessage {
+    ClientMessage::EventBatch {
+        v: PROTOCOL_VERSION,
+        id: id.to_string(),
+        timestamp: reactocrown_core::now_ms(),
+        payload: EventBatchPayload {
+            seq,
+            dropped,
+            events,
+        },
+    }
+}
+
+async fn send_json(client: &mut Client, message: &ClientMessage) {
+    let text = message.to_json_string().expect("serialize client message");
+    client
+        .send(Message::Text(text.into()))
+        .await
+        .expect("send frame");
+}
+
+async fn recv_server(client: &mut Client) -> ServerMessage {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .expect("frame arrives before timeout")
+            .expect("stream still open")
+            .expect("frame is ok");
+        if let Message::Text(text) = frame {
+            return parse_server_message(text.as_str()).expect("server frame matches v1 schema");
+        }
+    }
+}
+
+async fn expect_close(client: &mut Client) {
+    let result = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match client.next().await {
+                None => return,
+                Some(Err(_)) => return,
+                Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(result.is_ok(), "expected connection close");
+}
+
+async fn wait_for<F>(mut predicate: F)
+where
+    F: FnMut() -> bool,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if predicate() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition was not met before timeout"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn handshake(port: u16, token: &str) -> (Client, String) {
+    let mut client = connect(port).await;
+    send_json(&mut client, &hello_message(token)).await;
+    let welcome = recv_server(&mut client).await;
+    match welcome {
+        ServerMessage::Welcome { payload, .. } => {
+            assert_eq!(payload.protocol_version, 1);
+            assert_eq!(payload.server.name, "ReactoCrown");
+            assert!(!payload.resume);
+            (client, payload.session_id)
+        }
+        other => panic!("expected welcome, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn handshake_batch_ack_dedupe_ping_and_disconnect() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut events = core.subscribe();
+    let (mut client, session_id) = handshake(handle.port, &token).await;
+    assert!(session_id.starts_with("sess_"));
+    assert_eq!(core.snapshot().connected_devices, 1);
+    let device = core.snapshot().devices[0].clone();
+    assert_eq!(device.name, "Pixel 8");
+    assert_eq!(device.app_name.as_deref(), Some("ReactoCrown Playground"));
+    assert_eq!(device.capabilities, vec![Capability::Logs]);
+
+    send_json(
+        &mut client,
+        &batch_message(
+            "batch-001",
+            1,
+            vec![log_event("evt-1", "hello from device")],
+            0,
+        ),
+    )
+    .await;
+    let ack = recv_server(&mut client).await;
+    match ack {
+        ServerMessage::Ack { payload, .. } => {
+            assert_eq!(
+                payload,
+                AckPayload {
+                    reference: "batch-001".to_string(),
+                    seq: 1,
+                    accepted: 1,
+                    rejected: 0,
+                    duplicates: 0,
+                    dropped: 0,
+                }
+            );
+        }
+        other => panic!("expected ack, got {other:?}"),
+    }
+
+    let received_log = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match events.recv().await.expect("event channel open") {
+                CoreEvent::Log(log) => return log,
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("log event broadcast");
+    assert_eq!(received_log.message, "hello from device");
+    assert_eq!(received_log.session_id, session_id);
+    assert_eq!(received_log.device_name, "Pixel 8");
+
+    // Duplicate event ID in a later batch is acknowledged but not stored twice.
+    send_json(
+        &mut client,
+        &batch_message("batch-002", 2, vec![log_event("evt-1", "duplicate")], 3),
+    )
+    .await;
+    match recv_server(&mut client).await {
+        ServerMessage::Ack { payload, .. } => {
+            assert_eq!(payload.accepted, 0);
+            assert_eq!(payload.duplicates, 1);
+            assert_eq!(payload.dropped, 3);
+        }
+        other => panic!("expected ack, got {other:?}"),
+    }
+    assert_eq!(core.snapshot().total_events, 1);
+    assert_eq!(core.snapshot().total_dropped, 3);
+
+    send_json(
+        &mut client,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-001".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload {
+                nonce: Some("abc".to_string()),
+            },
+        },
+    )
+    .await;
+    match recv_server(&mut client).await {
+        ServerMessage::Pong { payload, .. } => {
+            assert_eq!(payload.reference, "ping-001");
+            assert_eq!(payload.nonce.as_deref(), Some("abc"));
+        }
+        other => panic!("expected pong, got {other:?}"),
+    }
+
+    client.close(None).await.expect("close client");
+    wait_for(|| core.snapshot().connected_devices == 0).await;
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.devices[0].status, DeviceStatus::Disconnected);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn unauthorized_handshake_is_rejected_without_leaking_token() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello_message("rc_wrong_credential")).await;
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::Unauthorized);
+            assert!(!payload.message.contains(&token));
+            assert!(payload.message.contains("rejected"));
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+    let snapshot = core.snapshot();
+    assert_eq!(snapshot.connected_devices, 0);
+    assert_eq!(snapshot.handshake_attempts, 1);
+    assert_eq!(snapshot.handshake_failures, 1);
+    assert_eq!(
+        snapshot.last_failure.as_ref().map(|failure| failure.code),
+        Some(RejectionCode::Unauthorized)
+    );
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_pairing_credential_is_rejected() {
+    let core = Arc::new(Core::with_pairing_ttl(Duration::from_millis(30)));
+    let handle = start_with(fast_config(0), core.clone()).await;
+    let token = core.pairing_info().token;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello_message(&token)).await;
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::Unauthorized);
+            assert!(payload.message.contains("expired"));
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn unsupported_protocol_version_is_rejected_clearly() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut client = connect(handle.port).await;
+    let mut hello = hello_message(&token);
+    if let ClientMessage::Hello { payload, .. } = &mut hello {
+        payload.protocol_version = 2;
+    }
+    send_json(&mut client, &hello).await;
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::UnsupportedProtocol);
+            assert!(payload.message.contains("version 2"));
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_messages_are_rejected_and_server_stays_healthy() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+
+    let mut client = connect(handle.port).await;
+    client
+        .send(Message::Text("{not json".into()))
+        .await
+        .expect("send malformed");
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::Malformed);
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+
+    // Malformed batch after a valid handshake is rejected and closes only that client.
+    let (mut client, _) = handshake(handle.port, &token).await;
+    client
+        .send(Message::Text(
+            r#"{"v":1,"type":"event.batch","id":"b1","timestamp":1,"payload":{"seq":1,"events":"nope"}}"#
+                .into(),
+        ))
+        .await
+        .expect("send bad batch");
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::Malformed);
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+
+    let (mut healthy, _) = handshake(handle.port, &token).await;
+    send_json(
+        &mut healthy,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-002".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload::default(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut healthy).await,
+        ServerMessage::Pong { .. }
+    ));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn oversized_frames_are_dropped_and_server_survives() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut client = connect(handle.port).await;
+    let huge = "x".repeat(MAX_FRAME_BYTES + 4096);
+    let _ = client.send(Message::Text(huge.into())).await;
+    let result = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match client.next().await {
+                None => return,
+                Some(Err(_)) => return,
+                Some(Ok(Message::Close(_))) => return,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
+    assert!(result.is_ok(), "oversized connection should close");
+
+    let (mut healthy, _) = handshake(handle.port, &token).await;
+    send_json(
+        &mut healthy,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-003".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload::default(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut healthy).await,
+        ServerMessage::Pong { .. }
+    ));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_handshake_failures_are_rate_limited() {
+    let core = Arc::new(Core::new());
+    let config = ServerConfig {
+        port: 0,
+        handshake_rate_limit_max_failures: 2,
+        handshake_rate_limit_window: Duration::from_millis(400),
+        ..fast_config(0)
+    };
+    let handle = start_with(config, core.clone()).await;
+    let token = core.pairing_info().token;
+
+    for attempt in 0..2 {
+        let mut client = connect(handle.port).await;
+        send_json(&mut client, &hello_message("rc_bad_token")).await;
+        match recv_server(&mut client).await {
+            ServerMessage::Rejected { payload, .. } => {
+                assert_eq!(
+                    payload.code,
+                    RejectionCode::Unauthorized,
+                    "attempt {attempt}"
+                );
+            }
+            other => panic!("expected unauthorized, got {other:?}"),
+        }
+        expect_close(&mut client).await;
+    }
+
+    let mut limited = connect(handle.port).await;
+    send_json(&mut limited, &hello_message(&token)).await;
+    match recv_server(&mut limited).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::RateLimited);
+            assert!(payload.retry_after_ms.is_some_and(|ms| ms > 0));
+        }
+        other => panic!("expected rate limit rejection, got {other:?}"),
+    }
+    expect_close(&mut limited).await;
+
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let (mut allowed, _) = handshake(handle.port, &token).await;
+    send_json(
+        &mut allowed,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-after-limit".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload::default(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut allowed).await,
+        ServerMessage::Pong { .. }
+    ));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn handshake_timeout_is_enforced() {
+    let core = Arc::new(Core::new());
+    let config = ServerConfig {
+        port: 0,
+        handshake_timeout: Duration::from_millis(80),
+        ..fast_config(0)
+    };
+    let handle = start_with(config, core.clone()).await;
+    let mut client = connect(handle.port).await;
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::InvalidHandshake);
+            assert!(payload.message.contains("timed out"));
+        }
+        other => panic!("expected timeout rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn duplicate_hello_after_handshake_is_rejected() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let (mut client, _) = handshake(handle.port, &token).await;
+    send_json(&mut client, &hello_message(&token)).await;
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::InvalidHandshake);
+        }
+        other => panic!("expected rejection, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn connection_limit_rejects_extra_clients_without_hurting_existing() {
+    let core = Arc::new(Core::new());
+    let config = ServerConfig {
+        port: 0,
+        max_connections: 1,
+        ..fast_config(0)
+    };
+    let handle = start_with(config, core.clone()).await;
+    let token = core.pairing_info().token;
+    let (mut first, _) = handshake(handle.port, &token).await;
+
+    let mut second = connect(handle.port).await;
+    send_json(&mut second, &hello_message(&token)).await;
+    match recv_server(&mut second).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::ServerBusy);
+        }
+        other => panic!("expected busy rejection, got {other:?}"),
+    }
+    expect_close(&mut second).await;
+
+    send_json(
+        &mut first,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-first".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload::default(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut first).await,
+        ServerMessage::Pong { .. }
+    ));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn per_connection_message_rate_is_limited() {
+    let core = Arc::new(Core::new());
+    let config = ServerConfig {
+        port: 0,
+        max_messages_per_second: 2,
+        ..fast_config(0)
+    };
+    let handle = start_with(config, core.clone()).await;
+    let token = core.pairing_info().token;
+    let (mut client, _) = handshake(handle.port, &token).await;
+    for index in 0..2 {
+        send_json(
+            &mut client,
+            &ClientMessage::Ping {
+                v: PROTOCOL_VERSION,
+                id: format!("ping-{index}"),
+                timestamp: reactocrown_core::now_ms(),
+                payload: PingPayload::default(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_server(&mut client).await,
+            ServerMessage::Pong { .. }
+        ));
+    }
+    send_json(
+        &mut client,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-over".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload::default(),
+        },
+    )
+    .await;
+    match recv_server(&mut client).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::RateLimited);
+        }
+        other => panic!("expected rate limit, got {other:?}"),
+    }
+    expect_close(&mut client).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn heartbeat_timeout_closes_silent_client() {
+    let core = Arc::new(Core::new());
+    let config = ServerConfig {
+        port: 0,
+        heartbeat_timeout: Duration::from_millis(2000),
+        ..fast_config(0)
+    };
+    let handle = start_with(config, core.clone()).await;
+    let token = core.pairing_info().token;
+    let (mut client, _) = handshake(handle.port, &token).await;
+    expect_close(&mut client).await;
+    wait_for(|| core.snapshot().connected_devices == 0).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_disconnect_closes_only_the_selected_session() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let (mut first, first_id) = handshake(handle.port, &token).await;
+    let (mut second, second_id) = handshake(handle.port, &token).await;
+    assert_eq!(core.snapshot().connected_devices, 2);
+
+    assert!(handle.disconnect_device(&first_id));
+    expect_close(&mut first).await;
+    wait_for(|| core.snapshot().connected_devices == 1).await;
+    assert!(!handle.disconnect_device(&first_id));
+    assert_eq!(
+        core.snapshot()
+            .devices
+            .iter()
+            .filter(|d| d.status == DeviceStatus::Connected)
+            .count(),
+        1
+    );
+    assert_eq!(
+        core.snapshot()
+            .devices
+            .iter()
+            .find(|d| d.session_id == second_id)
+            .map(|d| d.status),
+        Some(DeviceStatus::Connected)
+    );
+
+    send_json(
+        &mut second,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-second".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload::default(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut second).await,
+        ServerMessage::Pong { .. }
+    ));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn graceful_shutdown_closes_connections_and_releases_port() {
+    let core = Arc::new(Core::new());
+    let handle = start_with(fast_config(0), core.clone()).await;
+    let port = handle.port;
+    let token = core.pairing_info().token;
+    let (mut client, _) = handshake(port, &token).await;
+    handle.shutdown().await;
+    expect_close(&mut client).await;
+    assert_eq!(core.snapshot().connected_devices, 0);
+
+    let rebound = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))),
+    )
+    .await
+    .expect("rebind attempt completes");
+    assert!(rebound.is_ok(), "port should be free after shutdown");
+}
+
+#[tokio::test]
+async fn port_in_use_is_reported_as_a_structured_error() {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind occupied port");
+    let port = occupied.local_addr().expect("local addr").port();
+    let core = Arc::new(Core::new());
+    let error = start_server(fast_config(port), core.clone())
+        .await
+        .err()
+        .expect("port conflict");
+    assert!(matches!(error, ServerStartError::PortInUse { port: p } if p == port));
+    assert!(error.is_port_in_use());
+    drop(occupied);
+    let handle = start_server(fast_config(port), core)
+        .await
+        .expect("port available after release");
+    assert_eq!(handle.port, port);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn root_path_is_supported_as_an_alias_for_ws() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let (mut client, _) = connect_async(format!("ws://127.0.0.1:{}", handle.port))
+        .await
+        .expect("root path connects");
+    send_json(&mut client, &hello_message(&token)).await;
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::Welcome { .. }
+    ));
+    handle.shutdown().await;
+}

@@ -65,15 +65,28 @@ describe("LogsPage demo shell", () => {
     renderLogsPage();
 
     const levelFilters = screen.getByRole("group", { name: "Filter by log level" });
+    expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
+
+    // The default selected error row stays visible while the Error filter is active.
+    await user.click(within(levelFilters).getByRole("button", { name: /^Error/ }));
+    expect(dataRows()).toHaveLength(2);
+    expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
+
+    // Switching to Warning hides the selected error row and closes its inspector.
     await user.click(within(levelFilters).getByRole("button", { name: /^Warning/ }));
     expect(dataRows()).toHaveLength(2);
+    expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
     expect(screen.getByText("PATCH /v1/cart/items/42 rejected with 422")).toBeInTheDocument();
     expect(screen.queryByText("GET /v1/catalog completed")).not.toBeInTheDocument();
 
+    // Selecting a visible row reopens the inspector until a search hides it again.
+    await user.click(screen.getByText("PATCH /v1/cart/items/42 rejected with 422").closest("tr")!);
+    expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
     const search = screen.getByRole("textbox", { name: "Search demo logs" });
     await user.type(search, "checkout");
     expect(dataRows()).toHaveLength(1);
     expect(screen.getByText("Fixture sync paused while demo checkout is open")).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
 
     await user.clear(search);
     await user.click(within(levelFilters).getByRole("button", { name: /^All/ }));
@@ -83,6 +96,7 @@ describe("LogsPage demo shell", () => {
     const logsTable = within(screen.getByTestId("logs-table"));
     expect(logsTable.getByText("GET /v1/catalog completed")).toBeInTheDocument();
     expect(logsTable.getByText("POST /v1/orders/preview failed with 500")).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
 
     await user.type(search, "no-such-entry");
     expect(screen.getByText("No demo logs match these filters")).toBeInTheDocument();
@@ -90,6 +104,7 @@ describe("LogsPage demo shell", () => {
     expect(dataRows()).toHaveLength(DEMO_LOGS.length);
     expect(search).toHaveValue("");
     expect(search).toHaveFocus();
+    expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
   });
 
   it("selects rows, copies message/stack/JSON and closes the inspector with Escape", async () => {

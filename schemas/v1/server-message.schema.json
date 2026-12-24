@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactocrown.dev/schemas/v1/server-message.schema.json",
+  "title": "ReactoCrown protocol v1 server-to-client message",
+  "description": "Messages sent by the ReactoCrown loopback server to an SDK client. Text frames are limited to 256 KiB.",
+  "$ref": "#/$defs/serverMessage",
+  "$defs": {
+    "serverMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "control.welcome" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sessionId",
+                "protocolVersion",
+                "server",
+                "heartbeatIntervalMs",
+                "heartbeatTimeoutMs",
+                "maxFrameBytes",
+                "maxBatchEvents",
+                "maxQueueEvents",
+                "resume",
+                "capabilities"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+                },
+                "protocolVersion": { "const": 1 },
+                "server": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "version"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "version": { "type": "string", "minLength": 1, "maxLength": 32 }
+                  }
+                },
+                "heartbeatIntervalMs": { "type": "integer", "minimum": 1000, "maximum": 120000 },
+                "heartbeatTimeoutMs": { "type": "integer", "minimum": 2000, "maximum": 300000 },
+                "maxFrameBytes": { "type": "integer", "minimum": 1024, "maximum": 1048576 },
+                "maxBatchEvents": { "type": "integer", "minimum": 1, "maximum": 200 },
+                "maxQueueEvents": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                "resume": { "const": false },
+                "capabilities": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": { "$ref": "common.schema.json#/$defs/capability" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "control.ack" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "seq", "accepted", "rejected", "duplicates", "dropped"],
+              "properties": {
+                "ref": { "$ref": "common.schema.json#/$defs/id" },
+                "seq": { "type": "integer", "minimum": 1 },
+                "accepted": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "rejected": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "duplicates": { "type": "integer", "minimum": 0, "maximum": 100 },
+                "dropped": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "control.pong" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref"],
+              "properties": {
+                "ref": { "$ref": "common.schema.json#/$defs/id" },
+                "nonce": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "control.rejected" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["code", "message"],
+              "properties": {
+                "code": { "$ref": "common.schema.json#/$defs/rejectionCode" },
+                "message": { "type": "string", "minLength": 1, "maxLength": 512 },
+                "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 3600000 }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

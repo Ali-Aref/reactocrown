@@ -57,8 +57,14 @@ jobs:
       - name: Check formatting, lint, types and Rust
         run: pnpm check
 
-      - name: Run unit, component and Rust tests
+      - name: Run unit, component, SDK and Rust tests
         run: pnpm test
+
+      - name: Cross-language protocol contracts
+        run: pnpm test:contracts
+
+      - name: SDK-to-server integration over loopback
+        run: pnpm test:integration
 
       - name: Build frontend bundle
         run: pnpm build:web

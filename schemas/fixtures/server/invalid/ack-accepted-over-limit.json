@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "control.ack",
+  "id": "ack-bad2",
+  "timestamp": 1766544000000,
+  "payload": {
+    "ref": "batch-001",
+    "seq": 1,
+    "accepted": 101,
+    "rejected": 0,
+    "duplicates": 0,
+    "dropped": 0
+  }
+}

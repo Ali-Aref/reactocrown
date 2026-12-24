@@ -47,6 +47,8 @@ export default defineConfig({
     css: false,
     clearMocks: true,
     restoreMocks: true,
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     include: ["src/**/*.test.{ts,tsx}"],
   },
 });

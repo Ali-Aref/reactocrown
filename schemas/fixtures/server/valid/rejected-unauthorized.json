@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "control.rejected",
+  "id": "rej-001",
+  "timestamp": 1766544000000,
+  "payload": {
+    "code": "unauthorized",
+    "message": "Pairing credential was rejected."
+  }
+}

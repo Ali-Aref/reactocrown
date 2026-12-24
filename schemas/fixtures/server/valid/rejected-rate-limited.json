@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "control.rejected",
+  "id": "rej-003",
+  "timestamp": 1766544000000,
+  "payload": {
+    "code": "rate_limited",
+    "message": "Too many handshake attempts. Try again later.",
+    "retryAfterMs": 10000
+  }
+}

@@ -1,0 +1,714 @@
+/**
+ * Canonical TypeScript wire types and strict validators for the ReactoCrown
+ * protocol v1. The JSON Schema files in `schemas/v1/` and the fixtures in
+ * `schemas/fixtures/` are shared with the Rust implementation.
+ */
+
+export const PROTOCOL_VERSION = 1 as const;
+
+export const MAX_FRAME_BYTES = 256 * 1024;
+export const MAX_BATCH_BYTES = 192 * 1024;
+export const MAX_EVENT_BYTES = 64 * 1024;
+export const MAX_EVENTS_PER_BATCH = 100;
+export const MAX_TEXT_CHARS = 8192;
+export const MAX_ARGS = 20;
+export const MAX_JSON_DEPTH = 8;
+export const MAX_ID_CHARS = 64;
+export const MAX_PAIRING_TOKEN_CHARS = 128;
+export const MAX_SOURCE_CHARS = 128;
+export const MAX_REJECTION_MESSAGE_CHARS = 512;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 45_000;
+export const DEFAULT_MAX_QUEUE_EVENTS = 500;
+
+export const CAPABILITIES = [
+  "logs",
+  "network",
+  "state",
+  "storage",
+  "queries",
+  "navigation",
+  "commands",
+] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+
+export const LOG_LEVELS = ["trace", "debug", "info", "warning", "error"] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export const REJECTION_CODES = [
+  "unauthorized",
+  "unsupported_protocol",
+  "invalid_handshake",
+  "malformed",
+  "rate_limited",
+  "frame_too_large",
+  "server_busy",
+  "queue_overflow",
+] as const;
+export type RejectionCode = (typeof REJECTION_CODES)[number];
+
+export type ProtocolErrorCode = "frame_too_large" | "unsupported_protocol" | "malformed";
+
+export class ProtocolValidationError extends Error {
+  readonly code: ProtocolErrorCode;
+
+  constructor(code: ProtocolErrorCode, message: string) {
+    super(message);
+    this.name = "ProtocolValidationError";
+    this.code = code;
+  }
+}
+
+export type JsonValue =
+  null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+export interface ClientMetadata {
+  name: string;
+  version: string;
+  platform?: string;
+  deviceName?: string;
+  deviceId?: string;
+  appName?: string;
+  appVersion?: string;
+  osVersion?: string;
+  runtimeVersion?: string;
+}
+
+export interface HelloPayload {
+  protocolVersion: typeof PROTOCOL_VERSION;
+  client: ClientMetadata;
+  capabilities: Capability[];
+  pairingToken: string;
+}
+
+export interface LogEntryPayload {
+  level: LogLevel;
+  message: string;
+  source?: string;
+  args?: JsonValue[];
+  stack?: string;
+}
+
+export interface DeviceInfoPayload {
+  appName?: string;
+  appVersion?: string;
+  platform?: string;
+  deviceName?: string;
+  osVersion?: string;
+  runtimeVersion?: string;
+}
+
+export type Event =
+  | {
+      id: string;
+      type: "log.entry";
+      timestamp: number;
+      payload: LogEntryPayload;
+    }
+  | {
+      id: string;
+      type: "device.info";
+      timestamp: number;
+      payload: DeviceInfoPayload;
+    };
+
+export interface EventBatchPayload {
+  seq: number;
+  events: Event[];
+  dropped?: number;
+}
+
+export interface PingPayload {
+  nonce?: string;
+}
+
+export type ClientMessage =
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.hello";
+      id: string;
+      timestamp: number;
+      payload: HelloPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "event.batch";
+      id: string;
+      timestamp: number;
+      payload: EventBatchPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.ping";
+      id: string;
+      timestamp: number;
+      payload: PingPayload;
+    };
+
+export interface ServerInfo {
+  name: string;
+  version: string;
+}
+
+export interface WelcomePayload {
+  sessionId: string;
+  protocolVersion: typeof PROTOCOL_VERSION;
+  server: ServerInfo;
+  heartbeatIntervalMs: number;
+  heartbeatTimeoutMs: number;
+  maxFrameBytes: number;
+  maxBatchEvents: number;
+  maxQueueEvents: number;
+  resume: false;
+  capabilities: Capability[];
+}
+
+export interface AckPayload {
+  ref: string;
+  seq: number;
+  accepted: number;
+  rejected: number;
+  duplicates: number;
+  dropped: number;
+}
+
+export interface PongPayload {
+  ref: string;
+  nonce?: string;
+}
+
+export interface RejectedPayload {
+  code: RejectionCode;
+  message: string;
+  retryAfterMs?: number;
+}
+
+export type ServerMessage =
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.welcome";
+      id: string;
+      timestamp: number;
+      payload: WelcomePayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.ack";
+      id: string;
+      timestamp: number;
+      payload: AckPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.pong";
+      id: string;
+      timestamp: number;
+      payload: PongPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.rejected";
+      id: string;
+      timestamp: number;
+      payload: RejectedPayload;
+    };
+
+type UnknownRecord = Record<string, unknown>;
+
+function malformed(message: string): never {
+  throw new ProtocolValidationError("malformed", message);
+}
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireRecord(value: unknown, context: string): UnknownRecord {
+  if (!isRecord(value)) {
+    malformed(`${context} must be an object.`);
+  }
+  return value;
+}
+
+const encoder = new TextEncoder();
+
+export function utf8ByteLength(value: string): number {
+  return encoder.encode(value).length;
+}
+
+function charLength(value: string): number {
+  return Array.from(value).length;
+}
+
+function hasExactKeys(
+  record: UnknownRecord,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): boolean {
+  const keys = Object.keys(record);
+  const allowed = new Set([...required, ...optional]);
+  return required.every((key) => key in record) && keys.every((key) => allowed.has(key));
+}
+
+function assertExactKeys(
+  record: UnknownRecord,
+  required: readonly string[],
+  optional: readonly string[],
+  context: string,
+): void {
+  if (!hasExactKeys(record, required, optional)) {
+    malformed(`${context} has missing or unexpected fields.`);
+  }
+}
+
+function isBoundedString(value: unknown, minChars: number, maxChars: number): value is string {
+  return (
+    typeof value === "string" && charLength(value) >= minChars && charLength(value) <= maxChars
+  );
+}
+
+function isId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    charLength(value) >= 1 &&
+    charLength(value) <= MAX_ID_CHARS &&
+    /^[A-Za-z0-9._:-]+$/.test(value)
+  );
+}
+
+function isTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isIntegerInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function isCapability(value: unknown): value is Capability {
+  return typeof value === "string" && (CAPABILITIES as readonly string[]).includes(value);
+}
+
+function isLogLevel(value: unknown): value is LogLevel {
+  return typeof value === "string" && (LOG_LEVELS as readonly string[]).includes(value);
+}
+
+function isRejectionCode(value: unknown): value is RejectionCode {
+  return typeof value === "string" && (REJECTION_CODES as readonly string[]).includes(value);
+}
+
+function validateCapabilityList(value: unknown): asserts value is Capability[] {
+  if (!Array.isArray(value) || value.length > 8) {
+    malformed("capabilities must be an array of at most 8 known capabilities.");
+  }
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isCapability(item)) {
+      malformed("Unknown capability.");
+    }
+    if (seen.has(item)) {
+      malformed("Duplicate capability.");
+    }
+    seen.add(item);
+  }
+}
+
+const CLIENT_METADATA_REQUIRED = ["name", "version"] as const;
+const CLIENT_METADATA_OPTIONAL = [
+  "platform",
+  "deviceName",
+  "deviceId",
+  "appName",
+  "appVersion",
+  "osVersion",
+  "runtimeVersion",
+] as const;
+
+function validateClientMetadata(value: unknown): asserts value is ClientMetadata {
+  const record = requireRecord(value, "client metadata");
+  assertExactKeys(record, CLIENT_METADATA_REQUIRED, CLIENT_METADATA_OPTIONAL, "client metadata");
+  if (!isBoundedString(record.name, 1, 64) || !isBoundedString(record.version, 1, 32)) {
+    malformed("client name or version is invalid.");
+  }
+  const bounded: ReadonlyArray<[string, number]> = [
+    ["platform", 32],
+    ["deviceName", 128],
+    ["deviceId", 128],
+    ["appName", 128],
+    ["appVersion", 64],
+    ["osVersion", 64],
+    ["runtimeVersion", 64],
+  ];
+  for (const [key, max] of bounded) {
+    const candidate = record[key];
+    if (candidate !== undefined && !isBoundedString(candidate, 1, max)) {
+      malformed(`client ${key} is invalid.`);
+    }
+  }
+}
+
+function validateJsonValue(value: unknown, depth: number): void {
+  if (depth > MAX_JSON_DEPTH) {
+    malformed("Structured JSON exceeds the maximum nesting depth.");
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      validateJsonValue(item, depth + 1);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    for (const item of Object.values(value)) {
+      validateJsonValue(item, depth + 1);
+    }
+  }
+}
+
+const EVENT_PAYLOAD_KEYS = {
+  log: ["level", "message"] as const,
+  logOptional: ["source", "args", "stack"] as const,
+  deviceRequired: [] as const,
+  deviceOptional: [
+    "appName",
+    "appVersion",
+    "platform",
+    "deviceName",
+    "osVersion",
+    "runtimeVersion",
+  ] as const,
+};
+
+function validateLogPayload(value: unknown): asserts value is LogEntryPayload {
+  const record = requireRecord(value, "log.entry payload");
+  assertExactKeys(
+    record,
+    EVENT_PAYLOAD_KEYS.log,
+    EVENT_PAYLOAD_KEYS.logOptional,
+    "log.entry payload",
+  );
+  if (!isLogLevel(record.level)) {
+    malformed("Unknown log level.");
+  }
+  if (!isBoundedString(record.message, 1, MAX_TEXT_CHARS)) {
+    malformed("Log message is empty or too long.");
+  }
+  if (record.source !== undefined && !isBoundedString(record.source, 1, MAX_SOURCE_CHARS)) {
+    malformed("Log source is invalid.");
+  }
+  if (record.stack !== undefined && !isBoundedString(record.stack, 1, MAX_TEXT_CHARS)) {
+    malformed("Log stack is invalid.");
+  }
+  if (record.args !== undefined) {
+    if (!Array.isArray(record.args) || record.args.length > MAX_ARGS) {
+      malformed("Log arguments are invalid.");
+    }
+    for (const arg of record.args) {
+      validateJsonValue(arg, 0);
+    }
+  }
+}
+
+function validateDeviceInfoPayload(value: unknown): asserts value is DeviceInfoPayload {
+  const record = requireRecord(value, "device.info payload");
+  assertExactKeys(
+    record,
+    EVENT_PAYLOAD_KEYS.deviceRequired,
+    EVENT_PAYLOAD_KEYS.deviceOptional,
+    "device.info payload",
+  );
+  const bounded: ReadonlyArray<[string, number]> = [
+    ["appName", 128],
+    ["appVersion", 64],
+    ["platform", 32],
+    ["deviceName", 128],
+    ["osVersion", 64],
+    ["runtimeVersion", 64],
+  ];
+  for (const [key, max] of bounded) {
+    const candidate = record[key];
+    if (candidate !== undefined && !isBoundedString(candidate, 1, max)) {
+      malformed(`device.info ${key} is invalid.`);
+    }
+  }
+}
+
+function validateEvent(value: unknown): asserts value is Event {
+  const record = requireRecord(value, "event");
+  assertExactKeys(record, ["id", "type", "timestamp", "payload"], [], "event");
+  if (!isId(record.id) || !isTimestamp(record.timestamp)) {
+    malformed("Event identity is invalid.");
+  }
+  if (record.type === "log.entry") {
+    validateLogPayload(record.payload);
+  } else if (record.type === "device.info") {
+    validateDeviceInfoPayload(record.payload);
+  } else {
+    malformed("Unknown event type.");
+  }
+  if (utf8ByteLength(JSON.stringify(record)) > MAX_EVENT_BYTES) {
+    malformed("Event exceeds the maximum serialized size.");
+  }
+}
+
+function validateBatchPayload(value: unknown): asserts value is EventBatchPayload {
+  const record = requireRecord(value, "event.batch payload");
+  assertExactKeys(record, ["seq", "events"], ["dropped"], "event.batch payload");
+  if (!isIntegerInRange(record.seq, 1, Number.MAX_SAFE_INTEGER)) {
+    malformed("Batch sequence must be a positive integer.");
+  }
+  if (record.dropped !== undefined && !isIntegerInRange(record.dropped, 0, 1_000_000)) {
+    malformed("Batch dropped count is invalid.");
+  }
+  if (!Array.isArray(record.events)) {
+    malformed("Batch events must be an array.");
+  }
+  if (record.events.length > MAX_EVENTS_PER_BATCH) {
+    malformed(`Batch exceeds ${MAX_EVENTS_PER_BATCH} events.`);
+  }
+  let totalBytes = 0;
+  for (const event of record.events) {
+    validateEvent(event);
+    totalBytes += utf8ByteLength(JSON.stringify(event));
+    if (totalBytes > MAX_BATCH_BYTES) {
+      malformed("Batch exceeds the maximum serialized size.");
+    }
+  }
+}
+
+function validateEnvelope(raw: string): UnknownRecord {
+  if (utf8ByteLength(raw) > MAX_FRAME_BYTES) {
+    throw new ProtocolValidationError(
+      "frame_too_large",
+      `Frame exceeds the maximum size of ${MAX_FRAME_BYTES} bytes.`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ProtocolValidationError("malformed", "Message is not valid JSON.");
+  }
+  const record = requireRecord(parsed, "message envelope");
+  assertExactKeys(record, ["v", "type", "id", "timestamp", "payload"], [], "message envelope");
+  if (record.v !== PROTOCOL_VERSION) {
+    const version = typeof record.v === "number" ? record.v : "unknown";
+    throw new ProtocolValidationError(
+      "unsupported_protocol",
+      `Unsupported protocol version ${version}. Server supports version ${PROTOCOL_VERSION}.`,
+    );
+  }
+  if (!isId(record.id) || !isTimestamp(record.timestamp) || typeof record.type !== "string") {
+    malformed("Message envelope fields are invalid.");
+  }
+  return record;
+}
+
+export function parseClientMessage(raw: string): ClientMessage {
+  const envelope = validateEnvelope(raw);
+  const payload = envelope.payload;
+  if (envelope.type === "control.hello") {
+    const hello = requireRecord(payload, "control.hello payload");
+    assertExactKeys(
+      hello,
+      ["protocolVersion", "client", "capabilities", "pairingToken"],
+      [],
+      "control.hello payload",
+    );
+    if (hello.protocolVersion !== PROTOCOL_VERSION) {
+      const version = typeof hello.protocolVersion === "number" ? hello.protocolVersion : "unknown";
+      throw new ProtocolValidationError(
+        "unsupported_protocol",
+        `Unsupported protocol version ${version}. Server supports version ${PROTOCOL_VERSION}.`,
+      );
+    }
+    validateClientMetadata(hello.client);
+    validateCapabilityList(hello.capabilities);
+    if (!isBoundedString(hello.pairingToken, 1, MAX_PAIRING_TOKEN_CHARS)) {
+      malformed("Pairing credential is missing or too long.");
+    }
+    return {
+      v: PROTOCOL_VERSION,
+      type: "control.hello",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: {
+        protocolVersion: PROTOCOL_VERSION,
+        client: hello.client,
+        capabilities: hello.capabilities,
+        pairingToken: hello.pairingToken,
+      },
+    };
+  }
+  if (envelope.type === "event.batch") {
+    validateBatchPayload(payload);
+    const payloadRecord = payload as EventBatchPayload;
+    return {
+      v: PROTOCOL_VERSION,
+      type: "event.batch",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: {
+        seq: payloadRecord.seq,
+        dropped: payloadRecord.dropped ?? 0,
+        events: payloadRecord.events,
+      },
+    };
+  }
+  if (envelope.type === "control.ping") {
+    const ping = requireRecord(payload, "control.ping payload");
+    assertExactKeys(ping, [], ["nonce"], "control.ping payload");
+    if (ping.nonce !== undefined && !isBoundedString(ping.nonce, 1, 64)) {
+      malformed("Ping nonce is invalid.");
+    }
+    return {
+      v: PROTOCOL_VERSION,
+      type: "control.ping",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: ping.nonce === undefined ? {} : { nonce: ping.nonce },
+    };
+  }
+  malformed("Unknown message type.");
+}
+
+export function parseServerMessage(raw: string): ServerMessage {
+  const envelope = validateEnvelope(raw);
+  const payload = envelope.payload;
+  const base = {
+    v: PROTOCOL_VERSION as typeof PROTOCOL_VERSION,
+    id: envelope.id as string,
+    timestamp: envelope.timestamp as number,
+  };
+  if (envelope.type === "control.welcome") {
+    const welcome = requireRecord(payload, "control.welcome payload");
+    assertExactKeys(
+      welcome,
+      [
+        "sessionId",
+        "protocolVersion",
+        "server",
+        "heartbeatIntervalMs",
+        "heartbeatTimeoutMs",
+        "maxFrameBytes",
+        "maxBatchEvents",
+        "maxQueueEvents",
+        "resume",
+        "capabilities",
+      ],
+      [],
+      "control.welcome payload",
+    );
+    if (welcome.protocolVersion !== PROTOCOL_VERSION) {
+      throw new ProtocolValidationError(
+        "unsupported_protocol",
+        "Server negotiated an unsupported protocol version.",
+      );
+    }
+    if (!isId(welcome.sessionId)) {
+      malformed("Welcome session ID is invalid.");
+    }
+    const server = requireRecord(welcome.server, "server info");
+    assertExactKeys(server, ["name", "version"], [], "server info");
+    if (!isBoundedString(server.name, 1, 64) || !isBoundedString(server.version, 1, 32)) {
+      malformed("Server metadata is invalid.");
+    }
+    if (
+      !isIntegerInRange(welcome.heartbeatIntervalMs, 1000, 120_000) ||
+      !isIntegerInRange(welcome.heartbeatTimeoutMs, 2000, 300_000) ||
+      !isIntegerInRange(welcome.maxFrameBytes, 1024, 1_048_576) ||
+      !isIntegerInRange(welcome.maxBatchEvents, 1, 200) ||
+      !isIntegerInRange(welcome.maxQueueEvents, 1, 10_000) ||
+      welcome.resume !== false
+    ) {
+      malformed("Welcome limits are invalid.");
+    }
+    validateCapabilityList(welcome.capabilities);
+    return {
+      ...base,
+      type: "control.welcome",
+      payload: {
+        sessionId: welcome.sessionId,
+        protocolVersion: PROTOCOL_VERSION,
+        server: { name: server.name as string, version: server.version as string },
+        heartbeatIntervalMs: welcome.heartbeatIntervalMs,
+        heartbeatTimeoutMs: welcome.heartbeatTimeoutMs,
+        maxFrameBytes: welcome.maxFrameBytes,
+        maxBatchEvents: welcome.maxBatchEvents,
+        maxQueueEvents: welcome.maxQueueEvents,
+        resume: false,
+        capabilities: welcome.capabilities,
+      },
+    };
+  }
+  if (envelope.type === "control.ack") {
+    const ack = requireRecord(payload, "control.ack payload");
+    assertExactKeys(
+      ack,
+      ["ref", "seq", "accepted", "rejected", "duplicates", "dropped"],
+      [],
+      "control.ack payload",
+    );
+    if (
+      !isId(ack.ref) ||
+      !isIntegerInRange(ack.seq, 1, Number.MAX_SAFE_INTEGER) ||
+      !isIntegerInRange(ack.accepted, 0, MAX_EVENTS_PER_BATCH) ||
+      !isIntegerInRange(ack.rejected, 0, MAX_EVENTS_PER_BATCH) ||
+      !isIntegerInRange(ack.duplicates, 0, MAX_EVENTS_PER_BATCH) ||
+      !isIntegerInRange(ack.dropped, 0, 1_000_000)
+    ) {
+      malformed("Ack payload is invalid.");
+    }
+    return {
+      ...base,
+      type: "control.ack",
+      payload: {
+        ref: ack.ref,
+        seq: ack.seq,
+        accepted: ack.accepted,
+        rejected: ack.rejected,
+        duplicates: ack.duplicates,
+        dropped: ack.dropped,
+      },
+    };
+  }
+  if (envelope.type === "control.pong") {
+    const pong = requireRecord(payload, "control.pong payload");
+    assertExactKeys(pong, ["ref"], ["nonce"], "control.pong payload");
+    if (!isId(pong.ref) || (pong.nonce !== undefined && !isBoundedString(pong.nonce, 1, 64))) {
+      malformed("Pong payload is invalid.");
+    }
+    return {
+      ...base,
+      type: "control.pong",
+      payload: pong.nonce === undefined ? { ref: pong.ref } : { ref: pong.ref, nonce: pong.nonce },
+    };
+  }
+  if (envelope.type === "control.rejected") {
+    const rejected = requireRecord(payload, "control.rejected payload");
+    assertExactKeys(rejected, ["code", "message"], ["retryAfterMs"], "control.rejected payload");
+    if (
+      !isRejectionCode(rejected.code) ||
+      !isBoundedString(rejected.message, 1, MAX_REJECTION_MESSAGE_CHARS) ||
+      (rejected.retryAfterMs !== undefined &&
+        !isIntegerInRange(rejected.retryAfterMs, 0, 3_600_000))
+    ) {
+      malformed("Rejection payload is invalid.");
+    }
+    return {
+      ...base,
+      type: "control.rejected",
+      payload:
+        rejected.retryAfterMs === undefined
+          ? { code: rejected.code, message: rejected.message }
+          : { code: rejected.code, message: rejected.message, retryAfterMs: rejected.retryAfterMs },
+    };
+  }
+  malformed("Unknown message type.");
+}
+
+export function serializeClientMessage(message: ClientMessage): string {
+  return JSON.stringify(message);
+}
+
+export function serializeServerMessage(message: ServerMessage): string {
+  return JSON.stringify(message);
+}

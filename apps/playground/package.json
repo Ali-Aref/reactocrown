@@ -1,0 +1,30 @@
+{
+  "name": "@reactocrown/playground",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "prebuild": "expo prebuild",
+    "export:android": "expo export --platform android",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@reactocrown/core": "workspace:*",
+    "@reactocrown/protocol": "workspace:*",
+    "@reactocrown/react-native": "workspace:*",
+    "expo": "~58.1.5",
+    "expo-dev-client": "~58.0.23",
+    "expo-device": "~58.0.5",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "5.9.3"
+  }
+}

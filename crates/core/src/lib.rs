@@ -1,0 +1,932 @@
+//! Framework-independent ReactoCrown core.
+//!
+//! Owns the pairing credential, connected/disconnected device records, bounded
+//! live log preview and event de-duplication. The server crate handles sockets
+//! and validation; the Tauri crate adapts this core to desktop IPC. Keeping the
+//! core free of Tauri makes it testable without a desktop window.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reactocrown_protocol::{
+    Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel, RejectionCode,
+    MAX_CONNECTIONS,
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::sync::broadcast;
+
+/// Bounded live preview kept in memory. Full persistence arrives in Sprint 03.
+pub const PREVIEW_CAPACITY: usize = 200;
+/// Maximum characters kept per preview log message.
+pub const PREVIEW_MESSAGE_CHARS: usize = 2048;
+/// Maximum retained device records (connected plus disconnected history).
+pub const MAX_DEVICE_RECORDS: usize = 32;
+/// Maximum remembered event IDs per session for duplicate detection.
+pub const MAX_SEEN_EVENT_IDS: usize = 2048;
+/// Default pairing credential lifetime.
+pub const DEFAULT_PAIRING_TTL_MS: u64 = 30 * 60 * 1000;
+/// Broadcast channel capacity for live updates.
+pub const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    #[error("Session is not connected.")]
+    UnknownSession,
+    #[error("Server has reached the maximum number of connected devices.")]
+    TooManyConnections,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceStatus {
+    Connected,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingInfo {
+    pub token: String,
+    pub expires_at_ms: u64,
+}
+
+impl fmt::Display for PairingInfo {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "PairingInfo {{ token: [redacted], expires_at_ms: {} }}",
+            self.expires_at_ms
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSnapshot {
+    pub session_id: String,
+    pub name: String,
+    pub client_name: String,
+    pub client_version: String,
+    pub platform: Option<String>,
+    pub device_name: Option<String>,
+    pub device_id: Option<String>,
+    pub app_name: Option<String>,
+    pub app_version: Option<String>,
+    pub os_version: Option<String>,
+    pub runtime_version: Option<String>,
+    pub capabilities: Vec<Capability>,
+    pub status: DeviceStatus,
+    pub connected_at_ms: u64,
+    pub disconnected_at_ms: Option<u64>,
+    pub last_activity_at_ms: u64,
+    pub events_received: u64,
+    pub dropped_reported: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPreview {
+    pub id: String,
+    pub session_id: String,
+    pub device_name: String,
+    pub app_name: Option<String>,
+    pub timestamp: u64,
+    pub received_at: u64,
+    pub level: LogLevel,
+    pub message: String,
+    pub source: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandshakeFailure {
+    pub code: RejectionCode,
+    pub message: String,
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectingClient {
+    pub client_name: String,
+    pub started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoreSnapshot {
+    pub devices: Vec<DeviceSnapshot>,
+    pub recent_logs: Vec<LogPreview>,
+    pub connected_devices: usize,
+    pub total_events: u64,
+    pub total_dropped: u64,
+    pub handshake_attempts: u64,
+    pub handshake_failures: u64,
+    pub last_failure: Option<HandshakeFailure>,
+    pub connecting: Option<ConnectingClient>,
+    pub last_event_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoreEvent {
+    Log(LogPreview),
+    DeviceUpdated(DeviceSnapshot),
+    StatusChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchOutcome {
+    pub seq: u64,
+    pub accepted: usize,
+    pub rejected: usize,
+    pub duplicates: usize,
+    pub dropped: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PairingRejection {
+    pub code: RejectionCode,
+    pub message: String,
+}
+
+struct PairingState {
+    token: String,
+    expires_at_ms: u64,
+}
+
+struct SessionState {
+    seen_ids: VecDeque<String>,
+    seen_set: HashSet<String>,
+}
+
+struct State {
+    pairing: PairingState,
+    pairing_ttl_ms: u64,
+    devices: Vec<DeviceSnapshot>,
+    sessions: HashMap<String, SessionState>,
+    recent_logs: VecDeque<LogPreview>,
+    started_at_ms: u64,
+    total_events: u64,
+    total_dropped: u64,
+    handshake_attempts: u64,
+    handshake_failures: u64,
+    last_failure: Option<HandshakeFailure>,
+    connecting: Option<ConnectingClient>,
+    last_event_at_ms: Option<u64>,
+}
+
+pub struct Core {
+    inner: Mutex<State>,
+    events: broadcast::Sender<CoreEvent>,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn new_pairing_token() -> String {
+    format!("rc_{}", uuid::Uuid::new_v4().simple())
+}
+
+fn new_session_id() -> String {
+    format!("sess_{}", uuid::Uuid::new_v4().simple())
+}
+
+fn truncate_chars(value: &str, max: usize) -> (String, bool) {
+    let count = value.chars().count();
+    if count <= max {
+        return (value.to_string(), false);
+    }
+    (value.chars().take(max).collect(), true)
+}
+
+impl Core {
+    pub fn new() -> Self {
+        Self::with_pairing_ttl(Duration::from_millis(DEFAULT_PAIRING_TTL_MS))
+    }
+
+    pub fn with_pairing_ttl(ttl: Duration) -> Self {
+        let now = now_ms();
+        let ttl_ms = u64::try_from(ttl.as_millis())
+            .unwrap_or(DEFAULT_PAIRING_TTL_MS)
+            .max(1);
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            inner: Mutex::new(State {
+                pairing: PairingState {
+                    token: new_pairing_token(),
+                    expires_at_ms: now.saturating_add(ttl_ms),
+                },
+                pairing_ttl_ms: ttl_ms,
+                devices: Vec::new(),
+                sessions: HashMap::new(),
+                recent_logs: VecDeque::with_capacity(PREVIEW_CAPACITY),
+                started_at_ms: now,
+                total_events: 0,
+                total_dropped: 0,
+                handshake_attempts: 0,
+                handshake_failures: 0,
+                last_failure: None,
+                connecting: None,
+                last_event_at_ms: None,
+            }),
+            events,
+        }
+    }
+
+    /// Test-harness constructor that uses a fixed pairing credential. The
+    /// desktop app always uses the randomly generated per-run credential.
+    pub fn with_pairing_token(token: impl Into<String>, ttl: Duration) -> Self {
+        let core = Self::with_pairing_ttl(ttl);
+        {
+            let mut state = core.inner.lock().expect("core state lock");
+            state.pairing.token = token.into();
+        }
+        core
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn started_at_ms(&self) -> u64 {
+        self.inner.lock().expect("core state lock").started_at_ms
+    }
+
+    pub fn pairing_info(&self) -> PairingInfo {
+        let state = self.inner.lock().expect("core state lock");
+        PairingInfo {
+            token: state.pairing.token.clone(),
+            expires_at_ms: state.pairing.expires_at_ms,
+        }
+    }
+
+    pub fn rotate_pairing_token(&self, ttl: Option<Duration>) -> PairingInfo {
+        let mut state = self.inner.lock().expect("core state lock");
+        let now = now_ms();
+        let ttl_ms = ttl
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+            .unwrap_or(state.pairing_ttl_ms)
+            .max(1);
+        state.pairing_ttl_ms = ttl_ms;
+        state.pairing = PairingState {
+            token: new_pairing_token(),
+            expires_at_ms: now.saturating_add(ttl_ms),
+        };
+        drop(state);
+        let _ = self.events.send(CoreEvent::StatusChanged);
+        self.pairing_info()
+    }
+
+    fn constant_time_eq(left: &str, right: &str) -> bool {
+        let left_bytes = left.as_bytes();
+        let right_bytes = right.as_bytes();
+        let mut diff = left_bytes.len() ^ right_bytes.len();
+        let max_len = left_bytes.len().max(right_bytes.len());
+        for index in 0..max_len {
+            let a = left_bytes.get(index).copied().unwrap_or(0);
+            let b = right_bytes.get(index).copied().unwrap_or(0);
+            diff |= usize::from(a ^ b);
+        }
+        diff == 0
+    }
+
+    /// Checks the pairing credential. The token is compared in constant time
+    /// and never included in the returned error.
+    pub fn authorize_pairing(&self, candidate: &str) -> Result<(), PairingRejection> {
+        let state = self.inner.lock().expect("core state lock");
+        let now = now_ms();
+        if now >= state.pairing.expires_at_ms {
+            return Err(PairingRejection {
+                code: RejectionCode::Unauthorized,
+                message:
+                    "Pairing credential has expired. Generate a new credential in ReactoCrown."
+                        .to_string(),
+            });
+        }
+        if candidate.is_empty() || !Self::constant_time_eq(candidate, &state.pairing.token) {
+            return Err(PairingRejection {
+                code: RejectionCode::Unauthorized,
+                message: "Pairing credential was rejected.".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Counts a handshake attempt as soon as a WebSocket upgrade reaches the
+    /// handshake stage.
+    pub fn begin_handshake(&self) {
+        let mut state = self.inner.lock().expect("core state lock");
+        state.handshake_attempts = state.handshake_attempts.saturating_add(1);
+        drop(state);
+        let _ = self.events.send(CoreEvent::StatusChanged);
+    }
+
+    /// Marks a validated hello as connecting while authorization is checked.
+    pub fn set_connecting_client(&self, client_name: String) {
+        let mut state = self.inner.lock().expect("core state lock");
+        state.connecting = Some(ConnectingClient {
+            client_name: truncate_chars(&client_name, 64).0,
+            started_at_ms: now_ms(),
+        });
+        drop(state);
+        let _ = self.events.send(CoreEvent::StatusChanged);
+    }
+
+    pub fn reject_handshake(&self, code: RejectionCode, message: &str) {
+        let mut state = self.inner.lock().expect("core state lock");
+        let (safe_message, _) = truncate_chars(message, 512);
+        state.handshake_failures = state.handshake_failures.saturating_add(1);
+        state.last_failure = Some(HandshakeFailure {
+            code,
+            message: safe_message,
+            at_ms: now_ms(),
+        });
+        state.connecting = None;
+        drop(state);
+        let _ = self.events.send(CoreEvent::StatusChanged);
+    }
+
+    pub fn clear_connecting(&self) {
+        let mut state = self.inner.lock().expect("core state lock");
+        if state.connecting.take().is_some() {
+            drop(state);
+            let _ = self.events.send(CoreEvent::StatusChanged);
+        }
+    }
+
+    pub fn register_session(
+        &self,
+        metadata: ClientMetadata,
+        capabilities: Vec<Capability>,
+    ) -> Result<(String, DeviceSnapshot, u64), CoreError> {
+        let mut state = self.inner.lock().expect("core state lock");
+        let connected = state
+            .devices
+            .iter()
+            .filter(|device| device.status == DeviceStatus::Connected)
+            .count();
+        if connected >= MAX_CONNECTIONS {
+            return Err(CoreError::TooManyConnections);
+        }
+        let now = now_ms();
+        let session_id = new_session_id();
+        let display_name = metadata
+            .device_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| metadata.client_app_label());
+        let device = DeviceSnapshot {
+            session_id: session_id.clone(),
+            name: display_name,
+            client_name: metadata.name,
+            client_version: metadata.version,
+            platform: metadata.platform,
+            device_name: metadata.device_name,
+            device_id: metadata.device_id,
+            app_name: metadata.app_name,
+            app_version: metadata.app_version,
+            os_version: metadata.os_version,
+            runtime_version: metadata.runtime_version,
+            capabilities,
+            status: DeviceStatus::Connected,
+            connected_at_ms: now,
+            disconnected_at_ms: None,
+            last_activity_at_ms: now,
+            events_received: 0,
+            dropped_reported: 0,
+        };
+        // Bound retained device history: drop oldest disconnected records first.
+        while state.devices.len() >= MAX_DEVICE_RECORDS {
+            if let Some(index) = state
+                .devices
+                .iter()
+                .position(|item| item.status == DeviceStatus::Disconnected)
+            {
+                state.devices.remove(index);
+            } else {
+                break;
+            }
+        }
+        state.devices.push(device.clone());
+        state.sessions.insert(
+            session_id.clone(),
+            SessionState {
+                seen_ids: VecDeque::new(),
+                seen_set: HashSet::new(),
+            },
+        );
+        state.connecting = None;
+        state.last_failure = None;
+        let started_at_ms = state.started_at_ms;
+        drop(state);
+        let _ = self.events.send(CoreEvent::DeviceUpdated(device.clone()));
+        let _ = self.events.send(CoreEvent::StatusChanged);
+        Ok((session_id, device, started_at_ms))
+    }
+
+    pub fn touch_session(&self, session_id: &str) {
+        let mut state = self.inner.lock().expect("core state lock");
+        if let Some(device) = state
+            .devices
+            .iter_mut()
+            .find(|device| device.session_id == session_id)
+        {
+            device.last_activity_at_ms = now_ms();
+        }
+    }
+
+    pub fn disconnect_session(&self, session_id: &str) -> Option<DeviceSnapshot> {
+        let mut state = self.inner.lock().expect("core state lock");
+        state.sessions.remove(session_id);
+        let updated = if let Some(device) = state
+            .devices
+            .iter_mut()
+            .find(|device| device.session_id == session_id)
+        {
+            if device.status == DeviceStatus::Disconnected {
+                None
+            } else {
+                device.status = DeviceStatus::Disconnected;
+                device.disconnected_at_ms = Some(now_ms());
+                Some(device.clone())
+            }
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(device) = updated {
+            let _ = self.events.send(CoreEvent::DeviceUpdated(device.clone()));
+            let _ = self.events.send(CoreEvent::StatusChanged);
+            Some(device)
+        } else {
+            None
+        }
+    }
+
+    pub fn disconnect_all(&self) {
+        let sessions: Vec<String> = {
+            let state = self.inner.lock().expect("core state lock");
+            state
+                .devices
+                .iter()
+                .filter(|device| device.status == DeviceStatus::Connected)
+                .map(|device| device.session_id.clone())
+                .collect()
+        };
+        for session_id in sessions {
+            self.disconnect_session(&session_id);
+        }
+    }
+
+    fn remember_event_id(session: &mut SessionState, event_id: &str) -> bool {
+        if session.seen_set.contains(event_id) {
+            return false;
+        }
+        session.seen_set.insert(event_id.to_string());
+        session.seen_ids.push_back(event_id.to_string());
+        while session.seen_ids.len() > MAX_SEEN_EVENT_IDS {
+            if let Some(oldest) = session.seen_ids.pop_front() {
+                session.seen_set.remove(&oldest);
+            }
+        }
+        true
+    }
+
+    /// Normalizes and stores one batch. Event IDs are de-duplicated per
+    /// session with a bounded window; there is no exactly-once guarantee across
+    /// reconnects because a reconnect creates a new session.
+    pub fn handle_batch(
+        &self,
+        session_id: &str,
+        payload: EventBatchPayload,
+    ) -> Result<BatchOutcome, CoreError> {
+        let now = now_ms();
+        let mut state = self.inner.lock().expect("core state lock");
+        let device_index = state
+            .devices
+            .iter()
+            .position(|device| {
+                device.session_id == session_id && device.status == DeviceStatus::Connected
+            })
+            .ok_or(CoreError::UnknownSession)?;
+
+        let mut accepted = 0usize;
+        let mut duplicates = 0usize;
+        let mut previews: Vec<LogPreview> = Vec::new();
+        let mut device_updated = false;
+
+        for event in payload.events {
+            let is_new = {
+                let session = state
+                    .sessions
+                    .get_mut(session_id)
+                    .ok_or(CoreError::UnknownSession)?;
+                Self::remember_event_id(session, event.id())
+            };
+            if !is_new {
+                duplicates += 1;
+                continue;
+            }
+            match event {
+                Event::LogEntry {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let preview = build_preview(&id, session_id, device, timestamp, now, payload);
+                    previews.push(preview);
+                }
+                Event::DeviceInfo { payload, .. } => {
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    if let Some(app_name) = payload.app_name {
+                        device.app_name = Some(app_name);
+                    }
+                    if let Some(app_version) = payload.app_version {
+                        device.app_version = Some(app_version);
+                    }
+                    if let Some(platform) = payload.platform {
+                        device.platform = Some(platform);
+                    }
+                    if let Some(device_name) = payload.device_name {
+                        device.name = device_name.clone();
+                        device.device_name = Some(device_name);
+                    }
+                    if let Some(os_version) = payload.os_version {
+                        device.os_version = Some(os_version);
+                    }
+                    if let Some(runtime_version) = payload.runtime_version {
+                        device.runtime_version = Some(runtime_version);
+                    }
+                    device_updated = true;
+                }
+            }
+        }
+
+        let seq = payload.seq;
+        let dropped = payload.dropped;
+        if dropped > 0 {
+            state.devices[device_index].dropped_reported = state.devices[device_index]
+                .dropped_reported
+                .saturating_add(dropped);
+            state.total_dropped = state.total_dropped.saturating_add(dropped);
+        }
+        state.devices[device_index].last_activity_at_ms = now;
+        state.total_events = state.total_events.saturating_add(accepted as u64);
+        for preview in &previews {
+            if state.recent_logs.len() >= PREVIEW_CAPACITY {
+                state.recent_logs.pop_front();
+            }
+            state.recent_logs.push_back(preview.clone());
+        }
+        if !previews.is_empty() {
+            state.last_event_at_ms = Some(now);
+        }
+        let updated_device = if device_updated {
+            Some(state.devices[device_index].clone())
+        } else {
+            None
+        };
+        drop(state);
+
+        for preview in previews {
+            let _ = self.events.send(CoreEvent::Log(preview));
+        }
+        if let Some(device) = updated_device {
+            let _ = self.events.send(CoreEvent::DeviceUpdated(device));
+        }
+        if dropped > 0 {
+            let _ = self.events.send(CoreEvent::StatusChanged);
+        }
+
+        Ok(BatchOutcome {
+            seq,
+            accepted,
+            rejected: 0,
+            duplicates,
+            dropped,
+        })
+    }
+
+    pub fn snapshot(&self) -> CoreSnapshot {
+        let state = self.inner.lock().expect("core state lock");
+        CoreSnapshot {
+            devices: state.devices.clone(),
+            recent_logs: state.recent_logs.iter().cloned().collect(),
+            connected_devices: state
+                .devices
+                .iter()
+                .filter(|device| device.status == DeviceStatus::Connected)
+                .count(),
+            total_events: state.total_events,
+            total_dropped: state.total_dropped,
+            handshake_attempts: state.handshake_attempts,
+            handshake_failures: state.handshake_failures,
+            last_failure: state.last_failure.clone(),
+            connecting: state.connecting.clone(),
+            last_event_at_ms: state.last_event_at_ms,
+        }
+    }
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn build_preview(
+    event_id: &str,
+    session_id: &str,
+    device: &DeviceSnapshot,
+    timestamp: u64,
+    received_at: u64,
+    payload: LogEntryPayload,
+) -> LogPreview {
+    let (message, truncated) = truncate_chars(&payload.message, PREVIEW_MESSAGE_CHARS);
+    LogPreview {
+        id: event_id.to_string(),
+        session_id: session_id.to_string(),
+        device_name: device.name.clone(),
+        app_name: device.app_name.clone(),
+        timestamp,
+        received_at,
+        level: payload.level,
+        message,
+        source: payload.source,
+        truncated,
+    }
+}
+
+trait ClientMetadataLabel {
+    fn client_app_label(&self) -> String;
+}
+
+impl ClientMetadataLabel for ClientMetadata {
+    fn client_app_label(&self) -> String {
+        self.app_name
+            .clone()
+            .or_else(|| self.device_name.clone())
+            .unwrap_or_else(|| self.name.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reactocrown_protocol::{DeviceInfoPayload, LogLevel};
+
+    fn metadata() -> ClientMetadata {
+        ClientMetadata {
+            name: "@reactocrown/react-native".to_string(),
+            version: "0.1.0".to_string(),
+            platform: Some("android".to_string()),
+            device_name: Some("Pixel 8".to_string()),
+            device_id: Some("emulator-5554".to_string()),
+            app_name: Some("ReactoCrown Playground".to_string()),
+            app_version: Some("0.1.0".to_string()),
+            os_version: Some("15".to_string()),
+            runtime_version: Some("0.81.0".to_string()),
+        }
+    }
+
+    fn log_event(id: &str, message: &str) -> Event {
+        Event::LogEntry {
+            id: id.to_string(),
+            timestamp: now_ms(),
+            payload: LogEntryPayload {
+                level: LogLevel::Info,
+                message: message.to_string(),
+                source: Some("test".to_string()),
+                args: None,
+                stack: None,
+            },
+        }
+    }
+
+    fn batch(seq: u64, events: Vec<Event>) -> EventBatchPayload {
+        EventBatchPayload {
+            seq,
+            dropped: 0,
+            events,
+        }
+    }
+
+    #[test]
+    fn pairing_requires_the_generated_token() {
+        let core = Core::new();
+        let token = core.pairing_info().token;
+        assert!(token.starts_with("rc_"));
+        assert!(core.authorize_pairing(&token).is_ok());
+        let error = core.authorize_pairing("wrong-token").expect_err("rejected");
+        assert_eq!(error.code, RejectionCode::Unauthorized);
+        assert!(!error.message.contains(&token));
+    }
+
+    #[test]
+    fn expired_pairing_tokens_are_rejected() {
+        let core = Core::with_pairing_ttl(Duration::from_millis(5));
+        let token = core.pairing_info().token;
+        std::thread::sleep(Duration::from_millis(15));
+        let error = core.authorize_pairing(&token).expect_err("expired");
+        assert!(
+            error.message.contains("expired"),
+            "unexpected message: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn rotating_the_token_invalidates_the_old_one() {
+        let core = Core::new();
+        let old = core.pairing_info().token;
+        let new = core
+            .rotate_pairing_token(Some(Duration::from_secs(60)))
+            .token;
+        assert_ne!(old, new);
+        assert!(core.authorize_pairing(&old).is_err());
+        assert!(core.authorize_pairing(&new).is_ok());
+        assert!(core.pairing_info().token.len() < 128);
+    }
+
+    #[test]
+    fn session_ids_are_server_authoritative_and_unique() {
+        let core = Core::new();
+        let (first_id, first, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let (second_id, second, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        assert!(first_id.starts_with("sess_"));
+        assert_ne!(first_id, second_id);
+        assert_eq!(first.status, DeviceStatus::Connected);
+        assert_eq!(second.status, DeviceStatus::Connected);
+        assert_eq!(core.snapshot().connected_devices, 2);
+    }
+
+    #[test]
+    fn batch_updates_preview_and_deduplicates_event_ids() {
+        let core = Core::new();
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let payload = batch(
+            1,
+            vec![log_event("evt-1", "first"), log_event("evt-2", "second")],
+        );
+        let outcome = core.handle_batch(&session_id, payload).unwrap();
+        assert_eq!(outcome.accepted, 2);
+        assert_eq!(outcome.duplicates, 0);
+
+        let duplicate = core
+            .handle_batch(&session_id, batch(2, vec![log_event("evt-1", "first")]))
+            .unwrap();
+        assert_eq!(duplicate.accepted, 0);
+        assert_eq!(duplicate.duplicates, 1);
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.total_events, 2);
+        assert_eq!(snapshot.recent_logs.len(), 2);
+        assert_eq!(snapshot.recent_logs[0].message, "first");
+        assert_eq!(snapshot.recent_logs[1].device_name, "Pixel 8");
+    }
+
+    #[test]
+    fn preview_is_bounded_fifo_and_truncates_long_messages() {
+        let core = Core::new();
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let long_message = "x".repeat(5000);
+        for index in 0..(PREVIEW_CAPACITY + 25) {
+            let event = if index == 0 {
+                log_event("evt-0", &long_message)
+            } else {
+                log_event(&format!("evt-{index}"), &format!("message {index}"))
+            };
+            core.handle_batch(&session_id, batch(index as u64 + 1, vec![event]))
+                .unwrap();
+        }
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.recent_logs.len(), PREVIEW_CAPACITY);
+        assert!(!snapshot.recent_logs.iter().any(|log| log.id == "evt-0"));
+        assert_eq!(snapshot.total_events, (PREVIEW_CAPACITY + 25) as u64);
+        let snapshot = core.snapshot();
+        let long_preview = snapshot.recent_logs.iter().find(|log| log.id == "evt-0");
+        assert!(long_preview.is_none());
+        // Verify truncation directly with a single oversized event.
+        core.handle_batch(
+            &session_id,
+            batch(9999, vec![log_event("evt-long", &long_message)]),
+        )
+        .unwrap();
+        let latest = core
+            .snapshot()
+            .recent_logs
+            .iter()
+            .find(|l| l.id == "evt-long")
+            .cloned()
+            .unwrap();
+        assert!(latest.truncated);
+        assert_eq!(latest.message.chars().count(), PREVIEW_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn dropped_events_are_accounted_for_and_reported() {
+        let core = Core::new();
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let payload = EventBatchPayload {
+            seq: 1,
+            dropped: 12,
+            events: vec![log_event("evt-1", "after loss")],
+        };
+        let outcome = core.handle_batch(&session_id, payload).unwrap();
+        assert_eq!(outcome.dropped, 12);
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.total_dropped, 12);
+        assert_eq!(snapshot.devices[0].dropped_reported, 12);
+    }
+
+    #[test]
+    fn device_info_updates_metadata() {
+        let core = Core::new();
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let info = Event::DeviceInfo {
+            id: "evt-info".to_string(),
+            timestamp: now_ms(),
+            payload: DeviceInfoPayload {
+                app_name: Some("Updated App".to_string()),
+                ..DeviceInfoPayload::default()
+            },
+        };
+        core.handle_batch(&session_id, batch(1, vec![info]))
+            .unwrap();
+        assert_eq!(
+            core.snapshot().devices[0].app_name.as_deref(),
+            Some("Updated App")
+        );
+    }
+
+    #[test]
+    fn disconnect_marks_device_and_rejects_late_batches() {
+        let core = Core::new();
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let disconnected = core.disconnect_session(&session_id).expect("disconnected");
+        assert_eq!(disconnected.status, DeviceStatus::Disconnected);
+        assert!(disconnected.disconnected_at_ms.is_some());
+        assert_eq!(core.snapshot().connected_devices, 0);
+        assert_eq!(
+            core.handle_batch(&session_id, batch(1, vec![log_event("evt-1", "late")])),
+            Err(CoreError::UnknownSession)
+        );
+        assert!(core.disconnect_session(&session_id).is_none());
+    }
+
+    #[test]
+    fn handshake_counters_and_failure_state_are_tracked() {
+        let core = Core::new();
+        core.begin_handshake();
+        core.set_connecting_client("Pixel 8".to_string());
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.handshake_attempts, 1);
+        assert_eq!(
+            snapshot.connecting.as_ref().map(|c| c.client_name.as_str()),
+            Some("Pixel 8")
+        );
+        core.reject_handshake(
+            RejectionCode::Unauthorized,
+            "Pairing credential was rejected.",
+        );
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.handshake_failures, 1);
+        assert_eq!(
+            snapshot.last_failure.as_ref().unwrap().code,
+            RejectionCode::Unauthorized
+        );
+        assert!(snapshot.connecting.is_none());
+        core.register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        assert!(core.snapshot().last_failure.is_none());
+    }
+}

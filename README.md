@@ -3,19 +3,24 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 01 — Foundation, design system and desktop
-shell** of the approved MVP plan. It delivers a native Tauri v2 window, the
-approved HUD Minimalism design system, dark/light/system themes, a
-first-launch setup screen, a clearly labeled fictional demo workspace with
-Logs and Network Requests shells, and local preference persistence.
+Expo. This repository is at **Sprint 02 — Protocol, core SDK and live
+connection** of the approved MVP plan. It adds a loopback-only Tokio/Axum
+WebSocket server, canonical protocol v1 schemas, a framework-independent
+TypeScript core SDK, a React Native/Expo SDK package, a real Expo development
+build playground and a bounded live log preview inside the Tauri desktop app.
 
-Sprint 01 does **not** include a connection server, pairing, live device
-capture, session persistence or any Reactotron protocol, SDK or compatibility
-code. The connection server and SDK arrive in Sprint 02.
+Sprint 02 does **not** persist captured logs (Sprint 03), capture network
+requests (Sprint 04), or include device switching, state/storage/query/
+navigation/command inspectors, sessions, import/export or remote LAN mode. There
+is no Reactotron dependency, protocol or compatibility layer.
 
 ## Quick start
 
 Prerequisites are documented in [`docs/prerequisites.md`](docs/prerequisites.md).
+The Android development build also needs JDK 21 and Android SDK platform/build
+tools with `adb`.
+
+### 1. Start the desktop app
 
 ```bash
 pnpm install
@@ -23,100 +28,203 @@ pnpm dev:desktop
 ```
 
 `pnpm dev:desktop` starts Vite on `127.0.0.1:1420` and opens the native
-ReactoCrown window through Tauri. It does not start Electron, a browser tab or a
-Node.js sidecar.
+ReactoCrown window through Tauri. The embedded server starts automatically on
+the saved port (default `9090`, `127.0.0.1` only). The window shows the real
+server status, the generated development pairing credential (masked until
+revealed/copied) and live connection states. There is no Electron, browser tab
+or Node.js sidecar for the shipped app.
 
-To preview the same UI in a browser without the native window:
+Browser-only preview: `pnpm dev:web` renders the same UI at
+`http://127.0.0.1:1420`, but it cannot bind the loopback server; it says so
+explicitly and never fabricates a pairing credential.
+
+### 2. Build/install the Expo development build (first time)
+
+A physical Android device (USB debugging enabled) or an Android emulator must
+be connected:
 
 ```bash
-pnpm dev:web
-# then open http://127.0.0.1:1420
+adb devices
+pnpm playground:android
 ```
+
+This runs `expo run:android` in `apps/playground`, generating the native
+project locally (ignored by Git) and installing the development client for
+`dev.reactocrown.playground` (Expo SDK 58, React Native 0.88, Expo Dev Client).
+
+For later launches, only Metro is needed:
+
+```bash
+pnpm dev:playground
+```
+
+Metro listens on port `8081`. Forward both the Metro port and the ReactoCrown
+server port to the device/emulator:
+
+```bash
+adb reverse tcp:8081 tcp:8081
+adb reverse tcp:9090 tcp:9090
+```
+
+### 3. Pair and send the first live log
+
+1. Open the installed **ReactoCrown Playground** app on the device/emulator
+   and point the Expo dev client at the Metro server if it asks (the
+   `pnpm playground:android` flow normally opens it automatically).
+2. In ReactoCrown desktop's **Connection setup**, reveal/copy the development
+   pairing credential. It is generated per server run, expires after 30
+   minutes, and is never put in a URL, log or export.
+3. In the playground, keep the server URL `ws://127.0.0.1:9090` (or the port
+   you configured), paste the credential and press **Connect**. The
+   playground's status card shows the negotiated session and server version.
+4. Press **Send sample log**. ReactoCrown shows the authenticated device
+   identity, capabilities and the real log in the **Connection status** card
+   and in the **Logs** screen's **Live preview** panel (kept separate from the
+   labeled fictional demo fixture table).
+
+If you save a different port in ReactoCrown, the embedded server restarts on
+that port; update the playground URL and `adb reverse` commands to match
+(both are shown with the current port in the UI).
+
+## What works in Sprint 02
+
+- **Protocol v1** (`schemas/v1/`, `docs/architecture/protocol.md`,
+  `@reactocrown/protocol`, `crates/protocol`): canonical JSON Schema files,
+  shared valid/invalid fixtures, strict envelope/payload validation, length,
+  depth, event, batch and frame bounds and matching error codes in TypeScript
+  and Rust.
+- **Loopback server** (`crates/server`, `crates/core`): Tokio/Axum WebSocket
+  server on `127.0.0.1` (default `9090`, `/ws` and `/` aliases), pairing
+  credential in `control.hello` with constant-time comparison and 30 minute
+  expiry, 8-failure/10 s handshake rate limit, handshake timeout, 16-connection
+  cap, 256 KiB frame cap, bounded batches/queues, heartbeat, duplicate
+  detection, per-connection message rate limit, per-device disconnect and
+  graceful shutdown. Structured port-in-use errors are surfaced to the UI with
+  a free-port suggestion.
+- **Core SDK** (`packages/core`, `@reactocrown/core`): transport abstraction
+  over the standard WebSocket API, lifecycle, handshake negotiation, bounded
+  offline queue with expiry/overflow accounting, batching, heartbeat,
+  exponential-backoff reconnect with jitter, extension foundations
+  (`use(extension)`), safe bounded serialization and pre-queue redaction.
+  Disabled mode (`enabled: false` or `__DEV__ === false`) is fully inert: no
+  socket, timers, queueing or extension starts.
+- **React Native/Expo SDK** (`packages/react-native`,
+  `@reactocrown/react-native`): React Native metadata defaults plus the same
+  explicit `info/log` API, with `react-native` as a peer dependency. No native
+  module is required for the core SDK.
+- **Expo playground** (`apps/playground`): real Expo SDK 58 development build
+  with an entry guard (`__DEV__`), in-memory pairing credential input, server
+  URL, connect/disconnect status, device identity, redacted sample-log button
+  and loopback/ADB instructions. No credentials are persisted or hardcoded.
+- **Desktop integration** (`apps/desktop/src-tauri/src/server_manager.rs`,
+  `apps/desktop/src/features/connection/`): embedded server startup on the
+  saved port, typed Tauri commands (`get_server_status`, `start_server`,
+  `stop_server`, `rotate_pairing_token`, `disconnect_device`,
+  `subscribe_live`) and a bounded Tauri channel for status/device/log preview
+  updates. Connection setup shows real waiting/connecting/connected/failed/
+  port-in-use states, pairing card and dialog, live preview logs, live device
+  identity, stop/start/rotate controls and a Devices dialog with connected and
+  disconnected device rows. Sidebar, title bar and status bar reflect the real
+  server and device state. The Logs screen adds a separate bounded live preview
+  panel above the labeled demo fixture.
+- **Tests**: cross-language protocol fixtures, Rust server/security tests, SDK
+  unit tests (disabled mode, redaction, queue overflow/expiry, reconnect,
+  duplicate connect/teardown, heartbeat), real TS SDK → Rust server loopback
+  integration tests, Tauri manager tests, connection store/UI tests and
+  existing Sprint 01 regression tests.
+- **Security posture**: loopback-only bind, no LAN mode, minimal Tauri
+  capabilities/CSP unchanged (no filesystem/shell/HTTP/opener permissions),
+  credential kept in memory only, no telemetry or accounts, bounded data paths
+  and synthetic playground data only.
 
 ## Commands
 
-| Command                                    | Status        | Purpose                                                        |
-| ------------------------------------------ | ------------- | -------------------------------------------------------------- |
-| `pnpm install`                             | Available     | Install workspace dependencies from the lockfile               |
-| `pnpm dev:desktop`                         | Available     | Run Vite + the native Tauri desktop window                     |
-| `pnpm dev:web`                             | Available     | Browser preview of the same UI (development only)              |
-| `pnpm check`                               | Available     | Prettier, rustfmt, ESLint, TypeScript and Clippy checks        |
-| `pnpm test`                                | Available     | Vitest component/integration tests + Rust unit tests           |
-| `pnpm test:ui`                             | Available     | Vitest only                                                    |
-| `pnpm rust:check`                          | Available     | `cargo fmt --check` + `cargo clippy -D warnings`               |
-| `pnpm rust:fmt`                            | Available     | Format Rust code with rustfmt                                  |
-| `pnpm rust:test`                           | Available     | `cargo test --workspace`                                       |
-| `pnpm build:web`                           | Available     | Type-check and build the frontend bundle                       |
-| `pnpm build:desktop`                       | Available     | Tauri release build (binary and local bundles where supported) |
-| `pnpm format` / `pnpm format:check`        | Available     | Write / verify Prettier and rustfmt formatting                 |
-| `pnpm dev:playground`                      | Sprint 02+    | Expo playground dev server — not created yet                   |
-| `pnpm playground:android`                  | Sprint 02+    | Build/run the Expo playground development build                |
-| `pnpm dev:fixtures`                        | Sprint 04+    | Local deterministic fixture HTTP API — not created yet         |
-| `pnpm test:contracts` / `test:integration` | Sprint 02+    | Cross-language contract and integration suites                 |
-| `pnpm bench` / `pnpm build:sdk`            | Sprint 02+/13 | Benchmarks and SDK packaging                                   |
+| Command                         | Status     | Purpose                                                                       |
+| ------------------------------- | ---------- | ----------------------------------------------------------------------------- |
+| `pnpm install`                  | Available  | Install workspace dependencies from the lockfile                              |
+| `pnpm dev:desktop`              | Available  | Run Vite + native Tauri desktop window (auto-starts server)                   |
+| `pnpm dev:web`                  | Available  | Browser preview of the UI (no server binding; explicit notice)                |
+| `pnpm playground:android`       | Available  | Generate/build/install the Expo Android dev build                             |
+| `pnpm dev:playground`           | Available  | Start Metro with `--dev-client` for later playground launches                 |
+| `pnpm check`                    | Available  | Prettier, rustfmt, ESLint, TypeScript and Clippy checks                       |
+| `pnpm test`                     | Available  | Desktop UI tests + SDK package tests + Rust workspace tests                   |
+| `pnpm test:ui`                  | Available  | Desktop Vitest tests                                                          |
+| `pnpm test:sdk`                 | Available  | Protocol/core/React Native package tests, including shared fixtures           |
+| `pnpm test:contracts`           | Available  | Cross-language protocol fixtures in TS and Rust                               |
+| `pnpm test:integration`         | Available  | Build the dev-server harness and run real TS SDK ↔ Rust WebSocket integration |
+| `pnpm rust:test` / `rust:check` | Available  | Cargo tests / fmt + clippy                                                    |
+| `pnpm build:web`                | Available  | Type-check and build the desktop frontend bundle                              |
+| `pnpm build:desktop`            | Available  | Tauri release build (no-bundle binary verified; installers not re-verified)   |
+| `pnpm dev:fixtures`             | Sprint 04+ | Local deterministic request fixture API — not created yet                     |
+| `pnpm bench` / `pnpm build:sdk` | Sprint 13  | Benchmarks and npm package builds — not created yet                           |
 
-## Keyboard shortcuts (Sprint 01)
+## Keyboard shortcuts
 
-| Shortcut           | Action                                                                     |
-| ------------------ | -------------------------------------------------------------------------- |
-| `Ctrl/Cmd + K`     | Open or close the command palette                                          |
-| `Ctrl/Cmd + F`     | Focus Logs or Network search; open command palette elsewhere               |
-| `Ctrl/Cmd + 1/2/3` | Navigate to Overview / Logs / Network Requests                             |
-| `Ctrl/Cmd + B`     | Collapse or expand the sidebar                                             |
-| `Escape`           | Close the detail inspector (or the open dialog/select)                     |
-| Arrow keys         | Move through command palette results or resize a focused inspector divider |
+| Shortcut           | Action                                                             |
+| ------------------ | ------------------------------------------------------------------ |
+| `Ctrl/Cmd + K`     | Open or close the command palette                                  |
+| `Ctrl/Cmd + F`     | Focus Logs or Network search; open command palette elsewhere       |
+| `Ctrl/Cmd + 1/2/3` | Navigate to Overview / Logs / Network Requests                     |
+| `Ctrl/Cmd + B`     | Collapse or expand the sidebar                                     |
+| `Escape`           | Close the detail inspector (or open dialog/select)                 |
+| Arrow keys         | Move through palette results or resize a focused inspector divider |
 
 ## Workspace layout
 
 ```text
-apps/desktop/            React + Vite frontend
-  src/app/               routing, providers, preferences store, toasts
-  src/components/        shared UI primitives and approved shell pieces
-  src/features/          feature modules (shell, welcome, logs, network, settings, palette, …)
-  src/lib/               typed helpers, schema, formatting, theme, platform, clipboard
-  src/test/              Vitest setup and helpers
-  src-tauri/             Tauri v2 Rust backend, capabilities, icons, preferences
+apps/
+  desktop/                 React + TypeScript frontend, Tauri v2 Rust backend
+    src/app/               routing, providers, preferences store, toasts
+    src/components/        shared UI primitives and approved shell pieces
+    src/features/          shell, welcome/connection setup, logs, network, devices, settings, …
+    src-tauri/             Tauri backend, preferences and embedded server manager
+  playground/              Real Expo SDK 58 development-build test app
+crates/
+  protocol/                Rust wire types, validators, fixture contract tests
+  core/                    Sessions, pairing, event normalization, bounded preview
+  server/                  Tokio/Axum loopback WebSocket server + test harness
+packages/
+  protocol/                @reactocrown/protocol (canonical TS types/validators)
+  core/                    @reactocrown/core (framework-independent SDK)
+  react-native/            @reactocrown/react-native (RN/Expo SDK)
+schemas/
+  v1/                      Canonical JSON Schema files (wire-contract source of truth)
+  fixtures/                Shared valid/invalid client/server message fixtures
+tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/          architecture notes
-  plans/                 MVP product plan and Figma design brief
-  prerequisites.md       Linux, Windows and macOS setup
-  sprints/sprint-01.md   Sprint 01 completion report
-  screenshots/           visual QA captures
-schemas/                 planned canonical protocol schemas (Sprint 02)
-packages/                planned TypeScript SDK packages (Sprint 02+)
+  architecture/            protocol.md, desktop-shell.md
+  plans/                   MVP project plan and Figma design brief
+  prerequisites.md         Linux, Windows, macOS and Android dev-build setup
+  sprints/                 Sprint completion reports
+  screenshots/             Visual QA captures (sprint-01, sprint-02)
 ```
-
-The target layout for later sprints is documented in the
-[MVP plan](docs/plans/project-plan.md). Empty directories are only created when
-they contain real work.
 
 ## Design source of truth
 
-The approved ReactoCrown Figma file was inspected directly through the Figma
-plugin connection. Sprint 01 uses the Cover/brand mark, Design foundations,
-Component library, Application shell, Connection setup, Logs, Network Requests,
-Settings and Light mode frames. Exact node IDs, deviations and visual notes are
-listed in [`docs/sprints/sprint-01.md`](docs/sprints/sprint-01.md).
+The approved ReactoCrown Figma file was inspected directly through the Figwright plugin. Sprint 02 reuses the approved first-launch connection setup,
+connection state cards, device/connection dialog, toast, tooltip and dialog
+components from pages 04 and 15, and adds pairing surfaces in the same token
+system. Exact node IDs, deviations and visual notes are listed in
+[`docs/sprints/sprint-02.md`](docs/sprints/sprint-02.md).
 
 ## Privacy and security posture
 
-- Loopback only; no LAN server mode exists in this sprint.
-- No telemetry, accounts or cloud sync.
-- The webview has no filesystem, shell, HTTP, opener or remote-content
-  capabilities. The only app commands are `load_preferences` and
-  `save_preferences`.
-- The approved Figma onboarding included Reactotron compatibility copy and
-  insecure LAN steps. Both were deliberately removed, not implemented.
-- Sprint 01 captures no runtime data from any application. Demo rows live in
-  source under `apps/desktop/src/features/demo/demo-data.ts`.
-
-## Contributing
-
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before
-opening a pull request, follow the [Code of Conduct](CODE_OF_CONDUCT.md), and
-report security issues privately as described in the
-[Security Policy](SECURITY.md). The full documentation index is in
-[docs/README.md](docs/README.md).
+- The server binds `127.0.0.1` only. There is no LAN or insecure fallback.
+- Every handshake must present the per-run, expiring development pairing
+  credential in the first frame. Credentials never appear in URLs, logs,
+  exports or preferences files.
+- Redaction (configured headers, fields, query parameters and literal secrets
+  including the pairing credential) happens in the SDK before events enter the
+  bounded queue. This is documented as best-effort, not a guarantee to catch
+  every secret.
+- Live preview is bounded in memory (core retains 200 compact logs; the desktop
+  channel coalesces/drops with explicit loss counts). Persistent storage arrives
+  in Sprint 03.
+- Release builds of the SDK are inert: disabled mode creates no sockets,
+  timers, queue entries or extensions.
+- Tauri capabilities still grant only core window controls/events needed by the
+  custom title bar; there are no filesystem, shell, HTTP or opener permissions.
+- No telemetry, analytics, accounts, cloud sync or updates checks are present.
 
 ## License
 

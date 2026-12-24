@@ -341,6 +341,17 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saved_file_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_preferences_path("permissions");
+        save_to_path(&path, &AppPreferences::default()).expect("save preferences");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn save_clamps_and_returns_clean_file() {
         let path = temp_preferences_path("clamp");

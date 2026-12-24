@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad3",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-1",
+        "type": "network.request",
+        "timestamp": 1766544000000,
+        "payload": {
+          "url": "http://x"
+        }
+      }
+    ]
+  }
+}

@@ -1,17 +1,5 @@
 import { ChevronDown, Download, History } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-
-export function DemoHeaderBadge() {
-  return (
-    <Badge
-      tone="warning"
-      className="h-[18px] rounded-[3px] px-1.5 font-mono text-[10px] uppercase tracking-[0.04em]"
-    >
-      Demo fixture
-    </Badge>
-  );
-}
 
 /**
  * Compact header actions from the approved workspace header pattern. Both are

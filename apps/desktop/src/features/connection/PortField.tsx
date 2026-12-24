@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { pushToast } from "@/app/toast-store";
+import { isDesktopBackend } from "@/features/connection/connection-ipc";
+import { useConnectionStore } from "@/features/connection/connection-store";
 import { MAX_PORT, MIN_PORT, parsePortInput } from "@/lib/preferences-schema";
 import { cn } from "@/lib/utils";
 
@@ -16,6 +18,7 @@ export function PortField({
 }) {
   const port = usePreferencesStore((state) => state.preferences.port);
   const updatePreferences = usePreferencesStore((state) => state.update);
+  const restartServer = useConnectionStore((state) => state.restartServer);
   const [draft, setDraft] = useState(String(port));
   const [error, setError] = useState<string | null>(null);
   const generatedId = useId();
@@ -34,9 +37,15 @@ export function PortField({
     setDraft(String(parsed));
     if (parsed !== port) {
       updatePreferences({ port: parsed });
+      const desktop = isDesktopBackend();
+      if (desktop) {
+        void restartServer(parsed);
+      }
       pushToast({
         title: `Listening port saved as ${parsed}`,
-        description: "The loopback server will use this port when it arrives in Sprint 02.",
+        description: desktop
+          ? `Restarting the embedded loopback server on port ${parsed}.`
+          : "Saved locally. Browser preview does not run the local connection server.",
         variant: "info",
       });
     }
@@ -88,7 +97,8 @@ export function PortField({
         </div>
         {errorMessage}
         <p id={hintId} className="text-[11px] leading-4 text-muted">
-          Port is saved locally. The server will bind it in Sprint 02; clients must match it.
+          Saved locally. In the desktop app, saving restarts the embedded loopback server on this
+          port.
         </p>
       </form>
     );
@@ -122,8 +132,8 @@ export function PortField({
       </div>
       {errorMessage}
       <p id={hintId} className="text-[11px] leading-4 text-muted">
-        Loopback only, default 9090. Saved locally; no port is bound until the connection server
-        ships in Sprint 02.
+        Loopback only, default 9090. Saved locally; the desktop app restarts the embedded server on
+        this port. Browser preview does not bind a port.
       </p>
     </form>
   );

@@ -7,8 +7,10 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 
 - [Prerequisites](prerequisites.md) — Linux, Windows and macOS development
   setup.
-- [Desktop architecture](architecture/desktop-shell.md) — Sprint 01 shell
-  structure, state, IPC and security boundaries.
+- [Desktop architecture](architecture/desktop-shell.md) — desktop shell,
+  embedded server manager, IPC/channel bridge and security boundaries.
+- [Protocol v1 and connection security](architecture/protocol.md) — wire
+  contract, pairing, bounds, loss semantics, redaction and SDK surface.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -24,8 +26,12 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 
 - [Sprint 01](sprints/sprint-01.md) — foundation, design system and desktop
   shell.
+- [Sprint 02](sprints/sprint-02.md) — protocol, core SDK, server and live
+  connection.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
+- [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection
+  setup and connection states captures.
 
 Plans describe intended work; sprint reports record what was actually
 delivered. When they disagree, the code and latest sprint report reflect the

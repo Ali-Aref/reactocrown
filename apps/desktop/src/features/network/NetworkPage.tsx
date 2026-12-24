@@ -2,14 +2,15 @@ import { Pause, Search, SearchX, Table2, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { EmptyState } from "@/components/EmptyState";
-import { Kbd } from "@/components/Kbd";
+import { Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/PageHeader";
 import { ResizableInspector } from "@/components/ResizableInspector";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, type SelectOption } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { DemoHeaderActions, DemoHeaderBadge } from "@/features/demo/DemoHeaderActions";
+import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
+import { DemoHeaderActions } from "@/features/demo/DemoHeaderActions";
 import { DEMO_REQUESTS, DEMO_SESSION, type DemoRequest } from "@/features/demo/demo-data";
 import {
   filterDemoRequests,
@@ -120,11 +121,29 @@ export function NetworkPage() {
     return () => window.removeEventListener("keydown", handleEscape);
   }, []);
 
+  const updateFilters = (
+    patch: Partial<{
+      search: string;
+      method: RequestMethodFilter;
+      statusGroup: RequestStatusFilter;
+      type: RequestTypeFilter;
+    }>,
+  ) => {
+    const next = { search, method, statusGroup, type, ...patch };
+    setSearch(next.search);
+    setMethod(next.method);
+    setStatusGroup(next.statusGroup);
+    setType(next.type);
+    if (
+      selectedId &&
+      !filterDemoRequests(DEMO_REQUESTS, next).some((request) => request.id === selectedId)
+    ) {
+      setSelectedId(null);
+    }
+  };
+
   const clearFilters = () => {
-    setSearch("");
-    setMethod("all");
-    setStatusGroup("all");
-    setType("all");
+    updateFilters({ search: "", method: "all", statusGroup: "all", type: "all" });
     searchRef.current?.focus();
   };
 
@@ -135,7 +154,7 @@ export function NetworkPage() {
     <div className="flex h-full min-h-0 flex-col bg-background">
       <PageHeader
         title="Network Requests"
-        badge={<DemoHeaderBadge />}
+        badge={<DemoFixtureBadge />}
         subtitleMono
         description={`HTTP inspector · ${DEMO_SESSION.application} · ${DEMO_SESSION.device}`}
         actions={<DemoHeaderActions exportReason="Request export arrives in Sprint 04." />}
@@ -152,7 +171,7 @@ export function NetworkPage() {
           <Input
             ref={searchRef}
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => updateFilters({ search: event.target.value })}
             placeholder="Filter by URL or endpoint…"
             aria-label="Filter demo requests"
             className="h-[30px] pl-7 pr-12 text-[13px]"
@@ -167,7 +186,7 @@ export function NetworkPage() {
           value={method}
           onValueChange={(value) => {
             if (isRequestMethodFilter(value)) {
-              setMethod(value);
+              updateFilters({ method: value });
             }
           }}
           options={METHOD_OPTIONS}
@@ -178,7 +197,7 @@ export function NetworkPage() {
           value={statusGroup}
           onValueChange={(value) => {
             if (isRequestStatusFilter(value)) {
-              setStatusGroup(value);
+              updateFilters({ statusGroup: value });
             }
           }}
           options={STATUS_OPTIONS}
@@ -189,7 +208,7 @@ export function NetworkPage() {
           value={type}
           onValueChange={(value) => {
             if (isRequestTypeFilter(value)) {
-              setType(value);
+              updateFilters({ type: value });
             }
           }}
           options={TYPE_OPTIONS}

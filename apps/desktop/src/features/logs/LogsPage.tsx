@@ -2,14 +2,17 @@ import { Clock, Pause, Search, SearchX, WrapText } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { EmptyState } from "@/components/EmptyState";
-import { Kbd } from "@/components/Kbd";
+import { Kbd } from "@/components/ui/kbd";
 import { PageHeader } from "@/components/PageHeader";
 import { ResizableInspector } from "@/components/ResizableInspector";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, type SelectOption } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { DemoHeaderActions, DemoHeaderBadge } from "@/features/demo/DemoHeaderActions";
+import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
+import { LivePreviewPanel } from "@/features/connection/LivePreviewPanel";
+import { useConnectionStore } from "@/features/connection/connection-store";
+import { DemoHeaderActions } from "@/features/demo/DemoHeaderActions";
 import {
   MAX_INSPECTOR_HEIGHT,
   MAX_INSPECTOR_WIDTH,
@@ -63,6 +66,10 @@ export function LogsPage() {
   const inspectorWidth = usePreferencesStore((state) => state.preferences.inspectorWidth);
   const inspectorHeight = usePreferencesStore((state) => state.preferences.inspectorHeight);
   const updatePreferences = usePreferencesStore((state) => state.update);
+  const liveDevice =
+    useConnectionStore((state) =>
+      state.status?.devices.find((device) => device.status === "connected"),
+    ) ?? null;
 
   const filtered = useMemo(
     () => filterDemoLogs(DEMO_LOGS, { search, level, source }),
@@ -96,10 +103,20 @@ export function LogsPage() {
     return () => window.removeEventListener("keydown", handleEscape);
   }, []);
 
+  const updateFilters = (
+    patch: Partial<{ search: string; level: LogLevelFilter; source: string }>,
+  ) => {
+    const next = { search, level, source, ...patch };
+    setSearch(next.search);
+    setLevel(next.level);
+    setSource(next.source);
+    if (selectedId && !filterDemoLogs(DEMO_LOGS, next).some((entry) => entry.id === selectedId)) {
+      setSelectedId(null);
+    }
+  };
+
   const clearFilters = () => {
-    setSearch("");
-    setLevel("all");
-    setSource("all");
+    updateFilters({ search: "", level: "all", source: "all" });
     searchRef.current?.focus();
   };
 
@@ -107,7 +124,7 @@ export function LogsPage() {
     <div className="flex h-full min-h-0 flex-col bg-background">
       <PageHeader
         title="Logs"
-        badge={<DemoHeaderBadge />}
+        badge={<DemoFixtureBadge />}
         subtitleMono
         description={`Runtime console · ${DEMO_SESSION.application} · ${DEMO_SESSION.device}`}
         actions={<DemoHeaderActions exportReason="Log export arrives in Sprint 03." />}
@@ -122,7 +139,7 @@ export function LogsPage() {
           <Input
             ref={searchRef}
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => updateFilters({ search: event.target.value })}
             placeholder="Search logs…"
             aria-label="Search demo logs"
             className="h-[30px] pl-7 pr-12 text-[13px]"
@@ -135,7 +152,7 @@ export function LogsPage() {
         <Select
           ariaLabel="Filter by source"
           value={source}
-          onValueChange={setSource}
+          onValueChange={(value) => updateFilters({ source: value })}
           options={SOURCE_OPTIONS}
           className="h-[30px] w-[148px] border-border bg-surface-elevated px-2 text-[12px]"
         />
@@ -205,7 +222,7 @@ export function LogsPage() {
               key={filter.value}
               type="button"
               aria-pressed={active}
-              onClick={() => setLevel(filter.value)}
+              onClick={() => updateFilters({ level: filter.value })}
               className={cn(
                 "inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-[3px] border px-2 text-[12px] font-medium leading-4 transition-colors duration-150",
                 active
@@ -228,10 +245,19 @@ export function LogsPage() {
         })}
         <div className="min-w-2 flex-1" />
         <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-4 text-muted">
-          <span aria-hidden="true" className="size-[5px] rounded-full bg-warning" />
-          <span>Fixture preview · no live capture</span>
+          <span
+            aria-hidden="true"
+            className={cn("size-[5px] rounded-full", liveDevice ? "bg-primary" : "bg-warning")}
+          />
+          <span>
+            {liveDevice
+              ? `Live preview active · ${liveDevice.name} · demo fixture separate`
+              : "Fixture preview · no live capture"}
+          </span>
         </div>
       </div>
+
+      <LivePreviewPanel />
 
       <div
         className={cn(

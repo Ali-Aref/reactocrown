@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactocrown.dev/schemas/v1/common.schema.json",
+  "title": "ReactoCrown protocol v1 common definitions",
+  "description": "Canonical wire types shared by the Rust server and TypeScript SDK packages. Version 1. JSON text frames over loopback WebSocket only.",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Unix epoch milliseconds supplied by the sender."
+    },
+    "capability": {
+      "type": "string",
+      "enum": ["logs", "network", "state", "storage", "queries", "navigation", "commands"]
+    },
+    "logLevel": {
+      "type": "string",
+      "enum": ["trace", "debug", "info", "warning", "error"]
+    },
+    "jsonValue": {
+      "description": "Bounded JSON value; depth (max 8) and serialized size are enforced by the validators.",
+      "oneOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string", "maxLength": 8192 },
+        { "type": "array", "maxItems": 50 },
+        { "type": "object", "maxProperties": 50 }
+      ]
+    },
+    "rejectionCode": {
+      "type": "string",
+      "enum": [
+        "unauthorized",
+        "unsupported_protocol",
+        "invalid_handshake",
+        "malformed",
+        "rate_limited",
+        "frame_too_large",
+        "server_busy",
+        "queue_overflow"
+      ]
+    },
+    "clientMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "osVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "logEntryPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "message"],
+      "properties": {
+        "level": { "$ref": "#/$defs/logLevel" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 8192 },
+        "source": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "args": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/jsonValue" } },
+        "stack": { "type": "string", "minLength": 1, "maxLength": 8192 }
+      }
+    },
+    "deviceInfoPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "appName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "appVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "platform": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "osVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "event": {
+      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry and device.info. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "const": "log.entry" },
+            "timestamp": { "$ref": "#/$defs/timestamp" },
+            "payload": { "$ref": "#/$defs/logEntryPayload" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "const": "device.info" },
+            "timestamp": { "$ref": "#/$defs/timestamp" },
+            "payload": { "$ref": "#/$defs/deviceInfoPayload" }
+          }
+        }
+      ]
+    }
+  }
+}

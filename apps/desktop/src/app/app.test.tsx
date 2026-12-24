@@ -63,6 +63,30 @@ describe("ReactoCrown app integration", () => {
     expect(text).not.toMatch(/\btimeline\b/i);
   });
 
+  it("describes an empty workspace in the device dialog on first launch", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Connect your application" });
+
+    await user.keyboard("{Control>}k{/Control}");
+    const paletteInput = await screen.findByRole("combobox", { name: "Search commands" });
+    await user.type(paletteInput, "devices connection");
+    await user.keyboard("{Enter}");
+
+    const dialog = await screen.findByRole("dialog", { name: "Devices & connection" });
+    expect(within(dialog).getByText("No workspace open")).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText("Ledger Lantern (Demo) · Pixel 8 Emulator (fictional)"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Connection setup" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Open demo workspace" }));
+    await screen.findByRole("heading", { name: "Logs" });
+    expect(screen.getByRole("complementary", { name: "Primary navigation" })).toBeInTheDocument();
+  });
+
   it("keeps Logs and Network Requests as separate primary routes", async () => {
     const user = userEvent.setup();
     await renderDemoApp();
@@ -92,8 +116,11 @@ describe("ReactoCrown app integration", () => {
     expect(
       within(dialog).getByRole("heading", { name: "Devices & connection" }),
     ).toBeInTheDocument();
-    expect(within(dialog).getByText(/not bundled in Sprint 01/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/generates a development pairing credential/),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText("No live devices connected")).toBeInTheDocument();
+    expect(within(dialog).getByText("Local server runs in the desktop app")).toBeInTheDocument();
     expect(within(dialog).getByText("ws://127.0.0.1:9090")).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Connection setup" }));
@@ -182,8 +209,14 @@ describe("ReactoCrown app integration", () => {
     await user.keyboard("{Control>}b{/Control}");
     expect(usePreferencesStore.getState().preferences.sidebarCollapsed).toBe(true);
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("status", { name: "Server: desktop app required · Port 9090" }),
+    ).toBeInTheDocument();
     await user.keyboard("{Control>}b{/Control}");
     expect(usePreferencesStore.getState().preferences.sidebarCollapsed).toBe(false);
+    expect(
+      screen.queryByRole("status", { name: "Server: desktop app required · Port 9090" }),
+    ).not.toBeInTheDocument();
 
     await user.keyboard("{Control>}1{/Control}");
     await screen.findByRole("heading", { name: "Overview" });

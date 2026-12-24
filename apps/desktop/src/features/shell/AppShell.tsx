@@ -1,6 +1,7 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouteStore } from "@/app/router";
 import { Toaster } from "@/app/Toaster";
+import { useConnectionStore } from "@/features/connection/connection-store";
 import { DeviceDialog } from "@/features/devices/DeviceDialog";
 import { LogsPage } from "@/features/logs/LogsPage";
 import { NetworkPage } from "@/features/network/NetworkPage";
@@ -53,6 +54,10 @@ export function AppShell() {
   const togglePalette = useCallback(() => setPaletteOpen((open) => !open), []);
 
   useKeyboardShortcuts({ openPalette, togglePalette });
+
+  useEffect(() => {
+    void useConnectionStore.getState().initialize();
+  }, []);
 
   const openDevicesFromPalette = useCallback(() => {
     setPaletteOpen(false);

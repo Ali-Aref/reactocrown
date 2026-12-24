@@ -1,0 +1,22 @@
+[package]
+name = "reactocrown-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Loopback-only Tokio/Axum WebSocket server for the ReactoCrown protocol v1"
+
+[dependencies]
+axum = { version = "=0.8.9", features = ["ws"] }
+futures-util = "0.3.34"
+reactocrown-core = { path = "../core" }
+reactocrown-protocol = { path = "../protocol" }
+serde_json = "1"
+thiserror = "=2.0.24"
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+uuid = { version = "=1.30.0", features = ["v4"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.29.0"

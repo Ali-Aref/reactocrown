@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "control.rejected",
+  "id": "rej-002",
+  "timestamp": 1766544000000,
+  "payload": {
+    "code": "unsupported_protocol",
+    "message": "Unsupported protocol version 2. Server supports version 1."
+  }
+}

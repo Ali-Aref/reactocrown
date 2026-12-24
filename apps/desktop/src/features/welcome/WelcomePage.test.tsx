@@ -9,22 +9,26 @@ import { PREFERENCES_STORAGE_KEY } from "@/lib/preferences-schema";
 import { seedHydratedPreferences } from "@/test/helpers";
 
 describe("WelcomePage", () => {
-  it("shows the approved first-launch structure with honest Sprint 01 status", () => {
+  it("shows the approved first-launch structure with honest browser-preview status", () => {
     seedHydratedPreferences({ workspace: "welcome" });
     render(<WelcomePage />);
 
     expect(screen.getByRole("heading", { name: "Connect your application" })).toBeInTheDocument();
     expect(screen.getByText("Take control of your runtime.")).toBeInTheDocument();
-    expect(screen.getByText("Waiting for a connection")).toBeInTheDocument();
+    expect(screen.getByText("Desktop app required")).toBeInTheDocument();
     expect(screen.getByText("Local server")).toBeInTheDocument();
-    expect(screen.getAllByText("Not started").length).toBeGreaterThan(0);
+    expect(screen.getByText("Pairing credential")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Browser preview never starts a server or fabricates a credential/),
+    ).toBeInTheDocument();
     expect(screen.getAllByText("ws://127.0.0.1:9090").length).toBeGreaterThan(0);
     expect(screen.getByText("Port 9090")).toBeInTheDocument();
-    expect(screen.getAllByText("Sprint 02").length).toBeGreaterThan(0);
     expect(screen.getByText("Loopback only")).toBeInTheDocument();
+    expect(screen.getByText("Pairing steps")).toBeInTheDocument();
     expect(
       screen.getByText("ReactoCrown v0.1.0 · works offline · data stays on this machine"),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Sprint 01/)).not.toBeInTheDocument();
   });
 
   it("does not include excluded Reactotron, insecure LAN instructions or emulated live status", () => {
@@ -33,9 +37,9 @@ describe("WelcomePage", () => {
     const text = container.textContent ?? "";
     expect(text).not.toMatch(/reactotron/i);
     expect(text).not.toMatch(/same wi-fi/i);
-    expect(text).not.toMatch(/server running/i);
     expect(text).not.toMatch(/check for updates/i);
     expect(text).toContain("Local-network connections are not available.");
+    expect(text).not.toContain("10.0.2.2");
   });
 
   it("keeps the shown endpoint, adb command and client preview in sync with the saved port", async () => {
@@ -52,8 +56,9 @@ describe("WelcomePage", () => {
     expect(screen.getByText("Port 9188")).toBeInTheDocument();
     expect(screen.getAllByText("ws://127.0.0.1:9188").length).toBeGreaterThan(0);
     expect(screen.getAllByText("adb reverse tcp:9188 tcp:9188").length).toBeGreaterThan(0);
-    expect(screen.getByText(/ws:\/\/10\.0\.2\.2:9188/)).toBeInTheDocument();
     expect(screen.getByText(/createReactoCrown/)).toBeInTheDocument();
+    expect(screen.getAllByText(/<development pairing credential>/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/10\.0\.2\.2/)).not.toBeInTheDocument();
     expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain('"port":9188');
   });
 

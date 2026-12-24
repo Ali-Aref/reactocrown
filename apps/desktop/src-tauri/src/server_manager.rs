@@ -1,0 +1,535 @@
+//! Desktop adapter around the independent ReactoCrown core and server.
+//!
+//! Owns the embedded server lifecycle (start/restart/stop), pairing credential
+//! rotation, device disconnect actions and the bounded live-preview channel
+//! bridge. All values are exposed through explicit Tauri commands; the webview
+//! never receives filesystem, SQL or shell access.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use reactocrown_core::Core;
+use reactocrown_core::{now_ms, ConnectingClient, DeviceSnapshot, HandshakeFailure, LogPreview};
+use reactocrown_protocol::PROTOCOL_VERSION;
+use reactocrown_server::{
+    start_server as start_loopback_server, ServerConfig, ServerControl, ServerHandle,
+    ServerStartError,
+};
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tokio::sync::{broadcast, Mutex};
+
+const PAIRING_TTL_MS: u64 = 30 * 60 * 1000;
+const DEFAULT_SERVER_PORT: u16 = 9090;
+const LIVE_FLUSH_INTERVAL_MS: u64 = 50;
+const LIVE_LOG_BATCH_LIMIT: usize = 100;
+const LIVE_BUFFER_LIMIT: usize = 400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerState {
+    Running,
+    Stopped,
+    PortInUse,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingStatus {
+    pub token: String,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatus {
+    pub state: ServerState,
+    pub port: u16,
+    pub address: String,
+    pub protocol_version: u32,
+    pub server_version: String,
+    pub started_at_ms: Option<u64>,
+    pub error: Option<String>,
+    pub suggested_port: Option<u16>,
+    pub pairing: PairingStatus,
+    pub devices: Vec<DeviceSnapshot>,
+    pub connected_devices: usize,
+    pub total_events: u64,
+    pub total_dropped: u64,
+    pub handshake_attempts: u64,
+    pub handshake_failures: u64,
+    pub last_failure: Option<HandshakeFailure>,
+    pub connecting: Option<ConnectingClient>,
+    pub last_event_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LiveUpdate {
+    Snapshot {
+        status: ServerStatus,
+        events: Vec<LogPreview>,
+    },
+    Status {
+        status: ServerStatus,
+    },
+    Logs {
+        events: Vec<LogPreview>,
+        dropped: u64,
+    },
+}
+
+struct RunningServer {
+    handle: ServerHandle,
+    control: ServerControl,
+}
+
+struct Runtime {
+    running: Option<RunningServer>,
+    state: ServerState,
+    port: u16,
+    address: String,
+    started_at_ms: Option<u64>,
+    error: Option<String>,
+    suggested_port: Option<u16>,
+}
+
+pub struct ServerManager {
+    core: Arc<Core>,
+    runtime: Mutex<Runtime>,
+    status_tx: broadcast::Sender<()>,
+    server_version: String,
+}
+
+fn address_for(port: u16) -> String {
+    format!("ws://127.0.0.1:{port}")
+}
+
+fn validate_port(port: u16) -> Result<(), String> {
+    if !(1024..=65535).contains(&port) {
+        return Err("Port must be a whole number between 1024 and 65535.".to_string());
+    }
+    Ok(())
+}
+
+async fn find_suggested_port(current: u16) -> Option<u16> {
+    let start = current.checked_add(1)?;
+    for candidate in start..=start.saturating_add(20) {
+        if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", candidate)).await {
+            drop(listener);
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+impl ServerManager {
+    pub fn new() -> Self {
+        let core = Arc::new(Core::with_pairing_ttl(Duration::from_millis(
+            PAIRING_TTL_MS,
+        )));
+        let (status_tx, _) = broadcast::channel(16);
+        Self {
+            core,
+            runtime: Mutex::new(Runtime {
+                running: None,
+                state: ServerState::Stopped,
+                port: DEFAULT_SERVER_PORT,
+                address: address_for(DEFAULT_SERVER_PORT),
+                started_at_ms: None,
+                error: None,
+                suggested_port: None,
+            }),
+            status_tx,
+            server_version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+
+    fn notify_status(&self) {
+        let _ = self.status_tx.send(());
+    }
+
+    fn build_status(&self, runtime: &Runtime) -> ServerStatus {
+        let snapshot = self.core.snapshot();
+        let pairing = self.core.pairing_info();
+        ServerStatus {
+            state: runtime.state,
+            port: runtime.port,
+            address: runtime.address.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            server_version: self.server_version.clone(),
+            started_at_ms: runtime.started_at_ms,
+            error: runtime.error.clone(),
+            suggested_port: runtime.suggested_port,
+            pairing: PairingStatus {
+                token: pairing.token,
+                expires_at_ms: pairing.expires_at_ms,
+            },
+            devices: snapshot.devices,
+            connected_devices: snapshot.connected_devices,
+            total_events: snapshot.total_events,
+            total_dropped: snapshot.total_dropped,
+            handshake_attempts: snapshot.handshake_attempts,
+            handshake_failures: snapshot.handshake_failures,
+            last_failure: snapshot.last_failure,
+            connecting: snapshot.connecting,
+            last_event_at_ms: snapshot.last_event_at_ms,
+        }
+    }
+
+    pub async fn status(&self) -> ServerStatus {
+        let runtime = self.runtime.lock().await;
+        self.build_status(&runtime)
+    }
+
+    pub async fn start(&self, port: u16) -> Result<ServerStatus, String> {
+        validate_port(port)?;
+        let mut runtime = self.runtime.lock().await;
+
+        if let Some(existing) = runtime.running.take() {
+            existing.handle.shutdown().await;
+            self.core.disconnect_all();
+            self.core.clear_connecting();
+        }
+
+        runtime.port = port;
+        runtime.address = address_for(port);
+        runtime.error = None;
+        runtime.suggested_port = None;
+        runtime.started_at_ms = None;
+
+        let config = ServerConfig {
+            port,
+            server_version: self.server_version.clone(),
+            ..ServerConfig::default()
+        };
+        match start_loopback_server(config, self.core.clone()).await {
+            Ok(handle) => {
+                let actual_port = handle.port;
+                let control = handle.control();
+                runtime.running = Some(RunningServer { handle, control });
+                runtime.state = ServerState::Running;
+                runtime.port = actual_port;
+                runtime.address = address_for(actual_port);
+                runtime.started_at_ms = Some(now_ms());
+                let status = self.build_status(&runtime);
+                drop(runtime);
+                self.notify_status();
+                Ok(status)
+            }
+            Err(error) => {
+                runtime.state = match &error {
+                    ServerStartError::PortInUse { .. } => ServerState::PortInUse,
+                    ServerStartError::BindFailed { .. } => ServerState::Error,
+                };
+                runtime.error = Some(match &error {
+                    ServerStartError::PortInUse { .. } => {
+                        "Another process is listening on this port.".to_string()
+                    }
+                    ServerStartError::BindFailed { .. } => {
+                        format!("The local server could not bind to 127.0.0.1:{port}.")
+                    }
+                });
+                runtime.suggested_port = if error.is_port_in_use() {
+                    find_suggested_port(port).await
+                } else {
+                    None
+                };
+                runtime.started_at_ms = None;
+                let status = self.build_status(&runtime);
+                drop(runtime);
+                self.notify_status();
+                // A port conflict is an expected, representable state rather than
+                // a command error; the status object carries the structured state.
+                Ok(status)
+            }
+        }
+    }
+
+    pub async fn stop(&self) -> ServerStatus {
+        let mut runtime = self.runtime.lock().await;
+        if let Some(existing) = runtime.running.take() {
+            existing.handle.shutdown().await;
+        }
+        self.core.disconnect_all();
+        self.core.clear_connecting();
+        runtime.state = ServerState::Stopped;
+        runtime.error = None;
+        runtime.suggested_port = None;
+        runtime.started_at_ms = None;
+        let status = self.build_status(&runtime);
+        drop(runtime);
+        self.notify_status();
+        status
+    }
+
+    pub async fn rotate_pairing_token(&self) -> ServerStatus {
+        self.core.rotate_pairing_token(None);
+        let status = self.status().await;
+        self.notify_status();
+        status
+    }
+
+    pub async fn disconnect_device(&self, session_id: &str) -> Result<ServerStatus, String> {
+        let runtime = self.runtime.lock().await;
+        let control = runtime
+            .running
+            .as_ref()
+            .map(|running| running.control.clone())
+            .ok_or_else(|| "The local server is not running.".to_string())?;
+        control.disconnect_device(session_id);
+        drop(runtime);
+        self.core.disconnect_session(session_id);
+        self.notify_status();
+        Ok(self.status().await)
+    }
+
+    pub fn subscribe_status(&self) -> broadcast::Receiver<()> {
+        self.status_tx.subscribe()
+    }
+
+    /// Spawns the bounded Tauri channel bridge for live preview updates.
+    pub fn spawn_live_bridge(self: &Arc<Self>, channel: Channel<LiveUpdate>) {
+        let manager = Arc::clone(self);
+        let mut core_events = self.core.subscribe();
+        let mut status_events = self.subscribe_status();
+
+        tauri::async_runtime::spawn(async move {
+            let initial_status = manager.status().await;
+            let initial_events = manager.core.snapshot().recent_logs;
+            if channel
+                .send(LiveUpdate::Snapshot {
+                    status: initial_status,
+                    events: initial_events,
+                })
+                .is_err()
+            {
+                return;
+            }
+
+            let mut pending_logs: Vec<LogPreview> = Vec::new();
+            let mut lost_logs: u64 = 0;
+            let mut status_dirty = false;
+            let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    event = core_events.recv() => {
+                        match event {
+                            Ok(reactocrown_core::CoreEvent::Log(log)) => {
+                                if pending_logs.len() >= LIVE_BUFFER_LIMIT {
+                                    pending_logs.remove(0);
+                                    lost_logs = lost_logs.saturating_add(1);
+                                }
+                                pending_logs.push(log);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::StatusChanged) => {
+                                status_dirty = true;
+                            }
+                            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                lost_logs = lost_logs.saturating_add(skipped);
+                                status_dirty = true;
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    notification = status_events.recv() => {
+                        match notification {
+                            Ok(()) => status_dirty = true,
+                            Err(broadcast::error::RecvError::Lagged(_)) => status_dirty = true,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    _ = interval.tick() => {
+                        if status_dirty {
+                            status_dirty = false;
+                            let status = manager.status().await;
+                            if channel.send(LiveUpdate::Status { status }).is_err() {
+                                break;
+                            }
+                        }
+                        if !pending_logs.is_empty() || lost_logs > 0 {
+                            let take = pending_logs.len().min(LIVE_LOG_BATCH_LIMIT);
+                            let events: Vec<LogPreview> = pending_logs.drain(..take).collect();
+                            let dropped = if pending_logs.is_empty() {
+                                let value = lost_logs;
+                                lost_logs = 0;
+                                value
+                            } else {
+                                0
+                            };
+                            if channel
+                                .send(LiveUpdate::Logs { events, dropped })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl Default for ServerManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[tauri::command]
+pub async fn get_server_status(
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    Ok(manager.status().await)
+}
+
+#[tauri::command]
+pub async fn start_server(
+    port: u16,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    manager.start(port).await
+}
+
+#[tauri::command]
+pub async fn stop_server(
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    Ok(manager.stop().await)
+}
+
+#[tauri::command]
+pub async fn rotate_pairing_token(
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    Ok(manager.rotate_pairing_token().await)
+}
+
+#[tauri::command]
+pub async fn disconnect_device(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    manager.disconnect_device(&session_id).await
+}
+
+#[tauri::command]
+pub async fn subscribe_live(
+    channel: Channel<LiveUpdate>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<(), String> {
+    let manager = Arc::clone(manager.inner());
+    manager.spawn_live_bridge(channel);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn free_port() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("ephemeral bind");
+        listener.local_addr().expect("local addr").port()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn starts_reports_rotates_and_stops_the_embedded_server() {
+        let manager = ServerManager::new();
+        let initial = manager.status().await;
+        assert_eq!(initial.state, ServerState::Stopped);
+        assert_eq!(initial.protocol_version, 1);
+        assert!(initial.pairing.token.starts_with("rc_"));
+
+        let port = free_port().await;
+        let running = manager.start(port).await.expect("start server");
+        assert_eq!(running.state, ServerState::Running);
+        assert_eq!(running.port, port);
+        assert_eq!(running.address, format!("ws://127.0.0.1:{port}"));
+        assert!(running.started_at_ms.is_some());
+        assert_eq!(running.connected_devices, 0);
+        assert!(running.error.is_none());
+
+        let probe = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("server accepts loopback connections");
+        drop(probe);
+
+        let old_token = running.pairing.token.clone();
+        let rotated = manager.rotate_pairing_token().await;
+        assert_ne!(rotated.pairing.token, old_token);
+        assert!(rotated.pairing.token.starts_with("rc_"));
+        assert!(rotated.pairing.expires_at_ms > now_ms());
+
+        let stopped = manager.stop().await;
+        assert_eq!(stopped.state, ServerState::Stopped);
+        assert!(stopped.started_at_ms.is_none());
+        assert!(stopped.error.is_none());
+
+        let rebound = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .expect("port released after stop");
+        drop(rebound);
+
+        let serialized = serde_json::to_value(&stopped).expect("serialize status");
+        assert_eq!(serialized["state"], "stopped");
+        assert_eq!(serialized["protocolVersion"], 1);
+        assert!(serialized["pairing"]["token"].is_string());
+        assert!(serialized["devices"].is_array());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reports_port_in_use_as_a_structured_state_with_a_free_suggestion() {
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("occupy ephemeral port");
+        let port = occupied.local_addr().expect("local addr").port();
+        let manager = ServerManager::new();
+
+        let conflict = manager
+            .start(port)
+            .await
+            .expect("port conflict is a status");
+        assert_eq!(conflict.state, ServerState::PortInUse);
+        assert_eq!(conflict.port, port);
+        assert!(conflict
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Another process"));
+        assert!(conflict.started_at_ms.is_none());
+        let suggestion = conflict
+            .suggested_port
+            .expect("a free replacement port is suggested");
+        assert_ne!(suggestion, port);
+        assert!(suggestion >= 1024);
+
+        drop(occupied);
+        let recovered = manager.start(port).await.expect("start after release");
+        assert_eq!(recovered.state, ServerState::Running);
+        assert!(recovered.suggested_port.is_none());
+        assert!(recovered.error.is_none());
+        manager.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rejects_invalid_ports_and_unknown_device_disconnects() {
+        let manager = ServerManager::new();
+        assert!(manager.start(80).await.is_err());
+        assert!(manager.start(1023).await.is_err());
+        assert!(manager.disconnect_device("sess_missing").await.is_err());
+
+        let initial = manager.status().await;
+        assert_eq!(initial.state, ServerState::Stopped);
+        assert_eq!(initial.port, DEFAULT_SERVER_PORT);
+    }
+}

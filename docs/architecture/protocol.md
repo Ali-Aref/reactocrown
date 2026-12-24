@@ -1,0 +1,255 @@
+# ReactoCrown protocol v1 and connection security
+
+Status: implemented in Sprint 02. This document is the contract for the
+first-party Rust server and TypeScript SDK packages.
+
+## Source of truth and drift control
+
+- Canonical JSON Schema files live under [`schemas/v1/`](../../schemas/v1/):
+  `common.schema.json`, `client-message.schema.json` and
+  `server-message.schema.json`.
+- Shared valid/invalid JSON fixtures live under
+  [`schemas/fixtures/`](../../schemas/fixtures/).
+- `crates/protocol` (Rust) and `packages/protocol` (TypeScript) implement the
+  same wire types, length/depth/size limits and error codes. Both test suites
+  consume the same fixtures. `pnpm test:contracts` runs both sides.
+- Additive or breaking schema changes require updating the schemas, both
+  validators, fixtures, this document and (for breaking changes) bumping the
+  protocol version. Unknown fields are rejected (`additionalProperties: false`
+  in schemas, `deny_unknown_fields` in Rust) so drift fails loudly rather than
+  being silently ignored.
+- There is no Reactotron protocol, compatibility mode or adapter.
+
+## Transport
+
+- WebSocket over HTTP/1.1 on `127.0.0.1` only. Default port `9090`
+  (configurable in ReactoCrown, validation range `1024..65535`).
+- Paths `/ws` and `/` are accepted aliases. The SDK default URL is
+  `ws://127.0.0.1:9090`. Only loopback hostnames are accepted by the SDK
+  (`127.0.0.1`, `localhost`, `[::1]`); credentials in URLs are rejected.
+- Loopback only. Local-network mode, LAN binding and TLS are not implemented in
+  Sprint 02. For physical Android devices and emulators, use
+  `adb reverse tcp:<port> tcp:<port>`.
+- Every frame is UTF-8 JSON text. Binary frames, invalid JSON, unknown message
+  types and schema violations are rejected and close that connection.
+- Maximum frame size is 256 KiB (server `max_message_size`/`max_frame_size` and
+  SDK pre-send/parse checks). Maximum serialized batch size is 192 KiB;
+  maximum individual event size is 64 KiB; maximum events per batch is 100;
+  maximum JSON nesting depth in structured arguments is 8; maximum string
+  argument length is 8192 characters and at most 20 arguments per log event.
+
+## Pairing and authorization
+
+- On server start the desktop core generates a 128-bit random pairing
+  credential, formatted `rc_` plus a UUIDv4 simple hex string. It is kept in
+  process memory only for that server run and is never written to preferences,
+  SQLite, logs, exported sessions or URLs.
+- The credential expires after 30 minutes. Regenerating it validates the new
+  value and invalidates the old one for future handshakes; already connected
+  sessions stay connected until disconnected. Restarting the server process
+  generates a new credential. `control.hello` carries it in `payload.pairingToken`.
+- Comparison is constant-time. Missing, empty, wrong or expired credentials are
+  rejected with `control.rejected { code: "unauthorized" }` and close code
+  `1008`. Rejection messages never echo the credential.
+- Failed handshake attempts are rate limited per remote IP address: by default
+  8 failures per 10 second sliding window. A limited connection receives
+  `control.rejected { code: "rate_limited", retryAfterMs }` before reading a
+  credential and is closed. Successful pairing clears that address's failure
+  window. Handshake attempts have a 5 second timeout.
+- At most 16 concurrent WebSocket connections are accepted. Excess connections
+  receive `control.rejected { code: "server_busy" }` and are closed. The core
+  also caps connected sessions.
+- The server assigns the authoritative session ID (`sess_<32 hex>`);
+  client-supplied device IDs and names are metadata only and never authorize.
+- Pairing credentials are stated to be development-only. There is no account,
+  cloud service or telemetry.
+
+## Handshake
+
+```text
+SDK client                                   ReactoCrown embedded server
+    │  WebSocket upgrade ws://127.0.0.1:9090/ws       │
+    │────────────────────────────────────────────────>│
+    │  control.hello { v:1, client, capabilities, pairingToken }
+    │────────────────────────────────────────────────>│  timeout 5 s, rate check
+    │                                                  │  validate + authorize
+    │  control.welcome { sessionId, protocolVersion:1, server,
+    │                    heartbeatIntervalMs, heartbeatTimeoutMs,
+    │                    maxFrameBytes, maxBatchEvents, maxQueueEvents,
+    │                    resume:false, capabilities:["logs"] }
+    │<────────────────────────────────────────────────│
+    │  event.batch { seq, events, dropped }            │
+    │────────────────────────────────────────────────>│
+    │  control.ack { ref, seq, accepted, rejected, duplicates, dropped }
+    │<────────────────────────────────────────────────│
+    │  control.ping { nonce }                          │
+    │────────────────────────────────────────────────>│
+    │  control.pong { ref, nonce }                     │
+    │<────────────────────────────────────────────────│
+```
+
+- The first client frame MUST be `control.hello` with top-level `v: 1` and
+  `payload.protocolVersion: 1`. A top-level `v` other than 1 or a hello
+  `protocolVersion` other than 1 is rejected with
+  `control.rejected { code: "unsupported_protocol" }` and close code `1008`.
+- A first frame that is malformed, not a hello, times out or uses unsupported
+  fields is rejected with `invalid_handshake` or `malformed` and close code
+  `1008`.
+- After welcome, another `control.hello` is rejected; protocol errors close only
+  that connection.
+- The server sends `capabilities: ["logs"]` in v1. Client-declared capabilities
+  are validated against the known list (`logs`, `network`, `state`, `storage`,
+  `queries`, `navigation`, `commands`) and bounded to 8 unique entries. Only
+  `logs` events are defined in v1; future families are reserved.
+
+### Envelope fields
+
+Every message is `{ "v": 1, "type": string, "id": id, "timestamp": integer, "payload": object }`.
+
+- `id`: 1–64 characters from `[A-Za-z0-9._:-]`; unique per sender message.
+- `timestamp`: Unix epoch milliseconds supplied by the sender, integer > 0.
+  Server timestamps are not validated against client clock skew; UI displays
+  receive/server times where accurate.
+- Unknown envelope or payload fields are rejected.
+
+### Client messages
+
+| `type`          | Payload                                                                                                                                                                                                                                            |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control.hello` | `protocolVersion:1`, `client` metadata (`name`, `version` required; optional bounded `platform`, `deviceName`, `deviceId`, `appName`, `appVersion`, `osVersion`, `runtimeVersion`), `capabilities` (≤8 unique known), `pairingToken` (1–128 chars) |
+| `event.batch`   | `seq` (integer ≥1, monotonic per connection, starts at 1), `events` (≤100), optional `dropped` (integer 0–1,000,000)                                                                                                                               |
+| `control.ping`  | optional `nonce` (1–64 chars)                                                                                                                                                                                                                      |
+
+### Server messages
+
+| `type`             | Payload                                                                                                                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control.welcome`  | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities` |
+| `control.ack`      | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                   |
+| `control.pong`     | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                 |
+| `control.rejected` | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                   |
+
+### Events (v1)
+
+Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
+(> 0) and `payload`:
+
+- `log.entry`: `level` (`trace|debug|info|warning|error`), `message` (1–8192
+  chars), optional `source` (1–128 chars), optional `args` (≤20 bounded JSON
+  values; nesting depth ≤8), optional `stack` (1–8192 chars).
+- `device.info`: optional bounded metadata fields `appName`, `appVersion`,
+  `platform`, `deviceName`, `osVersion`, `runtimeVersion`. Accepted updates are
+  merged into the server-side device snapshot.
+
+## Ordering, acknowledgement, duplicates and loss
+
+- The server processes each connection's frames in order. Batch `seq` is
+  validated by clients as monotonic from 1; the server echoes it in `control.ack`.
+- Event IDs are de-duplicated per session with a bounded window of the most
+  recent 2048 IDs. A repeated ID in the same session is counted in
+  `duplicates`, not accepted again and acknowledged normally. Deduplication
+  does not cross sessions: reconnecting creates a new session ID and a fresh
+  window, so clients must not reuse event IDs across reconnects.
+- There is no exactly-once delivery promise and no resume stream in v1
+  (`resume: false`). A reconnect starts a new session; events captured while
+  disconnected stay in the SDK's bounded offline queue and are flushed after
+  the new welcome.
+- Loss accounting is explicit:
+  - SDK queue overflow (defaults: 500 events, 512 KiB, 60 s max age) drops the
+    oldest events and increments `droppedEvents`.
+  - The next batch reports the accumulated drops in `payload.dropped`, and the
+    server records them in the ack, device snapshot and UI status.
+  - The server's bounded broadcast channels can lag for a slow desktop
+    consumer; the UI counts those preview drops and reports them rather than
+    pretending the preview is complete.
+- Server ack semantics: `accepted + rejected + duplicates` sums to the events
+  considered from the batch; `dropped` reports client-side loss supplied in the
+  batch, not events rejected by the server. v1 accepts every syntactically and
+  schema-valid event; rejected events only occur if a later sprint adds
+  per-event policy. A malformed batch is rejected as a protocol error and
+  closes the connection.
+- Limits are enforced before buffering: frame size by the WebSocket layer and
+  parser, event/batch sizes and counts by the protocol validator, per-connection
+  inbound message rate by a 300 messages/second token bucket (bursts beyond it
+  receive `rate_limited` and close), outbound sends by a 2 second timeout,
+  heartbeat stalls by `heartbeatTimeoutMs`, and desktop live preview buffers by
+  400 pending/200 retained logs.
+- No unbounded retry queue exists. Reconnection attempts are bounded
+  (`maxAttempts`, default 5) with exponential backoff, a `maxDelayMs` cap and
+  equal jitter: `delay = round(min(maxDelay, minDelay * 2^(attempt-1)) *
+(1 - jitter + random * jitter))`, default `minDelay 500 ms`, `maxDelay 10 s`,
+  `jitter 0.3`. Terminal rejections (`unauthorized`, `unsupported_protocol`,
+  `invalid_handshake`) do not retry automatically.
+- Once authenticated, a socket that stays silent for `heartbeatTimeoutMs`
+  (default 45 s) is closed by the server (`1001`, "Heartbeat timeout"). Clients
+  send `control.ping` every `heartbeatIntervalMs` (default 15 s) and start a
+  reconnect if no server frame has arrived within `heartbeatTimeoutMs`.
+  Server shutdown closes connections with code `1001` ("Server shutting down");
+  explicit device disconnect uses code `1000`.
+
+## Privacy and redaction
+
+- Redaction happens in the SDK before an event enters the bounded offline queue
+  or is serialized for a batch. Server persistence, UI masking and export
+  sanitization are not substitutes.
+- Default recursively masked keys (case/punctuation-insensitive) include
+  `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`,
+  `api-key`, `apikey`, `api_key`, `password`, `passwd`, `pin`, `pincode`,
+  `token`, `access_token`/`accessToken`, `refresh_token`/`refreshToken`,
+  `id_token`, `secret`, `client_secret`, `sessionid`/`session_id`, `creditcard`,
+  `credit_card` and `ssn`. Entries whose key matches are replaced wholesale with
+  the literal `[redacted]`.
+- Each SDK config can add `fields`, `headers`, `queryParams` and literal
+  `secrets`; the configured pairing token is always an extra literal secret.
+  Free-form strings also mask `Bearer <token>`, common `key=value`/`key: value`
+  credential patterns and query parameters for the configured/sensitive query
+  names.
+- This is a documented best-effort key/pattern policy, not a claim to catch
+  every secret. Sprint 02 transmits only explicit logs and device metadata;
+  network body/state/storage capture with capture-time redaction arrives with
+  those inspectors. Capture metadata by default; no body/state/storage content
+  is captured by this sprint.
+- The desktop preferences file still contains only local UI preferences. The
+  pairing token is never persisted. Safe serialization bounds depth, object
+  keys, array items, string lengths, total bytes, circular references, getters,
+  functions, symbols and Errors before anything is queued.
+
+## Development-only SDK guard
+
+- Both SDK entry points treat `config.enabled === false` or global `__DEV__ ===
+false` as disabled. Disabled clients never construct a transport, open a
+  socket, start timers, queue/serialize events, call extension `start()` or
+  connect; `connect()` resolves without side effects. `@reactocrown/core`
+  checks the guard internally even if an app forgot its own entry guard.
+- The Expo playground also guards initialization in `index.ts` with `__DEV__`.
+  The production-disabled behavior must be re-verified in a release bundle in
+  Sprint 12/13; no claim is made here that tree-shaking removes imports from a
+  release bundle.
+
+## Extension surface (first-party foundations)
+
+`@reactocrown/core` exposes `use(extension)` with a unique `name`, optional
+capability declarations, `start(context)`/`stop()` and teardown. `start` may
+return a cleanup function or a promise of one; disposing is idempotent and
+errors are isolated. Extensions publish only bounded, redacted `log.entry` or
+`device.info` events through the same queue (`context.publish`). The full
+extension lifecycle is finalized in Sprint 06; no marketplace or remote code
+loading exists. `registerCommand` and correlated command messages are reserved
+for Sprint 10 and are not part of the v1 wire catalogue yet.
+
+## Public SDK surface (Sprint 02)
+
+- `createReactoCrown(config)` from `@reactocrown/react-native` (RN/Expo
+  metadata defaults) or `@reactocrown/core` (framework-independent). Config:
+  loopback `url`, `token`, `enabled`, optional `client` metadata,
+  `capabilities`, `redaction`, `queue`, `batching`, `reconnect`,
+  `handshakeTimeoutMs`, test-only `random`/`transportFactory`. Invalid
+  non-loopback URLs throw synchronously when enabled.
+- Returned client: `status` snapshot, `connect()`, `disconnect()`,
+  `subscribe(listener)`, `use(extension)`, `flush()`, `log(level, message,
+...args)`, `logEntry({level, message, source, args, stack})`, and
+  `trace/debug/info/warn/error(message, ...args)`. `connect()` is idempotent
+  while pending/connected and rejects with `ReactoCrownError` (carrying
+  `code` for rejection codes) on terminal failure; `disconnect()` is idempotent
+  and clears timers, sockets and the queue. Finished API signatures are
+  documented here and remain subject to owner approval before npm publishing.

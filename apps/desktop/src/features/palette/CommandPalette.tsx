@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ROUTES } from "@/app/navigation";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
-import { Kbd } from "@/components/Kbd";
+import { Kbd } from "@/components/ui/kbd";
 import { COMMAND_PALETTE_DIALOG_ID } from "@/features/shell/use-keyboard-shortcuts";
 import {
   DEFAULT_INSPECTOR_HEIGHT,

@@ -1,15 +1,61 @@
 import { Lock, Search } from "lucide-react";
 import { useRouteStore } from "@/app/router";
-import { Kbd } from "@/components/Kbd";
+import { Kbd } from "@/components/ui/kbd";
 import { Logo } from "@/components/Logo";
+import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
+import { useConnectionStore } from "@/features/connection/connection-store";
 import { WindowControls } from "@/features/shell/WindowControls";
 import { useWindowControls } from "@/features/shell/use-window-controls";
 import { modShortcut } from "@/lib/platform";
 
 export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const route = useRouteStore((state) => state.route);
+  const connectionMode = useConnectionStore((state) => state.mode);
+  const serverStatus = useConnectionStore((state) => state.status);
   const { isTauri, toggleMaximize } = useWindowControls();
   const isWelcome = route === "welcome";
+  const activeDevice =
+    serverStatus?.devices.find((device) => device.status === "connected") ?? null;
+
+  let connectionTone: StatusDotTone = "warning";
+  let connectionLabel = "Server starting";
+  let connectionTitle = "Binding the embedded loopback server.";
+  if (connectionMode === "preview") {
+    connectionTone = "muted";
+    connectionLabel = "Preview · no server";
+    connectionTitle = "Browser preview never binds the local server.";
+  } else if (connectionMode === "error") {
+    connectionTone = "error";
+    connectionLabel = "Bridge unavailable";
+    connectionTitle = "The desktop IPC bridge is unavailable.";
+  } else if (serverStatus?.state === "running") {
+    if (activeDevice) {
+      connectionTone = "success";
+      connectionLabel =
+        serverStatus.connectedDevices === 1
+          ? `${activeDevice.name} connected`
+          : `${serverStatus.connectedDevices} devices connected`;
+      connectionTitle = activeDevice.appName
+        ? `${activeDevice.appName} · ${activeDevice.platform ?? "platform not reported"}`
+        : activeDevice.name;
+    } else {
+      connectionTone = "warning";
+      connectionLabel = "Waiting for device";
+      connectionTitle = `Loopback server running on ${serverStatus.address}.`;
+    }
+  } else if (serverStatus?.state === "port_in_use") {
+    connectionTone = "error";
+    connectionLabel = `Port ${serverStatus.port} in use`;
+    connectionTitle = serverStatus.error ?? "Another process is listening on this port.";
+  } else if (serverStatus?.state === "stopped") {
+    connectionTone = "muted";
+    connectionLabel = "Server stopped";
+    connectionTitle = "The local server is stopped.";
+  } else if (serverStatus?.state === "error") {
+    connectionTone = "error";
+    connectionLabel = "Server error";
+    connectionTitle = serverStatus.error ?? "The local server could not start.";
+  }
 
   const handleDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
     if (!isTauri) {
@@ -59,20 +105,24 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
             className="pointer-events-none flex min-w-0 flex-1 items-center gap-1.5"
           >
             <span className="truncate text-[13px] font-medium leading-5 text-secondary">
-              Demo workspace
+              {activeDevice ? "Live preview" : "Demo workspace"}
             </span>
             <span className="hidden text-[13px] leading-5 text-muted xl:inline">/</span>
             <span className="hidden truncate text-[13px] leading-5 text-muted xl:inline">
-              Demo fixture (fictional)
+              {activeDevice
+                ? `${activeDevice.appName ?? activeDevice.name} · ${activeDevice.name}`
+                : "Demo fixture (fictional)"}
             </span>
           </div>
-          <div className="ml-2 flex shrink-0 items-center gap-1.5">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
-            <span
-              className="hidden text-[12px] leading-4 text-secondary sm:inline"
-              title="The local connection server arrives in Sprint 02."
-            >
-              Server not started
+          <div
+            role="status"
+            aria-label={`Connection: ${connectionLabel}`}
+            title={connectionTitle}
+            className="ml-2 flex shrink-0 items-center gap-1.5"
+          >
+            <StatusDot tone={connectionTone} />
+            <span className="hidden text-[12px] leading-4 text-secondary sm:inline">
+              {connectionLabel}
             </span>
           </div>
           <button

@@ -62,8 +62,10 @@ export async function loadPreferencesFromBackend(): Promise<LoadedPreferences> {
 
 export async function savePreferencesToBackend(preferences: AppPreferences): Promise<void> {
   const normalized = normalizePreferences(preferences);
-  writePreferencesCache(normalized);
   if (isTauriRuntime()) {
     await invoke<AppPreferences>("save_preferences", { preferences: normalized });
+    writePreferencesCache(normalized);
+    return;
   }
+  writePreferencesCache(normalized);
 }

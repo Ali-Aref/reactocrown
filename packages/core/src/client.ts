@@ -1,0 +1,1225 @@
+import {
+  CAPABILITIES,
+  MAX_BATCH_BYTES,
+  MAX_EVENTS_PER_BATCH,
+  MAX_FRAME_BYTES,
+  PROTOCOL_VERSION,
+  parseServerMessage,
+  serializeClientMessage,
+  utf8ByteLength,
+  type Capability,
+  type ClientMessage,
+  type ClientMetadata,
+  type DeviceInfoPayload,
+  type Event,
+  type LogEntryPayload,
+  type LogLevel,
+  type RejectionCode,
+  type ServerMessage,
+} from "@reactocrown/protocol";
+import { createRedactor, type Redactor } from "./redaction";
+import { safeSerialize, truncateChars } from "./serialize";
+import { defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
+import type {
+  BatchConfig,
+  ExtensionContext,
+  LogEntryInput,
+  QueueConfig,
+  ReactoCrownClient,
+  ReactoCrownConfig,
+  ReactoCrownExtension,
+  ReactoCrownStatus,
+  ReconnectConfig,
+  ServerNegotiation,
+  Transport,
+} from "./types";
+
+const CORE_VERSION = "0.1.0";
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5000;
+const MAX_MESSAGE_TEXT = 8192;
+const MAX_SOURCE_TEXT = 128;
+const MAX_HEARTBEAT_TIMER_MS = 120_000;
+
+interface ResolvedConfig {
+  url: string;
+  token: string;
+  clientInfo: ClientMetadata;
+  capabilities: Capability[];
+  redactor: Redactor;
+  queue: QueueConfig;
+  batching: BatchConfig;
+  reconnect: ReconnectConfig;
+  handshakeTimeoutMs: number;
+  random: () => number;
+  transportFactory: (url: string) => Transport;
+}
+
+interface QueuedEvent {
+  event: Event;
+  bytes: number;
+  enqueuedAt: number;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: Error) => void;
+}
+
+interface ExtensionRecord {
+  extension: ReactoCrownExtension;
+  teardown?: (() => void) | void;
+  stopped: boolean;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function clampNumber(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function isDisabledByGuard(config: ReactoCrownConfig): boolean {
+  if (config.enabled === false) {
+    return true;
+  }
+  const devFlag = (globalThis as { __DEV__?: unknown }).__DEV__;
+  if (devFlag === false) {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeMetadataField(
+  value: string | undefined,
+  maxChars: number,
+  redactor: Redactor,
+): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const cleaned = truncateChars(redactor.redactString(value), maxChars);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
+  if (typeof config.url !== "string" || !isLoopbackWebSocketUrl(config.url)) {
+    throw new Error(
+      "ReactoCrown only connects to a loopback server (for example ws://127.0.0.1:9090).",
+    );
+  }
+  if (typeof config.token !== "string") {
+    throw new Error("ReactoCrown requires a pairing credential.");
+  }
+  const redactor = createRedactor({
+    fields: config.redaction?.fields,
+    headers: config.redaction?.headers,
+    queryParams: config.redaction?.queryParams,
+    secrets: [...(config.redaction?.secrets ?? []), config.token].filter(
+      (secret) => secret.length > 0,
+    ),
+  });
+  const rawClient = config.client ?? {};
+  const clientInfo: ClientMetadata = {
+    name: sanitizeMetadataField(rawClient.name, 64, redactor) ?? "@reactocrown/core",
+    version: sanitizeMetadataField(rawClient.version, 32, redactor) ?? CORE_VERSION,
+  };
+  const optional: ReadonlyArray<[keyof ClientMetadata, number]> = [
+    ["platform", 32],
+    ["deviceName", 128],
+    ["deviceId", 128],
+    ["appName", 128],
+    ["appVersion", 64],
+    ["osVersion", 64],
+    ["runtimeVersion", 64],
+  ];
+  for (const [key, max] of optional) {
+    const value = rawClient[key];
+    const sanitized =
+      typeof value === "string" ? sanitizeMetadataField(value, max, redactor) : undefined;
+    if (sanitized !== undefined) {
+      (clientInfo as unknown as Record<string, unknown>)[key] = sanitized;
+    }
+  }
+
+  const requestedCapabilities = (config.capabilities ?? ["logs"]).filter((capability) =>
+    (CAPABILITIES as readonly string[]).includes(capability),
+  );
+  const capabilities = Array.from(new Set(requestedCapabilities));
+
+  return {
+    url: config.url,
+    token: config.token,
+    clientInfo,
+    capabilities,
+    redactor,
+    queue: {
+      maxEvents: clampNumber(config.queue?.maxEvents, 500, 1, 5000),
+      maxBytes: clampNumber(config.queue?.maxBytes, 512 * 1024, 1024, 4 * 1024 * 1024),
+      maxAgeMs: clampNumber(config.queue?.maxAgeMs, 60_000, 1000, 24 * 60 * 60 * 1000),
+    },
+    batching: {
+      maxEvents: clampNumber(config.batching?.maxEvents, 50, 1, MAX_EVENTS_PER_BATCH),
+      maxBytes: clampNumber(config.batching?.maxBytes, 64 * 1024, 1024, MAX_BATCH_BYTES),
+      intervalMs: clampNumber(config.batching?.intervalMs, 250, 0, 60_000),
+    },
+    reconnect: {
+      enabled: config.reconnect?.enabled ?? true,
+      minDelayMs: clampNumber(config.reconnect?.minDelayMs, 500, 10, 60_000),
+      maxDelayMs: clampNumber(config.reconnect?.maxDelayMs, 10_000, 10, 300_000),
+      maxAttempts: clampNumber(config.reconnect?.maxAttempts, 5, 1, 100),
+      jitter: Math.min(1, Math.max(0, config.reconnect?.jitter ?? 0.3)),
+    },
+    handshakeTimeoutMs: clampNumber(
+      config.handshakeTimeoutMs,
+      DEFAULT_HANDSHAKE_TIMEOUT_MS,
+      100,
+      60_000,
+    ),
+    random: config.random ?? Math.random,
+    transportFactory: config.transportFactory ?? defaultTransportFactory,
+  };
+}
+
+export class ReactoCrownError extends Error {
+  readonly code: RejectionCode | string | null;
+
+  constructor(message: string, code: RejectionCode | string | null = null) {
+    super(message);
+    this.name = "ReactoCrownError";
+    this.code = code;
+  }
+}
+
+function cloneStatus(status: ReactoCrownStatus): ReactoCrownStatus {
+  return {
+    ...status,
+    server: status.server
+      ? { ...status.server, capabilities: [...status.server.capabilities] }
+      : null,
+  };
+}
+
+export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient {
+  const enabled = !isDisabledByGuard(config);
+
+  if (!enabled) {
+    const disabledListeners = new Set<(status: ReactoCrownStatus) => void>();
+    const disabledStatus: ReactoCrownStatus = {
+      state: "disabled",
+      sessionId: null,
+      attempt: 0,
+      maxAttempts: 0,
+      lastError: null,
+      lastRejectionCode: null,
+      reconnectDelayMs: null,
+      queueSize: 0,
+      queueBytes: 0,
+      droppedEvents: 0,
+      server: null,
+    };
+    return {
+      get status() {
+        return cloneStatus(disabledStatus);
+      },
+      connect: () => Promise.resolve(),
+      disconnect: () => undefined,
+      use: () => () => undefined,
+      flush: () => Promise.resolve(),
+      subscribe: (listener) => {
+        disabledListeners.add(listener);
+        return () => {
+          disabledListeners.delete(listener);
+        };
+      },
+      log: () => undefined,
+      logEntry: () => undefined,
+      trace: () => undefined,
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+    };
+  }
+
+  const resolved = resolveConfig(config);
+
+  let currentStatus: ReactoCrownStatus = {
+    state: "idle",
+    sessionId: null,
+    attempt: 0,
+    maxAttempts: resolved.reconnect.maxAttempts,
+    lastError: null,
+    lastRejectionCode: null,
+    reconnectDelayMs: null,
+    queueSize: 0,
+    queueBytes: 0,
+    droppedEvents: 0,
+    server: null,
+  };
+
+  const listeners = new Set<(status: ReactoCrownStatus) => void>();
+
+  function notify(): void {
+    const snapshot = cloneStatus(currentStatus);
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // A listener must never break the SDK.
+      }
+    }
+  }
+
+  function updateStatus(patch: Partial<ReactoCrownStatus>): void {
+    let changed = false;
+    for (const key of Object.keys(patch) as Array<keyof ReactoCrownStatus>) {
+      if (patch[key] !== currentStatus[key]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    currentStatus = { ...currentStatus, ...patch };
+    notify();
+  }
+
+  // ---- timers ----
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearTimer(handle: ReturnType<typeof setTimeout> | null): null {
+    if (handle !== null) {
+      clearTimeout(handle);
+    }
+    return null;
+  }
+
+  function clearAllTimers(): void {
+    flushTimer = clearTimer(flushTimer);
+    reconnectTimer = clearTimer(reconnectTimer);
+    handshakeTimer = clearTimer(handshakeTimer);
+    heartbeatTimer = clearTimer(heartbeatTimer);
+  }
+
+  // ---- connection state ----
+  let transport: Transport | null = null;
+  let generation = 0;
+  let seq = 0;
+  let messageCounter = 0;
+  let idCounter = 0;
+  let attempt = 0;
+  let reconnecting = false;
+  let manualDisconnect = false;
+  let pendingConnect: Deferred<void> | null = null;
+  let lastServerMessageAt = 0;
+
+  // ---- queue ----
+  let queue: QueuedEvent[] = [];
+  let queueBytes = 0;
+  let droppedTotal = 0;
+  let pendingDropped = 0;
+
+  const extensions = new Map<string, ExtensionRecord>();
+
+  function nextId(prefix: string): string {
+    idCounter += 1;
+    const randomPart = Math.floor(clampRandom() * 0xffffff)
+      .toString(36)
+      .padStart(4, "0");
+    return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}-${randomPart}`;
+  }
+
+  function clampRandom(): number {
+    const value = resolved.random();
+    if (!Number.isFinite(value)) {
+      return 0.5;
+    }
+    return Math.min(0.999999, Math.max(0, value));
+  }
+
+  function now(): number {
+    return Date.now();
+  }
+
+  function describeError(error: unknown, fallback: string): string {
+    const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    const clean = resolved.redactor.redactString(raw.trim());
+    return truncateChars(clean.length > 0 ? clean : fallback, 240);
+  }
+
+  function currentCapabilities(): Capability[] {
+    const combined = new Set<Capability>(resolved.capabilities);
+    for (const record of extensions.values()) {
+      for (const capability of record.extension.capabilities ?? []) {
+        if ((CAPABILITIES as readonly string[]).includes(capability)) {
+          combined.add(capability);
+        }
+      }
+    }
+    return Array.from(combined);
+  }
+
+  // ---- serialization / redaction of payloads ----
+  function serializeArg(value: unknown): ReturnType<typeof safeSerialize> {
+    return safeSerialize(value, { redactor: resolved.redactor });
+  }
+
+  function sanitizeLogPayload(input: {
+    level?: LogLevel;
+    message: string;
+    source?: string;
+    args?: unknown[];
+    stack?: string;
+  }): LogEntryPayload {
+    const level = input.level ?? "info";
+    const rawMessage =
+      typeof input.message === "string" ? input.message : String(input.message ?? "");
+    const redactedMessage = resolved.redactor.redactString(rawMessage);
+    const message = truncateChars(
+      redactedMessage.length > 0 ? redactedMessage : "(empty log message)",
+      MAX_MESSAGE_TEXT,
+    );
+    const payload: LogEntryPayload = { level, message };
+    if (typeof input.source === "string" && input.source.trim().length > 0) {
+      payload.source = truncateChars(resolved.redactor.redactString(input.source), MAX_SOURCE_TEXT);
+    }
+    if (input.stack) {
+      payload.stack = truncateChars(resolved.redactor.redactString(input.stack), MAX_MESSAGE_TEXT);
+    }
+    if (input.args && input.args.length > 0) {
+      payload.args = input.args.slice(0, 20).map(serializeArg);
+      // Re-check after serialization in case nested structures expanded.
+      if (payload.args.length > 20) {
+        payload.args = payload.args.slice(0, 20);
+      }
+    }
+    return payload;
+  }
+
+  function buildEvent(type: "log.entry", payload: LogEntryPayload): Event;
+  function buildEvent(type: "device.info", payload: DeviceInfoPayload): Event;
+  function buildEvent(
+    type: "log.entry" | "device.info",
+    payload: LogEntryPayload | DeviceInfoPayload,
+  ): Event {
+    if (type === "log.entry") {
+      return {
+        id: nextId("evt"),
+        type: "log.entry",
+        timestamp: now(),
+        payload: payload as LogEntryPayload,
+      };
+    }
+    return {
+      id: nextId("evt"),
+      type: "device.info",
+      timestamp: now(),
+      payload: payload as DeviceInfoPayload,
+    };
+  }
+
+  function sanitizeDeviceInfo(payload: DeviceInfoPayload): DeviceInfoPayload {
+    const result: DeviceInfoPayload = {};
+    const fields: ReadonlyArray<[keyof DeviceInfoPayload, number]> = [
+      ["appName", 128],
+      ["appVersion", 64],
+      ["platform", 32],
+      ["deviceName", 128],
+      ["osVersion", 64],
+      ["runtimeVersion", 64],
+    ];
+    for (const [key, max] of fields) {
+      const value = payload[key];
+      if (typeof value === "string" && value.length > 0) {
+        result[key] = truncateChars(resolved.redactor.redactString(value), max);
+      }
+    }
+    return result;
+  }
+
+  // ---- queue ----
+  function updateQueueStatus(): void {
+    updateStatus({
+      queueSize: queue.length,
+      queueBytes,
+      droppedEvents: droppedTotal,
+    });
+  }
+
+  function pruneExpired(at: number): void {
+    let changed = false;
+    while (queue.length > 0) {
+      const front = queue[0];
+      if (!front || at - front.enqueuedAt <= resolved.queue.maxAgeMs) {
+        break;
+      }
+      queue.shift();
+      queueBytes -= front.bytes;
+      droppedTotal += 1;
+      pendingDropped += 1;
+      changed = true;
+    }
+    if (changed) {
+      updateQueueStatus();
+    }
+  }
+
+  function enqueueEvent(event: Event): string | null {
+    if (!enabled) {
+      return null;
+    }
+    const bytes = utf8ByteLength(JSON.stringify(event));
+    const at = now();
+    pruneExpired(at);
+    queue.push({ event, bytes, enqueuedAt: at });
+    queueBytes += bytes;
+    while (queue.length > resolved.queue.maxEvents || queueBytes > resolved.queue.maxBytes) {
+      const removed = queue.shift();
+      if (!removed) {
+        break;
+      }
+      queueBytes -= removed.bytes;
+      droppedTotal += 1;
+      pendingDropped += 1;
+    }
+    updateQueueStatus();
+    if (currentStatus.state === "connected") {
+      if (queue.length >= resolved.batching.maxEvents || queueBytes >= resolved.batching.maxBytes) {
+        flushAvailableBatches();
+      } else {
+        scheduleFlush(resolved.batching.intervalMs);
+      }
+    }
+    return event.id;
+  }
+
+  function scheduleFlush(delayMs: number): void {
+    if (!enabled || currentStatus.state !== "connected" || flushTimer !== null) {
+      return;
+    }
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      if (currentStatus.state === "connected") {
+        flushAvailableBatches();
+      }
+    }, delayMs);
+  }
+
+  function flushAvailableBatches(): void {
+    const activeTransport = transport;
+    if (!enabled || currentStatus.state !== "connected" || !activeTransport) {
+      return;
+    }
+    pruneExpired(now());
+    if (queue.length === 0 && pendingDropped === 0) {
+      return;
+    }
+    const batchLimit = 20;
+    for (let batchIndex = 0; batchIndex < batchLimit; batchIndex += 1) {
+      if (queue.length === 0 && pendingDropped === 0) {
+        break;
+      }
+      const selected: QueuedEvent[] = [];
+      let selectedBytes = 0;
+      let batchDropped = pendingDropped;
+
+      while (queue.length > 0) {
+        const next = queue[0];
+        if (!next) {
+          break;
+        }
+        if (selected.length >= resolved.batching.maxEvents) {
+          break;
+        }
+        if (selected.length > 0 && selectedBytes + next.bytes > resolved.batching.maxBytes) {
+          break;
+        }
+        if (next.bytes > MAX_BATCH_BYTES) {
+          queue.shift();
+          queueBytes -= next.bytes;
+          droppedTotal += 1;
+          batchDropped += 1;
+          continue;
+        }
+        selected.push(next);
+        selectedBytes += next.bytes;
+        queue.shift();
+        queueBytes -= next.bytes;
+      }
+
+      if (selected.length === 0 && batchDropped === 0) {
+        break;
+      }
+
+      seq += 1;
+      const message: ClientMessage = {
+        v: PROTOCOL_VERSION,
+        type: "event.batch",
+        id: nextId("batch"),
+        timestamp: now(),
+        payload: {
+          seq,
+          dropped: batchDropped,
+          events: selected.map((item) => item.event),
+        },
+      };
+      let encoded: string;
+      try {
+        encoded = serializeClientMessage(message);
+      } catch {
+        restoreBatch(selected, batchDropped);
+        break;
+      }
+      if (utf8ByteLength(encoded) > MAX_FRAME_BYTES) {
+        // Defensive: a batch that cannot fit a frame is dropped as a whole and
+        // accounted for, rather than sending an oversized frame.
+        droppedTotal += selected.length;
+        batchDropped += selected.length;
+        updateQueueStatus();
+        continue;
+      }
+      try {
+        activeTransport.send(encoded);
+        pendingDropped = 0;
+      } catch (error) {
+        restoreBatch(selected, batchDropped);
+        handleTransportFailure(error);
+        return;
+      }
+      updateQueueStatus();
+    }
+    if (queue.length > 0 || pendingDropped > 0) {
+      scheduleFlush(resolved.batching.intervalMs);
+    }
+  }
+
+  function restoreBatch(selected: QueuedEvent[], dropped: number): void {
+    for (let index = selected.length - 1; index >= 0; index -= 1) {
+      const item = selected[index];
+      if (!item) {
+        continue;
+      }
+      queue.unshift(item);
+      queueBytes += item.bytes;
+    }
+    pendingDropped = dropped;
+    updateQueueStatus();
+  }
+
+  // ---- logging ----
+  function pushLogEntry(input: LogEntryInput): void {
+    if (!enabled) {
+      return;
+    }
+    const payload = sanitizeLogPayload(input);
+    enqueueEvent(buildEvent("log.entry", payload));
+  }
+
+  function log(level: LogLevel, message: string, ...args: unknown[]): void {
+    if (!enabled) {
+      return;
+    }
+    let stack: string | undefined;
+    if (level === "error") {
+      try {
+        stack = new Error(message).stack;
+      } catch {
+        stack = undefined;
+      }
+    }
+    pushLogEntry({ level, message, args, stack });
+  }
+
+  // ---- heartbeat ----
+  function scheduleHeartbeat(): void {
+    heartbeatTimer = clearTimer(heartbeatTimer);
+    if (!enabled || currentStatus.state !== "connected" || !transport) {
+      return;
+    }
+    const negotiation = currentStatus.server;
+    if (!negotiation) {
+      return;
+    }
+    const interval = Math.min(
+      MAX_HEARTBEAT_TIMER_MS,
+      Math.max(1000, negotiation.heartbeatIntervalMs),
+    );
+    heartbeatTimer = setTimeout(() => {
+      heartbeatTimer = null;
+      if (currentStatus.state !== "connected" || !transport) {
+        return;
+      }
+      const timeout = Math.max(2000, negotiation.heartbeatTimeoutMs);
+      if (now() - lastServerMessageAt >= timeout) {
+        forceTransportFailure(transport, generation, "Server heartbeat timed out.", "retry");
+        return;
+      }
+      const ping: ClientMessage = {
+        v: PROTOCOL_VERSION,
+        type: "control.ping",
+        id: nextId("ping"),
+        timestamp: now(),
+        payload: { nonce: `hb-${++messageCounter}` },
+      };
+      try {
+        transport.send(serializeClientMessage(ping));
+      } catch (error) {
+        forceTransportFailure(
+          transport,
+          generation,
+          describeError(error, "Heartbeat failed."),
+          "retry",
+        );
+        return;
+      }
+      scheduleHeartbeat();
+    }, interval);
+  }
+
+  // ---- connection lifecycle ----
+  type ReconnectKind = "retry" | "terminal";
+
+  function detachTransport(target: Transport | null): void {
+    if (!target) {
+      return;
+    }
+    target.onOpen = undefined;
+    target.onMessage = undefined;
+    target.onClose = undefined;
+    target.onError = undefined;
+    try {
+      target.close(1000, "client closing");
+    } catch {
+      // Ignore close failures on already closed transports.
+    }
+  }
+
+  function rejectPendingConnect(error: Error): void {
+    if (pendingConnect) {
+      const pending = pendingConnect;
+      pendingConnect = null;
+      pending.reject(error);
+    }
+  }
+
+  function resolvePendingConnect(): void {
+    if (pendingConnect) {
+      const pending = pendingConnect;
+      pendingConnect = null;
+      pending.resolve();
+    }
+  }
+
+  function failTerminal(
+    message: string,
+    code: RejectionCode | null,
+    state: "rejected" | "error",
+    clearQueue: boolean,
+  ): void {
+    clearAllTimers();
+    const oldTransport = transport;
+    transport = null;
+    detachTransport(oldTransport);
+    generation += 1;
+    if (clearQueue) {
+      queue = [];
+      queueBytes = 0;
+      pendingDropped = 0;
+    }
+    updateStatus({
+      state,
+      sessionId: null,
+      attempt: 0,
+      lastError: message,
+      lastRejectionCode: code,
+      reconnectDelayMs: null,
+      server: null,
+      queueSize: queue.length,
+      queueBytes,
+      droppedEvents: droppedTotal,
+    });
+    rejectPendingConnect(new ReactoCrownError(message, code));
+  }
+
+  function computeReconnectDelay(nextAttempt: number): number {
+    const { minDelayMs, maxDelayMs, jitter } = resolved.reconnect;
+    const exponential = Math.min(maxDelayMs, minDelayMs * 2 ** Math.max(0, nextAttempt - 1));
+    const factor = 1 - jitter + clampRandom() * jitter;
+    return Math.max(0, Math.round(exponential * factor));
+  }
+
+  function handleConnectionLost(message: string): void {
+    if (manualDisconnect) {
+      return;
+    }
+    const wasTerminal = currentStatus.state === "rejected" || currentStatus.state === "error";
+    if (wasTerminal) {
+      return;
+    }
+    clearTimer(flushTimer);
+    flushTimer = null;
+    heartbeatTimer = clearTimer(heartbeatTimer);
+    handshakeTimer = clearTimer(handshakeTimer);
+    const oldTransport = transport;
+    transport = null;
+    detachTransport(oldTransport);
+    generation += 1;
+
+    const wasConnected = currentStatus.state === "connected";
+    let nextAttempt: number;
+    let delayIndex: number;
+    if (wasConnected) {
+      nextAttempt = 1;
+      delayIndex = 1;
+    } else {
+      const current = Math.max(1, attempt);
+      if (!resolved.reconnect.enabled || current >= resolved.reconnect.maxAttempts) {
+        updateStatus({
+          state: "error",
+          sessionId: null,
+          attempt: 0,
+          lastError: message,
+          lastRejectionCode: null,
+          reconnectDelayMs: null,
+          server: null,
+        });
+        rejectPendingConnect(new ReactoCrownError(message));
+        return;
+      }
+      nextAttempt = current + 1;
+      delayIndex = current;
+    }
+    if (!resolved.reconnect.enabled) {
+      updateStatus({
+        state: "error",
+        sessionId: null,
+        attempt: 0,
+        lastError: message,
+        lastRejectionCode: null,
+        reconnectDelayMs: null,
+        server: null,
+      });
+      rejectPendingConnect(new ReactoCrownError(message));
+      return;
+    }
+    attempt = nextAttempt;
+    reconnecting = true;
+    const delay = computeReconnectDelay(delayIndex);
+    updateStatus({
+      state: "reconnecting",
+      sessionId: null,
+      attempt: nextAttempt,
+      lastError: message,
+      lastRejectionCode: null,
+      reconnectDelayMs: delay,
+      server: null,
+    });
+    reconnectTimer = clearTimer(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!manualDisconnect && enabled) {
+        startAttempt();
+      }
+    }, delay);
+  }
+
+  function handleTransportFailure(error: unknown): void {
+    const message = describeError(error, "Connection failed.");
+    if (transport) {
+      forceTransportFailure(transport, generation, message, "retry");
+    } else {
+      handleConnectionLost(message);
+    }
+  }
+
+  function forceTransportFailure(
+    target: Transport,
+    expectedGeneration: number,
+    message: string,
+    kind: ReconnectKind,
+  ): void {
+    if (target !== transport || expectedGeneration !== generation) {
+      return;
+    }
+    if (kind === "terminal") {
+      failTerminal(message, null, "error", false);
+      return;
+    }
+    transport = null;
+    detachTransport(target);
+    handleConnectionLost(message);
+  }
+
+  function handleServerMessage(data: string): void {
+    lastServerMessageAt = now();
+    let message: ServerMessage;
+    try {
+      message = parseServerMessage(data);
+    } catch {
+      failTerminal("Server sent a message that does not match protocol v1.", null, "error", false);
+      return;
+    }
+    switch (message.type) {
+      case "control.welcome": {
+        handshakeTimer = clearTimer(handshakeTimer);
+        const payload = message.payload;
+        seq = 0;
+        attempt = 0;
+        reconnecting = false;
+        const negotiation: ServerNegotiation = {
+          name: payload.server.name,
+          version: payload.server.version,
+          heartbeatIntervalMs: payload.heartbeatIntervalMs,
+          heartbeatTimeoutMs: payload.heartbeatTimeoutMs,
+          maxFrameBytes: payload.maxFrameBytes,
+          maxBatchEvents: payload.maxBatchEvents,
+          maxQueueEvents: payload.maxQueueEvents,
+          capabilities: [...payload.capabilities],
+        };
+        lastServerMessageAt = now();
+        updateStatus({
+          state: "connected",
+          sessionId: payload.sessionId,
+          attempt: 0,
+          lastError: null,
+          lastRejectionCode: null,
+          reconnectDelayMs: null,
+          server: negotiation,
+        });
+        resolvePendingConnect();
+        flushAvailableBatches();
+        scheduleHeartbeat();
+        break;
+      }
+      case "control.ack":
+      case "control.pong":
+        break;
+      case "control.rejected": {
+        const payload = message.payload;
+        failTerminal(payload.message, payload.code, "rejected", true);
+        break;
+      }
+    }
+  }
+
+  function startAttempt(): void {
+    if (!enabled || manualDisconnect) {
+      return;
+    }
+    if (resolved.token.trim().length === 0) {
+      failTerminal(
+        "A pairing credential is required. Copy the development credential from ReactoCrown.",
+        "invalid_handshake",
+        "rejected",
+        false,
+      );
+      return;
+    }
+    clearTimer(reconnectTimer);
+    reconnectTimer = null;
+    clearTimer(handshakeTimer);
+    handshakeTimer = null;
+    clearTimer(flushTimer);
+    flushTimer = null;
+    heartbeatTimer = clearTimer(heartbeatTimer);
+
+    const oldTransport = transport;
+    transport = null;
+    detachTransport(oldTransport);
+
+    generation += 1;
+    const attemptGeneration = generation;
+    if (attempt < 1) {
+      attempt = 1;
+    }
+    updateStatus({
+      state: reconnecting ? "reconnecting" : "connecting",
+      sessionId: null,
+      attempt,
+      lastError: null,
+      lastRejectionCode: null,
+      reconnectDelayMs: null,
+      server: null,
+    });
+
+    let nextTransport: Transport;
+    try {
+      nextTransport = resolved.transportFactory(resolved.url);
+    } catch (error) {
+      handleConnectionLost(describeError(error, "Could not create the WebSocket transport."));
+      return;
+    }
+    transport = nextTransport;
+
+    nextTransport.onOpen = () => {
+      if (nextTransport !== transport || attemptGeneration !== generation) {
+        return;
+      }
+      updateStatus({
+        state: reconnecting ? "reconnecting" : "authenticating",
+        attempt,
+      });
+      const hello: ClientMessage = {
+        v: PROTOCOL_VERSION,
+        type: "control.hello",
+        id: nextId("hello"),
+        timestamp: now(),
+        payload: {
+          protocolVersion: PROTOCOL_VERSION,
+          client: { ...resolved.clientInfo },
+          capabilities: currentCapabilities(),
+          pairingToken: resolved.token,
+        },
+      };
+      try {
+        nextTransport.send(serializeClientMessage(hello));
+      } catch (error) {
+        forceTransportFailure(
+          nextTransport,
+          attemptGeneration,
+          describeError(error, "Could not send the handshake."),
+          "retry",
+        );
+        return;
+      }
+      handshakeTimer = setTimeout(() => {
+        handshakeTimer = null;
+        if (nextTransport === transport && attemptGeneration === generation) {
+          forceTransportFailure(nextTransport, attemptGeneration, "Handshake timed out.", "retry");
+        }
+      }, resolved.handshakeTimeoutMs);
+    };
+
+    nextTransport.onMessage = (data) => {
+      if (nextTransport !== transport || attemptGeneration !== generation) {
+        return;
+      }
+      if (typeof data !== "string") {
+        failTerminal("Server sent a non-text frame.", null, "error", false);
+        return;
+      }
+      handleServerMessage(data);
+    };
+
+    nextTransport.onClose = (event) => {
+      if (nextTransport !== transport || attemptGeneration !== generation) {
+        return;
+      }
+      const reason =
+        event.reason && event.reason.length > 0
+          ? resolved.redactor.redactString(event.reason)
+          : event.code === 1000
+            ? "Connection closed."
+            : `Connection closed (code ${event.code}).`;
+      handleConnectionLost(truncateChars(reason, 240));
+    };
+
+    nextTransport.onError = (error) => {
+      if (nextTransport !== transport || attemptGeneration !== generation) {
+        return;
+      }
+      forceTransportFailure(
+        nextTransport,
+        attemptGeneration,
+        describeError(error, "Connection failed."),
+        "retry",
+      );
+    };
+
+    try {
+      nextTransport.connect();
+    } catch (error) {
+      forceTransportFailure(
+        nextTransport,
+        attemptGeneration,
+        describeError(error, "Connection failed."),
+        "retry",
+      );
+    }
+  }
+
+  function connect(): Promise<void> {
+    if (!enabled) {
+      return Promise.resolve();
+    }
+    if (currentStatus.state === "connected") {
+      return Promise.resolve();
+    }
+    if (pendingConnect) {
+      return pendingConnect.promise;
+    }
+    manualDisconnect = false;
+    attempt = 0;
+    reconnecting = false;
+    const pending = deferred<void>();
+    pendingConnect = pending;
+    clearTimer(reconnectTimer);
+    reconnectTimer = null;
+    startAttempt();
+    return pending.promise;
+  }
+
+  function disconnect(): void {
+    manualDisconnect = true;
+    clearAllTimers();
+    const oldTransport = transport;
+    transport = null;
+    detachTransport(oldTransport);
+    generation += 1;
+    attempt = 0;
+    reconnecting = false;
+    queue = [];
+    queueBytes = 0;
+    pendingDropped = 0;
+    updateStatus({
+      state: enabled ? "disconnected" : "disabled",
+      sessionId: null,
+      attempt: 0,
+      lastError: null,
+      lastRejectionCode: null,
+      reconnectDelayMs: null,
+      server: null,
+      queueSize: 0,
+      queueBytes: 0,
+    });
+    rejectPendingConnect(new ReactoCrownError("Disconnected."));
+  }
+
+  function flush(): Promise<void> {
+    if (!enabled) {
+      return Promise.resolve();
+    }
+    flushAvailableBatches();
+    return Promise.resolve();
+  }
+
+  function subscribe(listener: (status: ReactoCrownStatus) => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function createExtensionContext(): ExtensionContext {
+    return {
+      clientInfo: { ...resolved.clientInfo },
+      get capabilities() {
+        return currentCapabilities();
+      },
+      status: () => cloneStatus(currentStatus),
+      publish: (event) => {
+        if (!enabled) {
+          return null;
+        }
+        if (event.type === "log.entry") {
+          const payload = sanitizeLogPayload(event.payload);
+          return enqueueEvent(buildEvent("log.entry", payload));
+        }
+        const payload = sanitizeDeviceInfo(event.payload);
+        return enqueueEvent(buildEvent("device.info", payload));
+      },
+      info: (message, ...args) => log("info", message, ...args),
+    };
+  }
+
+  function teardownExtension(name: string): void {
+    const record = extensions.get(name);
+    if (!record) {
+      return;
+    }
+    extensions.delete(name);
+    record.stopped = true;
+    try {
+      if (typeof record.teardown === "function") {
+        record.teardown();
+      } else if (record.extension.stop) {
+        void Promise.resolve(record.extension.stop()).catch(() => undefined);
+      }
+    } catch {
+      // Extension teardown errors are isolated from the SDK.
+    }
+  }
+
+  function use(extension: ReactoCrownExtension): () => void {
+    if (!enabled) {
+      return () => undefined;
+    }
+    if (!extension || typeof extension.name !== "string" || extension.name.trim().length === 0) {
+      throw new Error("A ReactoCrown extension requires a non-empty name.");
+    }
+    if (extensions.has(extension.name)) {
+      throw new Error(`Extension "${extension.name}" is already registered.`);
+    }
+    const record: ExtensionRecord = { extension, stopped: false };
+    extensions.set(extension.name, record);
+    const context = createExtensionContext();
+    try {
+      const result = extension.start?.(context);
+      if (result && typeof (result as Promise<unknown>).then === "function") {
+        void (result as Promise<void | (() => void)>)
+          .then((teardown) => {
+            if (record.stopped) {
+              if (typeof teardown === "function") {
+                try {
+                  teardown();
+                } catch {
+                  // Isolated teardown.
+                }
+              }
+            } else if (typeof teardown === "function") {
+              record.teardown = teardown;
+            }
+          })
+          .catch(() => undefined);
+      } else if (typeof result === "function") {
+        record.teardown = result;
+      }
+    } catch {
+      extensions.delete(extension.name);
+      return () => undefined;
+    }
+    return () => {
+      teardownExtension(extension.name);
+    };
+  }
+
+  const client: ReactoCrownClient = {
+    get status() {
+      return cloneStatus(currentStatus);
+    },
+    connect,
+    disconnect,
+    use,
+    flush,
+    subscribe,
+    log,
+    logEntry: pushLogEntry,
+    trace: (message, ...args) => log("trace", message, ...args),
+    debug: (message, ...args) => log("debug", message, ...args),
+    info: (message, ...args) => log("info", message, ...args),
+    warn: (message, ...args) => log("warning", message, ...args),
+    error: (message, ...args) => log("error", message, ...args),
+  };
+
+  return client;
+}

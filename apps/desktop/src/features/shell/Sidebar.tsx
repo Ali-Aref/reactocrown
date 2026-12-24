@@ -3,8 +3,10 @@ import type { MouseEvent } from "react";
 import { NAV_GROUPS, routeHref, type RouteId } from "@/app/navigation";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
-import { StatusDot } from "@/components/StatusDot";
+import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useConnectionStore } from "@/features/connection/connection-store";
+import type { ServerStatus } from "@/features/connection/connection-types";
 import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { modShortcut } from "@/lib/platform";
 import { cn } from "@/lib/utils";
@@ -14,16 +16,90 @@ const NAV_COUNTS: Partial<Record<RouteId, number>> = {
   "network-requests": DEMO_REQUESTS.length,
 };
 
-function ServerStatusBlock({ port }: { port: number }) {
+interface ServerStatusView {
+  tone: StatusDotTone;
+  label: string;
+  detail: string;
+  tooltip: string;
+}
+
+function serverStatusView(
+  mode: ReturnType<typeof useConnectionStore.getState>["mode"],
+  status: ServerStatus | null,
+  preferredPort: number,
+): ServerStatusView {
+  if (mode === "preview") {
+    return {
+      tone: "muted",
+      label: "Desktop app required",
+      detail: `Port ${preferredPort} · browser preview`,
+      tooltip: `Server: desktop app required · Port ${preferredPort}`,
+    };
+  }
+  if (mode === "error") {
+    return {
+      tone: "error",
+      label: "Bridge unavailable",
+      detail: `Port ${preferredPort} · no listener`,
+      tooltip: `Server bridge unavailable · Port ${preferredPort}`,
+    };
+  }
+  if (!status || mode === "idle" || mode === "initializing") {
+    return {
+      tone: "warning",
+      label: "Server starting",
+      detail: `Port ${preferredPort} · binding loopback`,
+      tooltip: `Server starting · Port ${preferredPort}`,
+    };
+  }
+  switch (status.state) {
+    case "running":
+      return {
+        tone: "success",
+        label: "Server running",
+        detail: `Port ${status.port} · ${status.connectedDevices} live device${status.connectedDevices === 1 ? "" : "s"}`,
+        tooltip: `Server running · Port ${status.port} · ${status.connectedDevices} live`,
+      };
+    case "port_in_use":
+      return {
+        tone: "error",
+        label: "Port in use",
+        detail: `Port ${status.port} · pick another port`,
+        tooltip: `Port ${status.port} in use`,
+      };
+    case "stopped":
+      return {
+        tone: "muted",
+        label: "Server stopped",
+        detail: `Port ${status.port} · 0 live devices`,
+        tooltip: `Server stopped · Port ${status.port}`,
+      };
+    case "error":
+      return {
+        tone: "error",
+        label: "Server error",
+        detail: `Port ${status.port} · check connection`,
+        tooltip: `Server error · Port ${status.port}`,
+      };
+  }
+}
+
+function ServerStatusBlock({ view }: { view: ServerStatusView }) {
+  const labelColor =
+    view.tone === "success"
+      ? "text-success"
+      : view.tone === "error"
+        ? "text-error"
+        : view.tone === "warning"
+          ? "text-warning"
+          : "text-secondary";
   return (
     <div className="flex shrink-0 flex-col gap-1 border-t border-border px-3 py-3">
       <div className="flex items-center gap-1.5">
-        <StatusDot tone="warning" />
-        <span className="font-mono text-[11px] leading-4 text-secondary">Server not started</span>
+        <StatusDot tone={view.tone} />
+        <span className={cn("font-mono text-[11px] leading-4", labelColor)}>{view.label}</span>
       </div>
-      <span className="font-mono text-[11px] leading-4 text-muted">
-        Port {port} · 0 live devices
-      </span>
+      <span className="font-mono text-[11px] leading-4 text-muted">{view.detail}</span>
     </div>
   );
 }
@@ -34,6 +110,19 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
   const updatePreferences = usePreferencesStore((state) => state.update);
   const activeRoute = useRouteStore((state) => state.route);
   const navigate = useRouteStore((state) => state.navigate);
+  const connectionMode = useConnectionStore((state) => state.mode);
+  const serverStatus = useConnectionStore((state) => state.status);
+  const serverView = serverStatusView(connectionMode, serverStatus, port);
+  const activeDevice =
+    serverStatus?.devices.find((device) => device.status === "connected") ?? null;
+  const workspaceLabel = activeDevice ? "Live connection" : "Demo workspace";
+  const deviceTitle = activeDevice ? activeDevice.name : "Demo device";
+  const deviceSubtitle = activeDevice
+    ? `${activeDevice.appName ?? "App not reported"} · ${activeDevice.platform ?? "Device"}`
+    : "Ledger Lantern (Demo) · Android";
+  const deviceTooltip = activeDevice
+    ? `Devices & connection · ${activeDevice.name} (live)`
+    : "Devices & connection · Demo fixture";
 
   const handleNavClick = (event: MouseEvent<HTMLAnchorElement>, routeId: RouteId) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -49,7 +138,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
         aria-label="Primary navigation"
         className="flex h-full min-h-0 w-[52px] shrink-0 flex-col items-center border-r border-border bg-sidebar px-2 py-2"
       >
-        <Tooltip side="right" content="Devices & connection · Demo fixture">
+        <Tooltip side="right" content={deviceTooltip}>
           <button
             type="button"
             onClick={onOpenDevices}
@@ -102,9 +191,14 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
           ))}
         </nav>
         <div className="mt-auto flex shrink-0 flex-col items-center gap-1 pt-2">
-          <Tooltip side="right" content={`Server not started · Port ${port}`}>
-            <span className="flex size-8 items-center justify-center rounded-[4px] text-muted">
-              <StatusDot tone="warning" />
+          <Tooltip side="right" content={serverView.tooltip}>
+            <span
+              role="status"
+              tabIndex={0}
+              aria-label={serverView.tooltip}
+              className="flex size-8 items-center justify-center rounded-[4px] text-muted outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <StatusDot tone={serverView.tone} />
             </span>
           </Tooltip>
           <Tooltip side="right" content={`Expand sidebar · ${modShortcut("B")}`}>
@@ -130,7 +224,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
       <div className="flex shrink-0 flex-col gap-2 border-b border-border p-3">
         <div className="flex h-[18px] items-center justify-between">
           <span className="px-0.5 font-sans text-[10px] font-medium uppercase leading-[14px] tracking-[0.07em] text-muted">
-            Demo workspace
+            {workspaceLabel}
           </span>
           <Tooltip side="right" content={`Collapse sidebar · ${modShortcut("B")}`}>
             <button
@@ -147,7 +241,11 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
           type="button"
           onClick={onOpenDevices}
           aria-label="Open devices and connection"
-          title="Demo fixture device · fictional data"
+          title={
+            activeDevice
+              ? `Live device · ${activeDevice.name}`
+              : "Demo fixture device · fictional data"
+          }
           className="flex h-[46px] w-full items-center gap-2 rounded-[4px] border border-border bg-surface px-2 text-left transition-colors duration-150 hover:border-border-strong hover:bg-surface-elevated"
         >
           <span className="grid size-[26px] shrink-0 place-items-center rounded-[4px] bg-primary-muted text-primary">
@@ -155,10 +253,10 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
           </span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[13px] font-semibold leading-5 text-foreground">
-              Demo device
+              {deviceTitle}
             </span>
             <span className="block truncate text-[11px] leading-4 text-muted">
-              Ledger Lantern (Demo) · Android
+              {deviceSubtitle}
             </span>
           </span>
           <ChevronDown aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
@@ -228,7 +326,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
         ))}
       </nav>
 
-      <ServerStatusBlock port={port} />
+      <ServerStatusBlock view={serverView} />
     </aside>
   );
 }

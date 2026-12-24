@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "control.hello",
+  "id": "hello-002",
+  "timestamp": 1766544000000,
+  "payload": {
+    "protocolVersion": 1,
+    "client": {
+      "name": "synthetic-client",
+      "version": "0.1.0"
+    },
+    "capabilities": [],
+    "pairingToken": "rc_test"
+  }
+}
