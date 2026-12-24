@@ -41,6 +41,14 @@ export interface ConnectingClient {
   startedAtMs: number;
 }
 
+export interface StorageHealth {
+  ok: boolean;
+  error: string | null;
+  droppedWrites: number;
+  writeBatches: number;
+  logEventsWritten: number;
+}
+
 export interface ServerStatus {
   state: ServerState;
   port: number;
@@ -60,6 +68,7 @@ export interface ServerStatus {
   lastFailure: LiveHandshakeFailure | null;
   connecting: ConnectingClient | null;
   lastEventAtMs: number | null;
+  storage: StorageHealth | null;
 }
 
 export interface LiveLogPreview {

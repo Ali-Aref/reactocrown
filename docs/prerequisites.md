@@ -102,3 +102,10 @@ pnpm test                 # desktop UI + SDK packages + Rust workspace tests
 pnpm test:contracts       # shared protocol fixtures in TS and Rust
 pnpm test:integration     # builds dev_server and runs the real TS SDK over WebSocket
 ```
+
+## Database
+
+ReactoCrown uses bundled SQLite through `rusqlite`, compiled by the Rust
+toolchain, so no system SQLite package is required. A working C compiler
+(included with the Rust C toolchain setup above) is needed. No separate
+database service runs.

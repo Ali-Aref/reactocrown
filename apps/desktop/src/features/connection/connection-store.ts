@@ -25,6 +25,7 @@ interface ConnectionState {
   liveLogs: LiveLogPreview[];
   receivedLiveLogs: number;
   lostLiveLogs: number;
+  liveLogRevision: number;
   bridgeError: string | null;
   initialize: () => Promise<void>;
   refreshStatus: () => Promise<void>;
@@ -53,6 +54,7 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
   liveLogs: [],
   receivedLiveLogs: 0,
   lostLiveLogs: 0,
+  liveLogRevision: 0,
   bridgeError: null,
 
   initialize: async () => {
@@ -68,14 +70,15 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
 
     const handleUpdate = (update: LiveUpdate) => {
       if (update.kind === "snapshot") {
-        set({
+        set((state) => ({
           mode: "desktop",
           status: update.status,
           liveLogs: update.events.slice(-MAX_LIVE_PREVIEW_LOGS),
           receivedLiveLogs: update.status.totalEvents,
           lostLiveLogs: 0,
+          liveLogRevision: state.liveLogRevision + 1,
           bridgeError: null,
-        });
+        }));
         return;
       }
       if (update.kind === "status") {
@@ -86,6 +89,7 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
         liveLogs: appendLiveLogs(state.liveLogs, update.events),
         receivedLiveLogs: state.receivedLiveLogs + update.events.length + update.dropped,
         lostLiveLogs: state.lostLiveLogs + update.dropped,
+        liveLogRevision: state.liveLogRevision + 1,
       }));
     };
 
@@ -195,6 +199,7 @@ export function resetConnectionStoreForTests(): void {
     liveLogs: [],
     receivedLiveLogs: 0,
     lostLiveLogs: 0,
+    liveLogRevision: 0,
     bridgeError: null,
   });
 }

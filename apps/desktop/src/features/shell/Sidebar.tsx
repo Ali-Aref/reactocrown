@@ -6,6 +6,7 @@ import { useRouteStore } from "@/app/router";
 import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import type { ServerStatus } from "@/features/connection/connection-types";
 import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { modShortcut } from "@/lib/platform";
@@ -115,14 +116,33 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
   const serverView = serverStatusView(connectionMode, serverStatus, port);
   const activeDevice =
     serverStatus?.devices.find((device) => device.status === "connected") ?? null;
-  const workspaceLabel = activeDevice ? "Live connection" : "Demo workspace";
-  const deviceTitle = activeDevice ? activeDevice.name : "Demo device";
+  const logsContext = useLogsSelectionStore((state) => state.context);
+  const storedContext = logsContext && !logsContext.isDemo ? logsContext : null;
+  const workspaceLabel = activeDevice
+    ? "Live connection"
+    : storedContext
+      ? storedContext.isLive
+        ? "Live connection"
+        : "Stored session"
+      : "Demo workspace";
+  const deviceTitle = activeDevice
+    ? activeDevice.name
+    : storedContext
+      ? (storedContext.appName ?? "Stored session")
+      : "Demo device";
   const deviceSubtitle = activeDevice
     ? `${activeDevice.appName ?? "App not reported"} · ${activeDevice.platform ?? "Device"}`
-    : "Ledger Lantern (Demo) · Android";
+    : storedContext
+      ? `${storedContext.deviceName ?? "Device not reported"} · ${
+          storedContext.platform ?? "platform not reported"
+        }${storedContext.isLive ? "" : " · read-only"}`
+      : "Ledger Lantern (Demo) · Android";
   const deviceTooltip = activeDevice
     ? `Devices & connection · ${activeDevice.name} (live)`
-    : "Devices & connection · Demo fixture";
+    : storedContext
+      ? `Stored log session · ${storedContext.sessionId}`
+      : "Devices & connection · Demo fixture";
+  const logsCount = logsContext?.logCount ?? DEMO_LOGS.length;
 
   const handleNavClick = (event: MouseEvent<HTMLAnchorElement>, routeId: RouteId) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -280,7 +300,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
             {group.routes.map((route) => {
               const Icon = route.icon;
               const isActive = route.id === activeRoute;
-              const count = NAV_COUNTS[route.id];
+              const count = route.id === "logs" ? logsCount : NAV_COUNTS[route.id];
               return (
                 <a
                   key={route.id}

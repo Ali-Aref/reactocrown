@@ -17,6 +17,12 @@ import {
   type RejectionCode,
   type ServerMessage,
 } from "@reactocrown/protocol";
+import {
+  consoleArgsToLog,
+  normalizeConsoleCaptureConfig,
+  registerConsoleCapture,
+  type ConsoleMethod,
+} from "./console";
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
 import { defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
@@ -50,6 +56,7 @@ interface ResolvedConfig {
   batching: BatchConfig;
   reconnect: ReconnectConfig;
   handshakeTimeoutMs: number;
+  consoleCapture: { enabled: boolean; levels: Set<ConsoleMethod> };
   random: () => number;
   transportFactory: (url: string) => Transport;
 }
@@ -169,8 +176,8 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
     capabilities,
     redactor,
     queue: {
-      maxEvents: clampNumber(config.queue?.maxEvents, 500, 1, 5000),
-      maxBytes: clampNumber(config.queue?.maxBytes, 512 * 1024, 1024, 4 * 1024 * 1024),
+      maxEvents: clampNumber(config.queue?.maxEvents, 500, 1, 20_000),
+      maxBytes: clampNumber(config.queue?.maxBytes, 512 * 1024, 1024, 16 * 1024 * 1024),
       maxAgeMs: clampNumber(config.queue?.maxAgeMs, 60_000, 1000, 24 * 60 * 60 * 1000),
     },
     batching: {
@@ -191,6 +198,7 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
       100,
       60_000,
     ),
+    consoleCapture: normalizeConsoleCaptureConfig(config.consoleCapture),
     random: config.random ?? Math.random,
     transportFactory: config.transportFactory ?? defaultTransportFactory,
   };
@@ -384,6 +392,11 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     return safeSerialize(value, { redactor: resolved.redactor });
   }
 
+  function boundedText(value: string, maxChars: number): string {
+    const markerLength = Array.from("…[truncated]").length;
+    return truncateChars(value, Math.max(1, maxChars - markerLength));
+  }
+
   function sanitizeLogPayload(input: {
     level?: LogLevel;
     message: string;
@@ -395,16 +408,16 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     const rawMessage =
       typeof input.message === "string" ? input.message : String(input.message ?? "");
     const redactedMessage = resolved.redactor.redactString(rawMessage);
-    const message = truncateChars(
+    const message = boundedText(
       redactedMessage.length > 0 ? redactedMessage : "(empty log message)",
       MAX_MESSAGE_TEXT,
     );
     const payload: LogEntryPayload = { level, message };
     if (typeof input.source === "string" && input.source.trim().length > 0) {
-      payload.source = truncateChars(resolved.redactor.redactString(input.source), MAX_SOURCE_TEXT);
+      payload.source = boundedText(resolved.redactor.redactString(input.source), MAX_SOURCE_TEXT);
     }
     if (input.stack) {
-      payload.stack = truncateChars(resolved.redactor.redactString(input.stack), MAX_MESSAGE_TEXT);
+      payload.stack = boundedText(resolved.redactor.redactString(input.stack), MAX_MESSAGE_TEXT);
     }
     if (input.args && input.args.length > 0) {
       payload.args = input.args.slice(0, 20).map(serializeArg);
@@ -736,6 +749,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     state: "rejected" | "error",
     clearQueue: boolean,
   ): void {
+    removeConsoleCapture();
     clearAllTimers();
     const oldTransport = transport;
     transport = null;
@@ -1058,6 +1072,27 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     }
   }
 
+  let consoleTeardown: (() => void) | null = null;
+
+  function installConsoleCapture(): void {
+    if (!resolved.consoleCapture.enabled || consoleTeardown) {
+      return;
+    }
+    consoleTeardown = registerConsoleCapture((method, args) => {
+      if (!resolved.consoleCapture.levels.has(method)) {
+        return;
+      }
+      pushLogEntry(consoleArgsToLog(method, args, resolved.redactor));
+    });
+  }
+
+  function removeConsoleCapture(): void {
+    if (consoleTeardown) {
+      consoleTeardown();
+      consoleTeardown = null;
+    }
+  }
+
   function connect(): Promise<void> {
     if (!enabled) {
       return Promise.resolve();
@@ -1071,6 +1106,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     manualDisconnect = false;
     attempt = 0;
     reconnecting = false;
+    installConsoleCapture();
     const pending = deferred<void>();
     pendingConnect = pending;
     clearTimer(reconnectTimer);
@@ -1081,6 +1117,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   function disconnect(): void {
     manualDisconnect = true;
+    removeConsoleCapture();
     clearAllTimers();
     const oldTransport = transport;
     transport = null;
@@ -1202,6 +1239,8 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       teardownExtension(extension.name);
     };
   }
+
+  installConsoleCapture();
 
   const client: ReactoCrownClient = {
     get status() {

@@ -1,4 +1,4 @@
-# Desktop shell architecture (Sprint 02)
+# Desktop shell architecture (through Sprint 03)
 
 ## Runtime shape
 
@@ -6,15 +6,20 @@
 Tauri window (native OS WebView)
   └── React 19 + TypeScript + Vite UI
         ├── Zustand stores: preferences, route, toasts, connection state
+        ├── TanStack Query (bounded caches) + TanStack Virtual log list
         ├── Radix primitives + local shadcn-style components
         └── Tauri commands + Channel<LiveUpdate>
               ├── load_preferences / save_preferences
-              └── get_server_status / start_server / stop_server /
-                  rotate_pairing_token / disconnect_device / subscribe_live
+              ├── get_server_status / start_server / stop_server /
+              │   rotate_pairing_token / disconnect_device / subscribe_live
+              └── list_log_sessions / query_logs / get_log_detail /
+                  clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
-                          ├── crates/core: pairing, sessions, bounded preview
+                          ├── crates/core: pairing, sessions, normalized capture
+                          ├── crates/storage: dedicated SQLite WAL worker thread
                           ├── crates/server: Tokio/Axum WebSocket loopback :9090
                           ├── crates/protocol: v1 wire types/validation
+                          ├── reactocrown.sqlite3 + exports/ in app-data dir
                           └── preferences.json in the OS app-data directory
 
 Expo dev-build playground (Android, development only)
@@ -141,6 +146,38 @@ preferences store). It supports:
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
 
+## Sprint 03 persistent logs boundaries
+
+- `crates/storage` owns the SQLite database (`reactocrown.sqlite3` in the OS
+  app-data directory), migrations, retention and a dedicated worker thread with
+  a bounded command channel. See
+  [log-storage.md](log-storage.md) for schema, bounds, cursors, export format
+  and measurements.
+- `Core::with_storage_and_ttl` enqueues sanitized session metadata, log events,
+  dropped counters and session end records in order. The previous in-memory
+  preview remains bounded for connection cards; Logs persists through SQLite.
+- Tauri commands expose only typed log operations. `export_session_logs` writes
+  sanitized JSON under `app-data/exports/` with mode `0600`; no raw SQL or
+  arbitrary file paths cross the webview boundary.
+- The live channel still sends coalesced preview updates; the Logs page treats
+  them as a trigger and reads authoritative metadata pages from SQLite, so
+  channel drops do not lose persisted rows and are surfaced as coalescing
+  notices. SDK queue drops and storage health/queue errors are visible in the
+  Logs UI/status data.
+- Frontend Logs (`features/logs/`): TanStack Query for session/page/detail
+  commands, TanStack Virtual for rows, metadata-only pages, a 12,000-row window
+  cap, lazy detail fetches, 60-second detail cache, pause/resume catch-up,
+  auto-scroll/unseen indicator, word wrap, timestamp display modes, repeat
+  grouping, confirmed scoped clear and sanitized export.
+- `@reactocrown/core` adds opt-in reversible console interception
+  (`consoleCapture`), a shared global hook keyed by `Symbol.for(...)` for Fast
+  Refresh safety, a recursion depth guard, stack capture and bounded eager
+  truncation that preserves protocol limits.
+- Demo fixtures remain isolated under `features/demo/`, are clearly labeled
+  and cannot be exported or cleared. Sessions, import/export dialogs, network,
+  state/storage/query/navigation/commands/overview and settings/privacy UI are
+  still later-sprint scope.
+
 ## Sprint 02 connection boundaries and planned extension points
 
 - `subscribe_live` sends an initial snapshot (status + recent preview logs),
@@ -148,9 +185,10 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   200 retained client-side) and sends `{kind:"status"}` updates when devices,
   handshake failures or server state change. Broadcast lag is surfaced as a
   dropped-update count instead of silently hiding gaps.
-- Preview logs stay in memory only. Sprint 03 adds `crates/storage` (SQLite
-  worker/migrations) and replaces the live preview/demo rows with persisted
-  Logs queries while keeping the existing Logs list/detail separation.
+- Preview logs stay in memory only in Sprint 02. Sprint 03 now adds
+  `crates/storage` (SQLite worker/migrations) and replaces the live preview/demo
+  rows with persisted Logs queries while keeping the Logs list/detail
+  separation.
 - Sprint 04 adds network instrumentation; Sprint 05 adds multi-device switching
   and real Overview metrics; Sprint 06 finalizes first-party extension
   lifecycle; Sprint 10 adds correlated custom commands; Sprint 11 adds sessions

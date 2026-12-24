@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ConnectionIpcModule from "@/features/connection/connection-ipc";
@@ -7,7 +7,6 @@ import { useRouteStore } from "@/app/router";
 import { useToastStore } from "@/app/toast-store";
 import { PairingCredentialCard } from "@/features/connection/PairingCredentialCard";
 import { ConnectionStatusCard } from "@/features/connection/ConnectionStatusCard";
-import { LivePreviewPanel } from "@/features/connection/LivePreviewPanel";
 import {
   formatUptime,
   formatCapabilities,
@@ -25,7 +24,6 @@ import type {
   LiveLogPreview,
   ServerStatus,
 } from "@/features/connection/connection-types";
-import { LogsPage } from "@/features/logs/LogsPage";
 import { seedHydratedPreferences } from "@/test/helpers";
 
 const mocks = vi.hoisted(() => ({
@@ -94,6 +92,7 @@ function makeStatus(overrides: Partial<ServerStatus> = {}): ServerStatus {
     lastFailure: null,
     connecting: null,
     lastEventAtMs: null,
+    storage: null,
     ...overrides,
   };
 }
@@ -213,7 +212,7 @@ describe("connection UI states", () => {
     const preview = screen.getByRole("list", { name: "Live log preview" });
     expect(within(preview).getByText("Sample log from ReactoCrown Playground")).toBeInTheDocument();
     expect(
-      screen.getByText(/full persistent Logs inspector arrives in Sprint 03/),
+      screen.getByText(/open Logs for filtered history, detail and export/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Open Logs" }));
@@ -294,67 +293,5 @@ describe("connection UI states", () => {
     expect(token).not.toHaveTextContent(status.pairing.token);
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-  });
-});
-
-describe("Live log preview in Logs", () => {
-  beforeEach(() => {
-    mocks.desktop = true;
-    vi.clearAllMocks();
-    useToastStore.setState({ toasts: [] });
-    resetConnectionStoreForTests();
-    seedHydratedPreferences({ workspace: "demo", port: 9090 });
-  });
-
-  it("shows real live logs separately from the fictional demo fixture", () => {
-    const device = makeDevice();
-    const log = makeLog();
-    seedConnectionForTests({
-      mode: "desktop",
-      status: makeStatus({
-        devices: [device],
-        connectedDevices: 1,
-        totalEvents: 1,
-        totalDropped: 3,
-      }),
-      liveLogs: [log],
-      receivedLiveLogs: 1,
-    });
-    render(<LogsPage />);
-    const panel = screen.getByTestId("live-preview-panel");
-    expect(within(panel).getByText("Live preview")).toBeInTheDocument();
-    expect(within(panel).getByText("Authenticated")).toBeInTheDocument();
-    expect(
-      within(panel).getByText(/Pixel 10a · ReactoCrown Playground · android/),
-    ).toBeInTheDocument();
-    expect(within(panel).getByText("Sample log from ReactoCrown Playground")).toBeInTheDocument();
-    expect(
-      within(panel).getByText(/3 events reported dropped by the SDK queue/),
-    ).toBeInTheDocument();
-    // Demo fixture table remains clearly separate and labeled.
-    expect(screen.getByTestId("logs-table")).toBeInTheDocument();
-    expect(screen.getAllByText(/Demo fixture/).length).toBeGreaterThan(0);
-  });
-
-  it("shows an empty connected preview before the first log arrives", () => {
-    seedConnectionForTests({
-      mode: "desktop",
-      status: makeStatus({ devices: [makeDevice()], connectedDevices: 1 }),
-    });
-    render(<LivePreviewPanel />);
-    expect(screen.getByText(/Press “Send sample log”/)).toBeInTheDocument();
-  });
-
-  it("stays hidden in browser preview and with no live devices", () => {
-    mocks.desktop = false;
-    seedConnectionForTests({ mode: "preview", status: null });
-    const { container } = render(<LivePreviewPanel />);
-    expect(container).toBeEmptyDOMElement();
-
-    mocks.desktop = true;
-    seedConnectionForTests({ mode: "desktop", status: makeStatus() });
-    const { container: second } = render(<LivePreviewPanel />);
-    expect(second).toBeEmptyDOMElement();
-    void act;
   });
 });

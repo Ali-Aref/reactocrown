@@ -97,8 +97,21 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
       osVersion: info.osVersion,
     },
     capabilities: ["logs"],
+    // Explicit opt-in to reversible console interception for the log lab.
+    consoleCapture: true,
     redaction: {
       fields: ["demoSecret", "customerEmail"],
+    },
+    queue: {
+      // Bounded but large enough for the controlled 10,000-log burst test.
+      maxEvents: 20_000,
+      maxBytes: 16 * 1024 * 1024,
+      maxAgeMs: 60_000,
+    },
+    batching: {
+      maxEvents: 100,
+      maxBytes: 64 * 1024,
+      intervalMs: 250,
     },
     reconnect: {
       enabled: true,

@@ -475,7 +475,7 @@ function AboutSettings() {
           About
         </h2>
         <p className="text-[12px] leading-4 text-muted">
-          Application information for the Sprint 02 protocol and live connection build.
+          Application information for the Sprint 03 persistent Logs build.
         </p>
       </div>
 
@@ -496,7 +496,11 @@ function AboutSettings() {
         <FieldList
           fields={[
             { label: "Version", value: `v${__APP_VERSION__}`, mono: true },
-            { label: "Build stage", value: "Sprint 02 — protocol, server and core SDK" },
+            { label: "Build stage", value: "Sprint 03 — persistent SQLite Logs inspector" },
+            {
+              label: "Log storage",
+              value: "Sanitized bounded logs in SQLite under the OS app-data directory",
+            },
             { label: "Desktop runtime", value: "Tauri v2 · native OS WebView · Rust backend" },
             {
               label: "Interface",
@@ -608,7 +612,7 @@ export function SettingsPage() {
               </span>
             </div>
             <p className="mt-1 font-mono text-[10px] leading-[14px] text-muted">
-              Sprint 02 · loopback protocol v1
+              Sprint 03 · loopback protocol v1 · SQLite logs
             </p>
           </div>
         </aside>

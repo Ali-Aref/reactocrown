@@ -1,318 +1,505 @@
-import { Clock, Pause, Search, SearchX, WrapText } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  Download,
+  History,
+  LoaderCircle,
+  Monitor,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
-import { EmptyState } from "@/components/EmptyState";
-import { Kbd } from "@/components/ui/kbd";
-import { PageHeader } from "@/components/PageHeader";
-import { ResizableInspector } from "@/components/ResizableInspector";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Select, type SelectOption } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { pushToast } from "@/app/toast-store";
 import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
-import { LivePreviewPanel } from "@/features/connection/LivePreviewPanel";
+import { EmptyState } from "@/components/EmptyState";
+import { PageHeader } from "@/components/PageHeader";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@/components/ui/dialog";
+import { Select, type SelectOption } from "@/components/ui/select";
+import { isDesktopBackend } from "@/features/connection/connection-ipc";
 import { useConnectionStore } from "@/features/connection/connection-store";
-import { DemoHeaderActions } from "@/features/demo/DemoHeaderActions";
-import {
-  MAX_INSPECTOR_HEIGHT,
-  MAX_INSPECTOR_WIDTH,
-  MIN_INSPECTOR_HEIGHT,
-  MIN_INSPECTOR_WIDTH,
-} from "@/lib/preferences-schema";
-import { DEMO_LOGS, DEMO_SESSION } from "@/features/demo/demo-data";
-import {
-  countDemoLogsByLevel,
-  filterDemoLogs,
-  getDemoLogSources,
-  type LogLevelFilter,
-} from "@/features/demo/demo-filters";
-import { LogDetail, LogDetailFooter } from "@/features/logs/LogDetail";
-import { LogsTable } from "@/features/logs/LogsTable";
-import { FOCUS_SEARCH_EVENT } from "@/lib/events";
-import { formatClockTime } from "@/lib/format";
-import { modShortcut } from "@/lib/platform";
-import { LOG_LEVELS, LOG_LEVEL_LABELS, type LogLevel } from "@/lib/technical";
-import { cn } from "@/lib/utils";
+import { formatLogHeadline, formatSessionOptionLabel } from "@/features/logs/log-format";
+import { clearSessionLogs, exportSessionLogs, fetchLogSessions } from "@/features/logs/logs-ipc";
+import type { LogSessionSummary } from "@/features/logs/log-types";
+import { LogsWorkspace } from "@/features/logs/LogsWorkspace";
+import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
+import { DEMO_LOGS } from "@/features/demo/demo-data";
+import { describeError } from "@/lib/preferences";
 
-const LEVEL_COUNTS = countDemoLogsByLevel(DEMO_LOGS);
-const SOURCE_OPTIONS: SelectOption[] = [
-  { value: "all", label: "All sources" },
-  ...getDemoLogSources(DEMO_LOGS).map((source) => ({ value: source, label: source })),
-];
-
-const LEVEL_DOT_CLASS: Record<LogLevel, string> = {
-  error: "bg-error",
-  warning: "bg-warning",
-  info: "bg-info",
-  debug: "bg-debug",
-  trace: "bg-trace",
-};
-
-const LEVEL_FILTERS: ReadonlyArray<{ value: LogLevelFilter; label: string }> = [
-  { value: "all", label: "All" },
-  ...LOG_LEVELS.map((level) => ({ value: level, label: LOG_LEVEL_LABELS[level] })),
-];
-
-const DEFAULT_SELECTED_LOG_ID = "demo-log-008";
+const SESSION_LIST_LIMIT = 20;
 
 export function LogsPage() {
-  const searchRef = useRef<HTMLInputElement>(null);
-  const [search, setSearch] = useState("");
-  const [level, setLevel] = useState<LogLevelFilter>("all");
-  const [source, setSource] = useState("all");
-  const [selectedId, setSelectedId] = useState<string | null>(DEFAULT_SELECTED_LOG_ID);
+  const isDesktop = isDesktopBackend();
+  const queryClient = useQueryClient();
+  const workspace = usePreferencesStore((state) => state.preferences.workspace);
+  const status = useConnectionStore((state) => state.status);
+  const liveLogRevision = useConnectionStore((state) => state.liveLogRevision);
+  const lostLiveLogs = useConnectionStore((state) => state.lostLiveLogs);
+  const liveDevice = status?.devices.find((device) => device.status === "connected") ?? null;
+  const activeLiveSessionId = liveDevice?.sessionId ?? null;
 
-  const inspectorPosition = usePreferencesStore((state) => state.preferences.inspectorPosition);
-  const inspectorWidth = usePreferencesStore((state) => state.preferences.inspectorWidth);
-  const inspectorHeight = usePreferencesStore((state) => state.preferences.inspectorHeight);
-  const updatePreferences = usePreferencesStore((state) => state.update);
-  const liveDevice =
-    useConnectionStore((state) =>
-      state.status?.devices.find((device) => device.status === "connected"),
-    ) ?? null;
+  const [selection, setSelection] = useState("auto");
+  const [pausedSessionId, setPausedSessionId] = useState<string | null>(null);
+  const [clearRevision, setClearRevision] = useState(0);
+  const [clearTargetSessionId, setClearTargetSessionId] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
-  const filtered = useMemo(
-    () => filterDemoLogs(DEMO_LOGS, { search, level, source }),
-    [search, level, source],
-  );
-  const selected = useMemo(
-    () => DEMO_LOGS.find((entry) => entry.id === selectedId) ?? null,
-    [selectedId],
-  );
+  const sessionsQuery = useQuery({
+    queryKey: ["log-sessions"],
+    queryFn: () => fetchLogSessions(SESSION_LIST_LIMIT),
+    enabled: isDesktop,
+    staleTime: 2_000,
+    gcTime: 30_000,
+    retry: 1,
+  });
+  const refetchSessions = sessionsQuery.refetch;
 
-  const latestTimestamp = DEMO_LOGS[DEMO_LOGS.length - 1]?.timestamp ?? "";
-  const timestampLabel = formatClockTime(selected?.timestamp ?? latestTimestamp);
+  // Refresh session counts when a live session starts or logs flow in.
+  useEffect(() => {
+    if (!isDesktop || !activeLiveSessionId) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refetchSessions();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [isDesktop, activeLiveSessionId, refetchSessions]);
 
   useEffect(() => {
-    const focusSearch = () => searchRef.current?.focus();
-    window.addEventListener(FOCUS_SEARCH_EVENT, focusSearch);
-    return () => window.removeEventListener(FOCUS_SEARCH_EVENT, focusSearch);
-  }, []);
+    if (!isDesktop) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refetchSessions();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [isDesktop, liveLogRevision, clearRevision, refetchSessions]);
 
-  useEffect(() => {
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) {
-        return;
+  const storedSessions = sessionsQuery.data ?? [];
+  const liveSessionEntry = activeLiveSessionId
+    ? storedSessions.find((session) => session.sessionId === activeLiveSessionId)
+    : undefined;
+  const liveSummary: LogSessionSummary | null = liveDevice
+    ? {
+        sessionId: liveDevice.sessionId,
+        appName: liveDevice.appName,
+        appVersion: liveDevice.appVersion,
+        deviceName: liveDevice.deviceName ?? liveDevice.name,
+        platform: liveDevice.platform,
+        osVersion: liveDevice.osVersion,
+        clientName: liveDevice.clientName,
+        clientVersion: liveDevice.clientVersion,
+        startedAtMs: liveDevice.connectedAtMs,
+        endedAtMs: liveDevice.disconnectedAtMs,
+        logCount: Math.max(liveSessionEntry?.logCount ?? 0, liveDevice.eventsReceived),
+        droppedReported: liveDevice.droppedReported,
+        lastLogAtMs: liveDevice.lastActivityAtMs,
       }
-      if (document.querySelector('[role="dialog"][data-state="open"], [role="listbox"]')) {
-        return;
-      }
-      setSelectedId(null);
-    };
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, []);
+    : null;
+  const mergedSessions: LogSessionSummary[] = [
+    ...(liveSummary ? [liveSummary] : []),
+    ...storedSessions.filter((session) => session.sessionId !== liveSummary?.sessionId),
+  ];
 
-  const updateFilters = (
-    patch: Partial<{ search: string; level: LogLevelFilter; source: string }>,
-  ) => {
-    const next = { search, level, source, ...patch };
-    setSearch(next.search);
-    setLevel(next.level);
-    setSource(next.source);
-    if (selectedId && !filterDemoLogs(DEMO_LOGS, next).some((entry) => entry.id === selectedId)) {
-      setSelectedId(null);
+  let resolvedValue: string | null = null;
+  if (selection === "demo") {
+    resolvedValue = "demo";
+  } else if (
+    selection !== "auto" &&
+    mergedSessions.some((session) => session.sessionId === selection)
+  ) {
+    resolvedValue = selection;
+  } else if (activeLiveSessionId) {
+    resolvedValue = activeLiveSessionId;
+  } else if (mergedSessions[0]) {
+    resolvedValue = mergedSessions[0].sessionId;
+  } else if (!isDesktop || workspace === "demo") {
+    resolvedValue = "demo";
+  }
+
+  const isDemo = resolvedValue === "demo";
+  const selectedSession =
+    resolvedValue && !isDemo
+      ? (mergedSessions.find((session) => session.sessionId === resolvedValue) ?? null)
+      : null;
+  const isStorage = isDesktop && !isDemo && selectedSession !== null;
+  const isLive = isStorage && selectedSession?.sessionId === activeLiveSessionId;
+  const paused = pausedSessionId !== null && pausedSessionId === resolvedValue && isLive;
+  const clearOpen = clearTargetSessionId !== null && clearTargetSessionId === resolvedValue;
+  const setPaused = (value: boolean) => {
+    setPausedSessionId(value ? resolvedValue : null);
+  };
+  const setClearOpen = (open: boolean) => {
+    setClearTargetSessionId(open ? resolvedValue : null);
+  };
+
+  const sessionOptions: SelectOption[] = [
+    ...mergedSessions.map((session) => ({
+      value: session.sessionId,
+      label: `${session.sessionId === activeLiveSessionId ? "Live · " : ""}${formatSessionOptionLabel(session)}`,
+    })),
+    { value: "demo", label: "Demo fixture (fictional)" },
+  ];
+
+  const canManageSession = isDesktop && isStorage && selectedSession !== null;
+  const hasSessionRows = selectedSession !== null && (selectedSession.logCount > 0 || isLive);
+  const canExport = canManageSession && hasSessionRows;
+  const canClear = canManageSession && hasSessionRows;
+
+  const handleSelectSession = (value: string) => {
+    setSelection(value);
+    setClearTargetSessionId(null);
+    setPausedSessionId(null);
+  };
+
+  const handleExport = async () => {
+    if (!selectedSession || exporting) {
+      return;
+    }
+    setExporting(true);
+    try {
+      const result = await exportSessionLogs(selectedSession.sessionId);
+      pushToast({
+        title: "Logs exported",
+        description: `${result.logCount} sanitized log${result.logCount === 1 ? "" : "s"} written to ${result.path}${
+          result.truncated ? " · export limit reached" : ""
+        }`,
+        variant: "info",
+      });
+    } catch (error) {
+      pushToast({
+        title: "Export failed",
+        description: describeError(error, "The sanitized log export could not be written."),
+        variant: "error",
+      });
+    } finally {
+      setExporting(false);
     }
   };
 
-  const clearFilters = () => {
-    updateFilters({ search: "", level: "all", source: "all" });
-    searchRef.current?.focus();
+  const handleClear = async () => {
+    if (!selectedSession || clearing) {
+      return;
+    }
+    setClearing(true);
+    try {
+      const result = await clearSessionLogs(selectedSession.sessionId);
+      setClearTargetSessionId(null);
+      queryClient.removeQueries({ queryKey: ["logs"] });
+      queryClient.removeQueries({ queryKey: ["log-detail"] });
+      setClearRevision((revision) => revision + 1);
+      pushToast({
+        title: "Logs cleared",
+        description: `Removed ${result.cleared} log${result.cleared === 1 ? "" : "s"} from this session. Other sessions are unchanged.`,
+        variant: "info",
+      });
+      await refetchSessions();
+    } catch (error) {
+      pushToast({
+        title: "Clear failed",
+        description: describeError(error, "The selected session's logs could not be cleared."),
+        variant: "error",
+      });
+    } finally {
+      setClearing(false);
+    }
   };
+
+  const badge = isDemo ? (
+    <DemoFixtureBadge />
+  ) : isLive ? (
+    <>
+      <Badge tone="success" className="font-mono uppercase tracking-[0.04em]">
+        Live
+      </Badge>
+      {paused ? (
+        <Badge tone="warning" className="font-mono uppercase tracking-[0.04em]">
+          Paused
+        </Badge>
+      ) : null}
+    </>
+  ) : selectedSession ? (
+    <Badge tone="neutral" className="font-mono uppercase tracking-[0.04em]">
+      History
+    </Badge>
+  ) : null;
+
+  const setLogsContext = useLogsSelectionStore((state) => state.setContext);
+  const contextSessionId = selectedSession?.sessionId ?? null;
+  const contextAppName = selectedSession?.appName ?? null;
+  const contextAppVersion = selectedSession?.appVersion ?? null;
+  const contextDeviceName = selectedSession?.deviceName ?? null;
+  const contextPlatform = selectedSession?.platform ?? null;
+  const contextStartedAt = selectedSession?.startedAtMs ?? 0;
+  const contextLogCount = selectedSession?.logCount ?? 0;
+
+  useEffect(() => {
+    if (resolvedValue && isDemo) {
+      setLogsContext({
+        sessionId: "demo-fixture",
+        appName: "Ledger Lantern (Demo)",
+        appVersion: null,
+        deviceName: "Pixel 8 Emulator (fictional)",
+        platform: "Android",
+        startedAtMs: DEMO_LOGS[0] ? Date.parse(DEMO_LOGS[0].timestamp) : 0,
+        logCount: DEMO_LOGS.length,
+        isDemo: true,
+        isLive: false,
+      });
+    } else if (contextSessionId) {
+      setLogsContext({
+        sessionId: contextSessionId,
+        appName: contextAppName,
+        appVersion: contextAppVersion,
+        deviceName: contextDeviceName,
+        platform: contextPlatform,
+        startedAtMs: contextStartedAt,
+        logCount: contextLogCount,
+        isDemo: false,
+        isLive,
+      });
+    } else {
+      setLogsContext(null);
+    }
+    return () => {
+      setLogsContext(null);
+    };
+  }, [
+    resolvedValue,
+    isDemo,
+    isLive,
+    contextSessionId,
+    contextAppName,
+    contextAppVersion,
+    contextDeviceName,
+    contextPlatform,
+    contextStartedAt,
+    contextLogCount,
+    setLogsContext,
+  ]);
+
+  const storageIssue =
+    status?.storage && (!status.storage.ok || status.storage.error) ? status.storage : null;
+
+  const body = (() => {
+    if (isDesktop && sessionsQuery.isPending && !activeLiveSessionId && selection === "auto") {
+      return (
+        <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+          Loading local sessions…
+        </div>
+      );
+    }
+    if (isDesktop && sessionsQuery.isError && !activeLiveSessionId) {
+      return (
+        <EmptyState
+          icon={AlertTriangle}
+          title="Local log storage unavailable"
+          description={describeError(
+            sessionsQuery.error,
+            "Persisted logs could not be read from local storage.",
+          )}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetchSessions()}>
+              Retry
+            </Button>
+          }
+        />
+      );
+    }
+    if (!resolvedValue) {
+      if (!isDesktop) {
+        return (
+          <EmptyState
+            icon={Monitor}
+            title="Desktop app required"
+            description="Persistent Logs run in the native ReactoCrown desktop app. Browser preview does not read or create the local log database."
+          />
+        );
+      }
+      return (
+        <EmptyState
+          icon={Terminal}
+          title="No logs captured yet"
+          description="Connect a development build with the ReactoCrown SDK to capture persisted logs. You can also inspect the clearly labeled fictional demo fixture."
+          action={
+            <Button variant="secondary" size="sm" onClick={() => setSelection("demo")}>
+              Open demo fixture
+            </Button>
+          }
+        />
+      );
+    }
+    return (
+      <LogsWorkspace
+        key={`${resolvedValue}-${clearRevision}`}
+        session={selectedSession}
+        isDemo={isDemo}
+        isStorage={isStorage}
+        live={isLive}
+        liveDevice={liveDevice}
+        storageHealth={isDesktop ? (status?.storage ?? null) : null}
+        statusDropped={status?.totalDropped ?? 0}
+        lostLiveLogs={lostLiveLogs}
+        liveRevision={liveLogRevision}
+        paused={paused}
+        onPausedChange={setPaused}
+      />
+    );
+  })();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <PageHeader
         title="Logs"
-        badge={<DemoFixtureBadge />}
+        badge={badge}
         subtitleMono
-        description={`Runtime console · ${DEMO_SESSION.application} · ${DEMO_SESSION.device}`}
-        actions={<DemoHeaderActions exportReason="Log export arrives in Sprint 03." />}
+        description={formatLogHeadline(selectedSession, isDemo)}
+        actions={
+          <>
+            {resolvedValue ? (
+              <Select
+                ariaLabel="Select log session"
+                value={resolvedValue}
+                onValueChange={handleSelectSession}
+                options={sessionOptions}
+                leadingIcon={<History aria-hidden="true" className="size-3.5" />}
+                className="h-[30px] w-[232px] border-border bg-surface-elevated px-2 text-[12px]"
+              />
+            ) : (
+              <span
+                aria-label="Select log session"
+                className="inline-flex h-[30px] w-[232px] items-center gap-1.5 rounded-[4px] border border-border bg-surface-elevated px-2 text-[12px] text-muted opacity-70"
+              >
+                <History aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">No session selected</span>
+              </span>
+            )}
+            <span
+              title={
+                canExport
+                  ? "Write a sanitized log export to the app data exports folder"
+                  : isDemo
+                    ? "Demo fixture rows are fictional and cannot be exported."
+                    : "Connect a live session or reopen a stored session with logs first."
+              }
+            >
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!canExport || exporting}
+                aria-label="Export logs"
+                onClick={() => void handleExport()}
+                className="h-[30px] gap-1.5 px-2.5"
+              >
+                {exporting ? (
+                  <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+                ) : (
+                  <Download aria-hidden="true" className="size-3.5" />
+                )}
+                Export
+              </Button>
+            </span>
+            <span
+              title={
+                canClear
+                  ? "Permanently clear logs for only the selected session"
+                  : isDemo
+                    ? "Demo fixture rows are fictional and cannot be cleared."
+                    : "No stored logs to clear in this session."
+              }
+            >
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!canClear || clearing}
+                aria-label="Clear logs"
+                onClick={() => setClearOpen(true)}
+                className="h-[30px] gap-1.5 px-2.5"
+              >
+                <Trash2 aria-hidden="true" className="size-3.5" />
+                Clear
+              </Button>
+            </span>
+          </>
+        }
       />
 
-      <div className="flex h-[42px] shrink-0 items-center gap-2 border-b border-border bg-surface px-4">
-        <div className="relative min-w-0 flex-1">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted"
-          />
-          <Input
-            ref={searchRef}
-            value={search}
-            onChange={(event) => updateFilters({ search: event.target.value })}
-            placeholder="Search logs…"
-            aria-label="Search demo logs"
-            className="h-[30px] pl-7 pr-12 text-[13px]"
-          />
-          <Kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 sm:inline-flex">
-            {modShortcut("F")}
-          </Kbd>
-        </div>
-
-        <Select
-          ariaLabel="Filter by source"
-          value={source}
-          onValueChange={(value) => updateFilters({ source: value })}
-          options={SOURCE_OPTIONS}
-          className="h-[30px] w-[148px] border-border bg-surface-elevated px-2 text-[12px]"
-        />
-
-        <span
-          title="Live pause arrives with capture in Sprint 03."
-          className="inline-flex shrink-0"
+      {isDesktop && storageIssue && resolvedValue ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center gap-1.5 border-b border-error/30 bg-surface px-4 py-1.5 text-[11px] leading-4 text-error"
         >
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled
-            aria-label="Pause live view (arrives in Sprint 03)"
-            className="h-[30px] gap-1.5 px-2.5"
-          >
-            <Pause aria-hidden="true" className="size-3.5" />
-            Pause
-          </Button>
-        </span>
-
-        <span
-          title="Auto-scroll arrives in Sprint 03."
-          className="hidden shrink-0 items-center gap-1.5 opacity-55 md:flex"
-        >
-          <span className="text-[12px] leading-4 text-muted">Auto-scroll</span>
-          <Switch
-            checked
-            onCheckedChange={() => undefined}
-            disabled
-            aria-label="Auto-scroll (arrives in Sprint 03)"
-          />
-        </span>
-
-        <span title="Word wrap arrives in Sprint 03." className="inline-flex shrink-0">
-          <button
-            type="button"
-            disabled
-            aria-label="Word wrap (arrives in Sprint 03)"
-            title="Word wrap (arrives in Sprint 03)"
-            className="inline-flex size-[30px] items-center justify-center rounded-[4px] border border-border bg-surface text-muted opacity-50 disabled:cursor-not-allowed"
-          >
-            <WrapText aria-hidden="true" className="size-[15px]" />
-          </button>
-        </span>
-
-        <span
-          title="Timestamp display options arrive in Sprint 03."
-          className="hidden h-[30px] w-[158px] shrink-0 items-center gap-1.5 rounded-[4px] border border-border bg-surface-elevated px-2 opacity-70 xl:flex"
-        >
-          <Clock aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
-          <span className="min-w-0 flex-1 truncate font-mono text-[12px] leading-4 text-foreground">
-            {timestampLabel}
+          <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">
+            Local log storage issue: {storageIssue.error ?? "Unknown storage error."}
+            {storageIssue.droppedWrites > 0
+              ? ` · ${storageIssue.droppedWrites} log write${storageIssue.droppedWrites === 1 ? "" : "s"} dropped`
+              : ""}
           </span>
-        </span>
-      </div>
+        </div>
+      ) : null}
 
-      <div
-        role="group"
-        aria-label="Filter by log level"
-        className="flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-background px-4"
+      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
+
+      <Dialog
+        open={clearOpen}
+        onOpenChange={(open) => {
+          if (!clearing) {
+            setClearTargetSessionId(open ? resolvedValue : null);
+          }
+        }}
       >
-        {LEVEL_FILTERS.map((filter) => {
-          const active = level === filter.value;
-          const count = filter.value === "all" ? DEMO_LOGS.length : LEVEL_COUNTS[filter.value];
-          return (
-            <button
-              key={filter.value}
-              type="button"
-              aria-pressed={active}
-              onClick={() => updateFilters({ level: filter.value })}
-              className={cn(
-                "inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-[3px] border px-2 text-[12px] font-medium leading-4 transition-colors duration-150",
-                active
-                  ? "filter-pill-active"
-                  : "border-border bg-surface text-secondary hover:bg-surface-hover hover:text-foreground",
-              )}
+        <DialogContent className="w-[min(520px,calc(100vw-32px))]">
+          <DialogHeader
+            title="Clear logs for this session?"
+            description={`This permanently deletes ${selectedSession?.logCount ?? 0} stored log${
+              (selectedSession?.logCount ?? 0) === 1 ? "" : "s"
+            } from ${
+              selectedSession?.appName ?? selectedSession?.deviceName ?? "the selected session"
+            } on this device. Capture continues for new logs and other sessions are not affected.`}
+          />
+          <DialogBody>
+            <p className="text-[12px] leading-relaxed text-secondary">
+              Clearing removes rows from the local SQLite log store only. It is not a guarantee of
+              forensic erasure. Sanitized exports already written to disk are not modified.
+            </p>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={clearing}
+              onClick={() => setClearTargetSessionId(null)}
             >
-              {filter.value !== "all" ? (
-                <span
-                  aria-hidden="true"
-                  className={cn("size-[5px] rounded-full", LEVEL_DOT_CLASS[filter.value])}
-                />
-              ) : null}
-              <span>{filter.label}</span>
-              <span className="font-mono text-[10px] font-normal leading-[14px] text-muted">
-                {count}
-              </span>
-            </button>
-          );
-        })}
-        <div className="min-w-2 flex-1" />
-        <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] leading-4 text-muted">
-          <span
-            aria-hidden="true"
-            className={cn("size-[5px] rounded-full", liveDevice ? "bg-primary" : "bg-warning")}
-          />
-          <span>
-            {liveDevice
-              ? `Live preview active · ${liveDevice.name} · demo fixture separate`
-              : "Fixture preview · no live capture"}
-          </span>
-        </div>
-      </div>
-
-      <LivePreviewPanel />
-
-      <div
-        className={cn(
-          "flex min-h-0 flex-1",
-          inspectorPosition === "right" ? "flex-row" : "flex-col",
-        )}
-      >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          {filtered.length === 0 ? (
-            <EmptyState
-              icon={SearchX}
-              title="No demo logs match these filters"
-              description="Adjust the search text, level or source filter. Only the bundled fictional fixture rows are searched."
-              action={
-                <Button variant="secondary" size="sm" onClick={clearFilters}>
-                  Clear filters
-                </Button>
-              }
-            />
-          ) : (
-            <LogsTable entries={filtered} selectedId={selectedId} onSelect={setSelectedId} />
-          )}
-          <div className="flex h-6 shrink-0 items-center justify-between gap-2 border-t border-border bg-background px-3 font-mono text-[10px] leading-[14px] text-muted">
-            <span className="truncate">
-              {DEMO_LOGS.length} fixture logs · {LEVEL_COUNTS.error} errors · {LEVEL_COUNTS.warning}{" "}
-              warnings
-              {filtered.length !== DEMO_LOGS.length ? ` · ${filtered.length} shown` : ""}
-            </span>
-            <span className="shrink-0">In-memory fixture</span>
-          </div>
-        </div>
-
-        {selected ? (
-          <ResizableInspector
-            testId="logs-inspector"
-            title="Log detail"
-            position={inspectorPosition}
-            size={inspectorPosition === "right" ? inspectorWidth : inspectorHeight}
-            minSize={inspectorPosition === "right" ? MIN_INSPECTOR_WIDTH : MIN_INSPECTOR_HEIGHT}
-            maxSize={inspectorPosition === "right" ? MAX_INSPECTOR_WIDTH : MAX_INSPECTOR_HEIGHT}
-            onSizeCommit={(size) =>
-              updatePreferences(
-                inspectorPosition === "right"
-                  ? { inspectorWidth: size }
-                  : { inspectorHeight: size },
-              )
-            }
-            onPositionChange={(position) => updatePreferences({ inspectorPosition: position })}
-            onClose={() => setSelectedId(null)}
-            footer={<LogDetailFooter entry={selected} />}
-          >
-            <LogDetail entry={selected} />
-          </ResizableInspector>
-        ) : null}
-      </div>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={clearing}
+              onClick={() => void handleClear()}
+              className="gap-1.5 border-error bg-error text-primary-foreground hover:border-error hover:bg-error hover:opacity-90"
+            >
+              {clearing ? (
+                <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+              ) : (
+                <Trash2 aria-hidden="true" className="size-3.5" />
+              )}
+              Clear logs
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

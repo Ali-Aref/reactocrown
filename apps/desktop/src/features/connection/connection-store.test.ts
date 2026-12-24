@@ -49,6 +49,7 @@ function makeStatus(overrides: Partial<ServerStatus> = {}): ServerStatus {
     lastFailure: null,
     connecting: null,
     lastEventAtMs: null,
+    storage: null,
     ...overrides,
   };
 }

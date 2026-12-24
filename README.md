@@ -3,16 +3,18 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 02 — Protocol, core SDK and live
-connection** of the approved MVP plan. It adds a loopback-only Tokio/Axum
-WebSocket server, canonical protocol v1 schemas, a framework-independent
-TypeScript core SDK, a React Native/Expo SDK package, a real Expo development
-build playground and a bounded live log preview inside the Tauri desktop app.
+Expo. This repository is at **Sprint 03 — SQLite event storage and Logs
+inspector** of the approved MVP plan. It keeps the Sprint 02 loopback WebSocket
+server, canonical protocol v1, TypeScript core/React Native SDK and Expo
+playground, and adds a dedicated SQLite storage worker plus a complete
+virtualized Logs inspector with filtering, search, live pause/resume, repeated
+log grouping, lazy detail inspection, safe copy/export and scoped clear.
 
-Sprint 02 does **not** persist captured logs (Sprint 03), capture network
-requests (Sprint 04), or include device switching, state/storage/query/
-navigation/command inspectors, sessions, import/export or remote LAN mode. There
-is no Reactotron dependency, protocol or compatibility layer.
+Sprint 03 does **not** capture network requests (Sprint 04), or include device
+switching/Overview (Sprint 05), state/storage/query/navigation/command
+inspectors (06–10), a full Sessions library/import (Sprint 11) or configurable
+settings/privacy controls (Sprint 12). Logs persist locally only; there is no
+Reactotron dependency, protocol or compatibility layer.
 
 ## Quick start
 
@@ -77,16 +79,19 @@ adb reverse tcp:9090 tcp:9090
 3. In the playground, keep the server URL `ws://127.0.0.1:9090` (or the port
    you configured), paste the credential and press **Connect**. The
    playground's status card shows the negotiated session and server version.
-4. Press **Send sample log**. ReactoCrown shows the authenticated device
-   identity, capabilities and the real log in the **Connection status** card
-   and in the **Logs** screen's **Live preview** panel (kept separate from the
-   labeled fictional demo fixture table).
+4. Press **Send sample log** (or use the **Log lab** buttons for every level,
+   nested/circular values, an error stack, a long message, console interception
+   and a controlled 1,000/10,000-log burst). ReactoCrown shows the authenticated
+   device identity and the real log in the **Connection status** card and the
+   **Logs** inspector. Logs are sanitized, persisted in SQLite and survive
+   desktop restarts; the **Logs** session selector can reopen the latest stored
+   session or the clearly labeled fictional demo fixture.
 
 If you save a different port in ReactoCrown, the embedded server restarts on
 that port; update the playground URL and `adb reverse` commands to match
 (both are shown with the current port in the UI).
 
-## What works in Sprint 02
+## What works in Sprint 03
 
 - **Protocol v1** (`schemas/v1/`, `docs/architecture/protocol.md`,
   `@reactocrown/protocol`, `crates/protocol`): canonical JSON Schema files,
@@ -107,35 +112,57 @@ that port; update the playground URL and `adb reverse` commands to match
   exponential-backoff reconnect with jitter, extension foundations
   (`use(extension)`), safe bounded serialization and pre-queue redaction.
   Disabled mode (`enabled: false` or `__DEV__ === false`) is fully inert: no
-  socket, timers, queueing or extension starts.
+  socket, timers, queueing, console hook or extension starts. Opt-in
+  `consoleCapture` provides reversible `console.*` interception with a shared
+  Fast-Refresh-safe hook, recursion guard and preserved original behavior.
 - **React Native/Expo SDK** (`packages/react-native`,
   `@reactocrown/react-native`): React Native metadata defaults plus the same
   explicit `info/log` API, with `react-native` as a peer dependency. No native
   module is required for the core SDK.
 - **Expo playground** (`apps/playground`): real Expo SDK 58 development build
   with an entry guard (`__DEV__`), in-memory pairing credential input, server
-  URL, connect/disconnect status, device identity, redacted sample-log button
-  and loopback/ADB instructions. No credentials are persisted or hardcoded.
+  URL, connect/disconnect status, device identity, redacted sample log and a
+  Log lab for every log level, nested/circular objects, error stacks, long
+  messages, console capture and controlled 1,000/10,000-log bursts.
+- **SQLite storage** (`crates/storage`): dedicated worker thread with bounded
+  command channel, WAL journal, versioned migrations for
+  applications/devices/sessions/log events, indexed session-scoped keyset
+  cursor pagination, metadata previews separate from detail payloads, batched
+  transactions, per-session/global/age retention
+  (100,000/session, 200,000 total, 14 days defaults), second-pass redaction,
+  explicit truncation flags, storage health/queue-drop accounting and sanitized
+  `reactocrown.logs.v1` exports under `app-data/exports/` (mode `0600`).
+- **Logs inspector** (`apps/desktop/src/features/logs/`): Figma-derived header,
+  session selector, toolbar, level pills with counts, source filter, search,
+  Pause/Resume live view (capture continues while paused), auto-scroll toggle
+  with unseen-log indicator, word wrap, timestamp display modes (clock,
+  date+time, elapsed), adjacency-based repeated-message grouping (`×N`),
+  virtualized rows (TanStack Virtual), metadata-only pages with a 12,000-row
+  window cap, lazy detail fetch (TanStack Query, 60 s cache), structured JSON
+  viewer, stack trace, copy message/stack/JSON, confirmed scoped Clear,
+  sanitized Export, dock right/bottom resizable inspector and honest
+  loading/error/empty/no-results/connected-empty/history/demo states.
 - **Desktop integration** (`apps/desktop/src-tauri/src/server_manager.rs`,
   `apps/desktop/src/features/connection/`): embedded server startup on the
   saved port, typed Tauri commands (`get_server_status`, `start_server`,
   `stop_server`, `rotate_pairing_token`, `disconnect_device`,
-  `subscribe_live`) and a bounded Tauri channel for status/device/log preview
-  updates. Connection setup shows real waiting/connecting/connected/failed/
-  port-in-use states, pairing card and dialog, live preview logs, live device
-  identity, stop/start/rotate controls and a Devices dialog with connected and
-  disconnected device rows. Sidebar, title bar and status bar reflect the real
-  server and device state. The Logs screen adds a separate bounded live preview
-  panel above the labeled demo fixture.
-- **Tests**: cross-language protocol fixtures, Rust server/security tests, SDK
-  unit tests (disabled mode, redaction, queue overflow/expiry, reconnect,
-  duplicate connect/teardown, heartbeat), real TS SDK → Rust server loopback
-  integration tests, Tauri manager tests, connection store/UI tests and
-  existing Sprint 01 regression tests.
+  `subscribe_live`, `get_storage_health`, `list_log_sessions`, `query_logs`,
+  `get_log_detail`, `clear_session_logs`, `export_session_logs`) and a bounded
+  channel for status/live triggers. Connection setup still shows real
+  waiting/connecting/connected/failed/port-in-use states, pairing card/dialog,
+  device identity and stop/start/rotate controls. Sidebar, title bar and status
+  bar reflect the real server/device/storage state.
+- **Tests**: cross-language protocol fixtures, Rust server/security tests,
+  storage migrations/cursors/scoping/retention/redaction/export/10k-log tests,
+  core persistence integration tests, SDK unit tests (disabled mode, redaction,
+  queue overflow/expiry, reconnect, duplicate connect/teardown, heartbeat,
+  console interception lifecycle), real TS SDK → Rust server loopback
+  integration tests, Tauri manager/storage tests, Logs storage/demo UI tests and
+  existing Sprint 01/02 regression tests.
 - **Security posture**: loopback-only bind, no LAN mode, minimal Tauri
   capabilities/CSP unchanged (no filesystem/shell/HTTP/opener permissions),
-  credential kept in memory only, no telemetry or accounts, bounded data paths
-  and synthetic playground data only.
+  credential kept in memory only, no telemetry or accounts, bounded data paths,
+  sanitized bounded SQLite persistence and synthetic playground data only.
 
 ## Commands
 
@@ -157,6 +184,10 @@ that port; update the playground URL and `adb reverse` commands to match
 | `pnpm build:desktop`            | Available  | Tauri release build (no-bundle binary verified; installers not re-verified)   |
 | `pnpm dev:fixtures`             | Sprint 04+ | Local deterministic request fixture API — not created yet                     |
 | `pnpm bench` / `pnpm build:sdk` | Sprint 13  | Benchmarks and npm package builds — not created yet                           |
+
+SQLite is compiled inside `crates/storage` via `rusqlite`'s bundled SQLite, so
+no system SQLite development package is required beyond a working C compiler
+for Rust builds.
 
 ## Keyboard shortcuts
 
@@ -181,30 +212,29 @@ apps/
   playground/              Real Expo SDK 58 development-build test app
 crates/
   protocol/                Rust wire types, validators, fixture contract tests
-  core/                    Sessions, pairing, event normalization, bounded preview
+  core/                    Sessions, pairing, event normalization, storage enqueue, bounded preview
+  storage/                 SQLite worker, migrations, sanitized log persistence, cursor queries, export
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
-  core/                    @reactocrown/core (framework-independent SDK)
+  core/                    @reactocrown/core (framework-independent SDK + opt-in console hook)
   react-native/            @reactocrown/react-native (RN/Expo SDK)
 schemas/
   v1/                      Canonical JSON Schema files (wire-contract source of truth)
   fixtures/                Shared valid/invalid client/server message fixtures
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, desktop-shell.md
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
   sprints/                 Sprint completion reports
-  screenshots/             Visual QA captures (sprint-01, sprint-02)
+  screenshots/             Visual QA captures (sprint-01, sprint-02, sprint-03)
 ```
 
 ## Design source of truth
 
-The approved ReactoCrown Figma file was inspected directly through the Figwright plugin. Sprint 02 reuses the approved first-launch connection setup,
-connection state cards, device/connection dialog, toast, tooltip and dialog
-components from pages 04 and 15, and adds pairing surfaces in the same token
-system. Exact node IDs, deviations and visual notes are listed in
+The approved ReactoCrown Figma file was inspected directly through the Figwright plugin. Sprint 03 takes the Logs frames from page 06 (`Logs / 1440×900 — Live`, `Logs toolbar`, `Detail inspector / Log`) and the edge states from page 15 (connected with no events, no search results, paused capture, truncated payload, historical read-only). Sprint 02 reused the approved first-launch connection setup, connection state cards, device/connection dialog, toast, tooltip and dialog components from pages 04 and 15. Exact node IDs, deviations and visual notes are listed in
+[`docs/sprints/sprint-03.md`](docs/sprints/sprint-03.md) and
 [`docs/sprints/sprint-02.md`](docs/sprints/sprint-02.md).
 
 ## Privacy and security posture
@@ -217,9 +247,15 @@ system. Exact node IDs, deviations and visual notes are listed in
   including the pairing credential) happens in the SDK before events enter the
   bounded queue. This is documented as best-effort, not a guarantee to catch
   every secret.
-- Live preview is bounded in memory (core retains 200 compact logs; the desktop
-  channel coalesces/drops with explicit loss counts). Persistent storage arrives
-  in Sprint 03.
+- captured logs are redacted in the SDK and again in the storage engine before
+  SQLite persistence/export; pairing credentials are removed as literal secrets.
+  Bounded retention defaults and export caps prevent unbounded growth, and the
+  UI exposes storage errors, dropped writes, SDK queue drops, coalesced preview
+  updates and truncation indicators instead of hiding them.
+- The SQLite database and exports live inside the OS app-data directory, are
+  restricted to `0600` on Unix, are never exposed as raw SQL/file commands to
+  the webview, and the demo fixture remains fictional, clearly labeled and
+  excluded from export/clear.
 - Release builds of the SDK are inert: disabled mode creates no sockets,
   timers, queue entries or extensions.
 - Tauri capabilities still grant only core window controls/events needed by the

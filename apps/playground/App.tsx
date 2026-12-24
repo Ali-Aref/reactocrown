@@ -115,14 +115,23 @@ export default function App() {
   const [status, setStatus] = useState<ReactoCrownStatus | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [sentCount, setSentCount] = useState(0);
+  const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
   const [configured, setConfigured] = useState(false);
   const clientRef = useRef<ReactoCrownClient | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
+  const burstCancelRef = useRef(false);
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const labSequenceRef = useRef(0);
 
   const guarded = isEntryGuarded();
 
   useEffect(() => {
     return () => {
+      burstCancelRef.current = true;
+      if (burstTimerRef.current) {
+        clearTimeout(burstTimerRef.current);
+        burstTimerRef.current = null;
+      }
       unsubscribeRef.current?.();
       unsubscribeRef.current = null;
       clientRef.current?.disconnect();
@@ -167,6 +176,12 @@ export default function App() {
     if (!client) {
       return;
     }
+    burstCancelRef.current = true;
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    setBurst(null);
     client.disconnect();
     setStatus(client.status);
   };
@@ -186,6 +201,147 @@ export default function App() {
     });
     void client.flush();
     setSentCount(next);
+  };
+
+  const sendLevel = (level: "trace" | "debug" | "info" | "warning" | "error") => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const next = sentCount + 1;
+    client.log(level, `Synthetic ${level} log for the Logs inspector`, {
+      sequence: next,
+      level,
+      screen: "log-lab",
+      synthetic: true,
+    });
+    void client.flush();
+    setSentCount(next);
+  };
+
+  const sendNestedCircular = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const circular: Record<string, unknown> = {
+      label: "Synthetic nested object",
+      nested: {
+        items: [1, "two", { deep: true }],
+        tags: ["demo", "fixture", "synthetic"],
+      },
+      password: "synthetic-password-value",
+      customerEmail: "synthetic@example.invalid",
+      demoSecret: "synthetic-secret-value",
+    };
+    circular.self = circular;
+    labSequenceRef.current += 1;
+    client.info("Nested and circular synthetic object", circular, {
+      sequence: labSequenceRef.current,
+      note: "Sensitive keys should be masked before storage",
+    });
+    void client.flush();
+  };
+
+  const sendErrorWithStack = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const syntheticError = new Error("Synthetic checkout failure with captured stack");
+    labSequenceRef.current += 1;
+    client.error("Checkout preview failed (synthetic)", syntheticError, {
+      sequence: labSequenceRef.current,
+      orderId: "demo-order-42",
+      paymentToken: "synthetic-payment-token",
+    });
+    void client.flush();
+  };
+
+  const sendLongMessage = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const longText = Array.from(
+      { length: 18 },
+      (_, index) =>
+        `segment-${index + 1}: synthetic long message for word-wrap and detail inspection`,
+    ).join(" · ");
+    labSequenceRef.current += 1;
+    client.warn(`Long synthetic message — ${longText}`, {
+      sequence: labSequenceRef.current,
+      characters: longText.length,
+    });
+    setSentCount((count) => count + 1);
+    void client.flush();
+  };
+
+  const sendConsoleLog = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    labSequenceRef.current += 1;
+    console.info("Console-intercepted synthetic log", {
+      sequence: labSequenceRef.current,
+      source: "console.info",
+      password: "synthetic-console-secret",
+    });
+    void client.flush();
+  };
+
+  const handleBurst = (total: number) => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected" || burst?.active) {
+      return;
+    }
+    burstCancelRef.current = false;
+    let sent = 0;
+    const chunkSize = 250;
+    setBurst({ active: true, sent: 0, total });
+    const pump = () => {
+      const activeClient = clientRef.current;
+      if (burstCancelRef.current || !activeClient || activeClient.status.state !== "connected") {
+        setBurst(null);
+        return;
+      }
+      const end = Math.min(total, sent + chunkSize);
+      for (; sent < end; sent += 1) {
+        const index = sent;
+        const level =
+          index % 50 === 0
+            ? "error"
+            : index % 10 === 0
+              ? "warning"
+              : index % 3 === 0
+                ? "debug"
+                : "info";
+        activeClient.logEntry({
+          level,
+          message: `Synthetic burst log #${index + 1} of ${total}`,
+          source: `burst/${level}`,
+          args: [{ index, total, level, synthetic: true }],
+        });
+      }
+      setBurst({ active: sent < total, sent, total });
+      if (sent < total) {
+        burstTimerRef.current = setTimeout(pump, 25);
+      } else {
+        burstTimerRef.current = null;
+        void activeClient.flush();
+      }
+    };
+    pump();
+  };
+
+  const cancelBurst = () => {
+    burstCancelRef.current = true;
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    setBurst(null);
   };
 
   return (
@@ -358,6 +514,144 @@ export default function App() {
         </View>
 
         <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Log lab · Sprint 03</Text>
+            <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
+          </View>
+          <Text style={styles.bodyText}>
+            Send every log level, nested/circular values, an error stack, a long message, a
+            redaction sample and console interception. All values are synthetic.
+          </Text>
+          <View style={styles.buttonGrid}>
+            {(["trace", "debug", "info", "warning", "error"] as const).map((level) => (
+              <Pressable
+                key={level}
+                testID={`level-${level}-button`}
+                accessibilityRole="button"
+                onPress={() => sendLevel(level)}
+                disabled={!isConnected}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  styles.smallLabButton,
+                  !isConnected && styles.disabledButton,
+                  pressed && styles.pressedButton,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>{level}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="nested-circular-button"
+              accessibilityRole="button"
+              onPress={sendNestedCircular}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Nested + circular</Text>
+            </Pressable>
+            <Pressable
+              testID="error-stack-button"
+              accessibilityRole="button"
+              onPress={sendErrorWithStack}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Error + stack</Text>
+            </Pressable>
+            <Pressable
+              testID="long-message-button"
+              accessibilityRole="button"
+              onPress={sendLongMessage}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Long message</Text>
+            </Pressable>
+            <Pressable
+              testID="console-info-button"
+              accessibilityRole="button"
+              onPress={sendConsoleLog}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>console.info()</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.helperText}>
+            console.info is captured by the opt-in reversible hook. Disconnect restores the original
+            console methods.
+          </Text>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="burst-1000-button"
+              accessibilityRole="button"
+              onPress={() => handleBurst(1000)}
+              disabled={!isConnected || Boolean(burst?.active)}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                (!isConnected || Boolean(burst?.active)) && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Send 1,000 logs</Text>
+            </Pressable>
+            <Pressable
+              testID="burst-10000-button"
+              accessibilityRole="button"
+              onPress={() => handleBurst(10_000)}
+              disabled={!isConnected || Boolean(burst?.active)}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                (!isConnected || Boolean(burst?.active)) && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Send 10,000 logs</Text>
+            </Pressable>
+            {burst?.active ? (
+              <Pressable
+                testID="burst-cancel-button"
+                accessibilityRole="button"
+                onPress={cancelBurst}
+                style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressedButton]}
+              >
+                <Text style={styles.secondaryButtonText}>Cancel burst</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {burst ? (
+            <Text testID="burst-status" style={styles.helperText}>
+              {burst.active
+                ? `Burst queued ${burst.sent.toLocaleString()} / ${burst.total.toLocaleString()} synthetic logs…`
+                : `Burst finished: ${burst.total.toLocaleString()} synthetic logs queued (watch ReactoCrown Logs).`}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              Controlled burst: 10,000 synthetic logs for high-volume Logs testing. The SDK queue is
+              bounded to 20,000 events / 16 MB for this test.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.cardTitle}>Device identity</Text>
           <View style={styles.statusGrid}>
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
@@ -382,7 +676,7 @@ export default function App() {
             2. Copy the pairing credential from Connection setup or the Devices dialog.{"\n"}
             3. Run adb reverse for the selected port, paste the credential above and press Connect.
             {"\n"}
-            4. Press “Send sample log” and watch the live preview in ReactoCrown.
+            4. Press “Send sample log”, then open Logs in ReactoCrown to inspect persisted rows.
           </Text>
         </View>
 
@@ -457,6 +751,8 @@ const styles = StyleSheet.create({
   tokenRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   tokenInput: { flex: 1 },
   buttonRow: { flexDirection: "row", gap: 8, marginTop: 6 },
+  buttonGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  smallLabButton: { flexGrow: 1, minWidth: 86 },
   primaryButton: {
     backgroundColor: C.primary,
     borderRadius: 4,

@@ -14,6 +14,9 @@ use reactocrown_protocol::{
     Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel, RejectionCode,
     MAX_CONNECTIONS,
 };
+use reactocrown_storage::{
+    sanitize_captured_log, CapturedLog, SessionMetadata, Storage, StorageConfig, StorageHealth,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -129,6 +132,7 @@ pub struct CoreSnapshot {
     pub last_failure: Option<HandshakeFailure>,
     pub connecting: Option<ConnectingClient>,
     pub last_event_at_ms: Option<u64>,
+    pub storage_health: Option<StorageHealth>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,6 +186,16 @@ struct State {
 pub struct Core {
     inner: Mutex<State>,
     events: broadcast::Sender<CoreEvent>,
+    storage: Option<Storage>,
+}
+
+impl fmt::Debug for Core {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Core")
+            .field("storage_attached", &self.storage.is_some())
+            .finish()
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -210,10 +224,18 @@ fn truncate_chars(value: &str, max: usize) -> (String, bool) {
 
 impl Core {
     pub fn new() -> Self {
-        Self::with_pairing_ttl(Duration::from_millis(DEFAULT_PAIRING_TTL_MS))
+        Self::with_storage_and_ttl(None, Duration::from_millis(DEFAULT_PAIRING_TTL_MS))
     }
 
     pub fn with_pairing_ttl(ttl: Duration) -> Self {
+        Self::with_storage_and_ttl(None, ttl)
+    }
+
+    pub fn with_storage(storage: Storage) -> Self {
+        Self::with_storage_and_ttl(Some(storage), Duration::from_millis(DEFAULT_PAIRING_TTL_MS))
+    }
+
+    pub fn with_storage_and_ttl(storage: Option<Storage>, ttl: Duration) -> Self {
         let now = now_ms();
         let ttl_ms = u64::try_from(ttl.as_millis())
             .unwrap_or(DEFAULT_PAIRING_TTL_MS)
@@ -239,18 +261,23 @@ impl Core {
                 last_event_at_ms: None,
             }),
             events,
+            storage,
         }
     }
 
     /// Test-harness constructor that uses a fixed pairing credential. The
     /// desktop app always uses the randomly generated per-run credential.
     pub fn with_pairing_token(token: impl Into<String>, ttl: Duration) -> Self {
-        let core = Self::with_pairing_ttl(ttl);
+        let core = Self::with_storage_and_ttl(None, ttl);
         {
             let mut state = core.inner.lock().expect("core state lock");
             state.pairing.token = token.into();
         }
         core
+    }
+
+    pub fn storage_health(&self) -> Option<StorageHealth> {
+        self.storage.as_ref().map(Storage::health)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
@@ -427,7 +454,11 @@ impl Core {
         state.connecting = None;
         state.last_failure = None;
         let started_at_ms = state.started_at_ms;
+        let metadata = device_session_metadata(&device);
         drop(state);
+        if let Some(storage) = &self.storage {
+            storage.upsert_session(metadata);
+        }
         let _ = self.events.send(CoreEvent::DeviceUpdated(device.clone()));
         let _ = self.events.send(CoreEvent::StatusChanged);
         Ok((session_id, device, started_at_ms))
@@ -447,6 +478,7 @@ impl Core {
     pub fn disconnect_session(&self, session_id: &str) -> Option<DeviceSnapshot> {
         let mut state = self.inner.lock().expect("core state lock");
         state.sessions.remove(session_id);
+        let disconnected_at_ms = now_ms();
         let updated = if let Some(device) = state
             .devices
             .iter_mut()
@@ -456,7 +488,7 @@ impl Core {
                 None
             } else {
                 device.status = DeviceStatus::Disconnected;
-                device.disconnected_at_ms = Some(now_ms());
+                device.disconnected_at_ms = Some(disconnected_at_ms);
                 Some(device.clone())
             }
         } else {
@@ -464,6 +496,9 @@ impl Core {
         };
         drop(state);
         if let Some(device) = updated {
+            if let Some(storage) = &self.storage {
+                storage.end_session(session_id, disconnected_at_ms);
+            }
             let _ = self.events.send(CoreEvent::DeviceUpdated(device.clone()));
             let _ = self.events.send(CoreEvent::StatusChanged);
             Some(device)
@@ -518,10 +553,12 @@ impl Core {
                 device.session_id == session_id && device.status == DeviceStatus::Connected
             })
             .ok_or(CoreError::UnknownSession)?;
+        let pairing_token = state.pairing.token.clone();
 
         let mut accepted = 0usize;
         let mut duplicates = 0usize;
         let mut previews: Vec<LogPreview> = Vec::new();
+        let mut captured_logs: Vec<CapturedLog> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -546,7 +583,17 @@ impl Core {
                     let device = &mut state.devices[device_index];
                     device.events_received = device.events_received.saturating_add(1);
                     device.last_activity_at_ms = now;
-                    let preview = build_preview(&id, session_id, device, timestamp, now, payload);
+                    let preview =
+                        build_preview(&id, session_id, device, timestamp, now, payload.clone());
+                    let captured = build_captured_log(
+                        &id,
+                        session_id,
+                        timestamp,
+                        now,
+                        payload,
+                        &pairing_token,
+                    );
+                    captured_logs.push(captured);
                     previews.push(preview);
                 }
                 Event::DeviceInfo { payload, .. } => {
@@ -604,6 +651,18 @@ impl Core {
         };
         drop(state);
 
+        if let Some(storage) = &self.storage {
+            if let Some(device) = &updated_device {
+                storage.upsert_session(device_session_metadata(device));
+            }
+            if !captured_logs.is_empty() {
+                storage.insert_logs(captured_logs);
+            }
+            if dropped > 0 {
+                storage.record_dropped(session_id, dropped);
+            }
+        }
+
         for preview in previews {
             let _ = self.events.send(CoreEvent::Log(preview));
         }
@@ -640,6 +699,7 @@ impl Core {
             last_failure: state.last_failure.clone(),
             connecting: state.connecting.clone(),
             last_event_at_ms: state.last_event_at_ms,
+            storage_health: self.storage_health(),
         }
     }
 }
@@ -671,6 +731,57 @@ fn build_preview(
         source: payload.source,
         truncated,
     }
+}
+
+fn device_session_metadata(device: &DeviceSnapshot) -> SessionMetadata {
+    SessionMetadata {
+        session_id: device.session_id.clone(),
+        client_name: device.client_name.clone(),
+        client_version: device.client_version.clone(),
+        capabilities: device
+            .capabilities
+            .iter()
+            .map(|capability| capability.as_str().to_string())
+            .collect(),
+        app_name: device.app_name.clone(),
+        app_version: device.app_version.clone(),
+        platform: device.platform.clone(),
+        device_name: device
+            .device_name
+            .clone()
+            .or_else(|| Some(device.name.clone())),
+        device_id: device.device_id.clone(),
+        os_version: device.os_version.clone(),
+        runtime_version: device.runtime_version.clone(),
+        started_at_ms: device.connected_at_ms,
+    }
+}
+
+fn build_captured_log(
+    event_id: &str,
+    session_id: &str,
+    timestamp: u64,
+    received_at_ms: u64,
+    payload: LogEntryPayload,
+    pairing_token: &str,
+) -> CapturedLog {
+    let mut log = CapturedLog {
+        event_id: event_id.to_string(),
+        session_id: session_id.to_string(),
+        timestamp_ms: timestamp,
+        received_at_ms,
+        level: payload.level,
+        source: payload.source,
+        message: payload.message,
+        args: payload.args,
+        stack: payload.stack,
+        message_truncated: false,
+        args_truncated: false,
+        stack_truncated: false,
+    };
+    let config = StorageConfig::default();
+    sanitize_captured_log(&mut log, &config, &[pairing_token]);
+    log
 }
 
 trait ClientMetadataLabel {
@@ -928,5 +1039,133 @@ mod tests {
         core.register_session(metadata(), vec![Capability::Logs])
             .unwrap();
         assert!(core.snapshot().last_failure.is_none());
+    }
+
+    #[tokio::test]
+    async fn persists_sanitized_logs_through_attached_storage() {
+        use reactocrown_protocol::{LogLevel, MAX_TEXT_CHARS};
+        use reactocrown_storage::{LogQuery, PageDirection, StorageConfig};
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage_and_ttl(Some(storage.clone()), Duration::from_secs(60));
+        let (session_id, _device, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let token = core.pairing_info().token;
+        let event = Event::LogEntry {
+            id: "evt-persist-1".to_string(),
+            timestamp: now_ms(),
+            payload: LogEntryPayload {
+                level: LogLevel::Error,
+                message: format!("failed password=hunter2 Bearer abc.def and credential {token}"),
+                source: Some("test/persist".to_string()),
+                args: Some(vec![serde_json::json!({
+                    "password": "hunter2",
+                    "token": "abc.def",
+                    "safe": "visible",
+                    "nested": { "cookie": "session-secret" }
+                })]),
+                stack: Some("Error: synthetic stack".to_string()),
+            },
+        };
+        core.handle_batch(&session_id, batch(1, vec![event]))
+            .unwrap();
+        storage.flush().await.expect("flush storage");
+
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, session_id);
+        assert_eq!(sessions[0].log_count, 1);
+
+        let page = storage
+            .query_logs(LogQuery {
+                session_id: session_id.clone(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("logs page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].event_id, "evt-persist-1");
+
+        let detail = storage
+            .get_log_detail(&session_id, "evt-persist-1")
+            .await
+            .expect("detail")
+            .expect("stored detail");
+        assert!(detail.message.chars().count() <= MAX_TEXT_CHARS);
+        assert!(!detail.message.contains("hunter2"));
+        assert!(!detail.message.contains(&token));
+        let encoded = serde_json::to_string(&detail.args).unwrap();
+        assert!(!encoded.contains("hunter2"));
+        assert!(!encoded.contains("abc.def"));
+        assert!(!encoded.contains("session-secret"));
+        assert!(encoded.contains("visible"));
+        assert_eq!(detail.stack.as_deref(), Some("Error: synthetic stack"));
+
+        core.disconnect_session(&session_id).expect("disconnected");
+        storage.flush().await.expect("flush end session");
+        let after = storage
+            .list_sessions(10)
+            .await
+            .expect("sessions after disconnect");
+        assert!(after[0].ended_at_ms.is_some());
+        let health = core.storage_health().expect("storage health");
+        assert!(health.ok, "unexpected storage health: {health:?}");
+    }
+
+    #[tokio::test]
+    async fn records_dropped_events_on_the_session_and_ignores_duplicate_ids() {
+        use reactocrown_storage::{LogQuery, PageDirection, StorageConfig};
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage_and_ttl(Some(storage.clone()), Duration::from_secs(60));
+        let (session_id, _device, _) = core
+            .register_session(metadata(), vec![Capability::Logs])
+            .unwrap();
+        let event = Event::LogEntry {
+            id: "evt-dup-1".to_string(),
+            timestamp: now_ms(),
+            payload: LogEntryPayload {
+                level: LogLevel::Info,
+                message: "duplicate test".to_string(),
+                source: None,
+                args: None,
+                stack: None,
+            },
+        };
+        core.handle_batch(&session_id, batch(1, vec![event.clone()]))
+            .unwrap();
+        let second = core
+            .handle_batch(&session_id, batch(2, vec![event]))
+            .unwrap();
+        assert_eq!(second.duplicates, 1);
+        let dropped = EventBatchPayload {
+            seq: 3,
+            dropped: 4,
+            events: vec![],
+        };
+        let outcome = core.handle_batch(&session_id, dropped).unwrap();
+        assert_eq!(outcome.dropped, 4);
+        storage.flush().await.expect("flush");
+
+        let page = storage
+            .query_logs(LogQuery {
+                session_id,
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.facets.dropped_reported, 4);
     }
 }

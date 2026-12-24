@@ -1,5 +1,6 @@
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown } from "lucide-react";
+import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export interface SelectOption {
@@ -15,6 +16,7 @@ export function Select({
   ariaLabel,
   className,
   disabled,
+  leadingIcon,
 }: {
   id?: string;
   value: string;
@@ -23,6 +25,7 @@ export function Select({
   ariaLabel: string;
   className?: string;
   disabled?: boolean;
+  leadingIcon?: ReactNode;
 }) {
   return (
     <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>
@@ -34,6 +37,7 @@ export function Select({
           className,
         )}
       >
+        {leadingIcon ? <span className="shrink-0 text-muted">{leadingIcon}</span> : null}
         <span className="min-w-0 flex-1 truncate text-left">
           <SelectPrimitive.Value />
         </span>

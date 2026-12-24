@@ -462,8 +462,9 @@ export function WelcomePage() {
               fields and the pairing credential before events enter its bounded queue.
             </p>
             <p className={HELPER_CLASS}>
-              Live events stay in a bounded in-memory preview (200 logs); persistent log storage
-              arrives in Sprint 03. No telemetry · no account · no cloud sync.
+              Live events are sanitized before capture and persisted in a bounded local SQLite log
+              store; the Logs inspector filters, inspects, exports and clears per session. No
+              telemetry · no account · no cloud sync.
             </p>
           </section>
 

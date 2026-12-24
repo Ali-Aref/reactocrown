@@ -9,6 +9,7 @@ description = "Session, pairing and event normalization core for ReactoCrown (in
 
 [dependencies]
 reactocrown-protocol = { path = "../protocol" }
+reactocrown-storage = { path = "../storage" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "1"
 thiserror = "=2.0.24"

@@ -2,6 +2,7 @@ import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
 import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { cn } from "@/lib/utils";
 
@@ -14,6 +15,7 @@ export function StatusBar() {
   const route = useRouteStore((state) => state.route);
   const mode = useConnectionStore((state) => state.mode);
   const status = useConnectionStore((state) => state.status);
+  const logsContext = useLogsSelectionStore((state) => state.context);
   const fixtureEvents = DEMO_LOGS.length + DEMO_REQUESTS.length;
 
   let dotTone: StatusDotTone = "warning";
@@ -49,16 +51,28 @@ export function StatusBar() {
   const activeDevice = connected[0] ?? null;
   const liveCount = status?.connectedDevices ?? 0;
   const isDesktopStatus = mode === "desktop" && status !== null;
+  const storedContext =
+    logsContext && !logsContext.isDemo && !logsContext.isLive ? logsContext : null;
   const sessionLabel = activeDevice
     ? `${activeDevice.appName ?? activeDevice.name}${activeDevice.appVersion ? ` ${activeDevice.appVersion}` : ""} — live`
-    : route === "welcome"
-      ? "None"
-      : "Demo fixture";
-  const captureLabel = activeDevice ? "Live preview (memory)" : "unavailable";
+    : storedContext
+      ? `${storedContext.appName ?? "Stored session"}${
+          storedContext.appVersion ? ` ${storedContext.appVersion}` : ""
+        } — historical · read-only`
+      : route === "welcome"
+        ? "None"
+        : "Demo fixture";
+  const captureLabel = activeDevice
+    ? "Persisted locally"
+    : storedContext
+      ? "Read-only history"
+      : "unavailable";
   const eventLabel =
     activeDevice && status
       ? `${status.totalEvents} live events`
-      : `${fixtureEvents} fixture events`;
+      : storedContext
+        ? `${storedContext.logCount} stored logs`
+        : `${fixtureEvents} fixture events`;
 
   return (
     <footer

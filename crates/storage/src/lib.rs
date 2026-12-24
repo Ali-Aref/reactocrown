@@ -1,0 +1,2170 @@
+//! Local SQLite persistence for ReactoCrown captured logs.
+//!
+//! A dedicated worker thread owns the `rusqlite::Connection`; producers only
+//! enqueue bounded commands. Writes are grouped in transactions, queries use
+//! keyset cursors over indexed sessions and retention is enforced per session
+//! and globally. The database path stays inside the desktop app-data directory
+//! and is never exposed to the webview.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use reactocrown_protocol::LogLevel;
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
+
+mod redaction;
+
+pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+
+pub const MAX_MESSAGE_CHARS: usize = 8192;
+pub const MAX_STACK_CHARS: usize = 8192;
+pub const MAX_SOURCE_CHARS: usize = 128;
+pub const MAX_ARGS_JSON_BYTES: usize = 32 * 1024;
+pub const MAX_PREVIEW_CHARS: usize = 300;
+pub const DEFAULT_MAX_LOGS_PER_SESSION: usize = 100_000;
+pub const DEFAULT_MAX_TOTAL_LOGS: usize = 200_000;
+pub const DEFAULT_RETENTION_DAYS: u32 = 14;
+pub const DEFAULT_MAX_EXPORT_LOGS: usize = 100_000;
+pub const DEFAULT_CHANNEL_CAPACITY: usize = 512;
+pub const MAX_PAGE_LIMIT: u32 = 500;
+pub const MAX_SESSION_LIST_LIMIT: u32 = 50;
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const MIGRATION_VERSION: i64 = 1;
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum StorageError {
+    #[error("Local log storage is unavailable.")]
+    Unavailable,
+    #[error("Local log storage could not be opened.")]
+    OpenFailed,
+    #[error("Local log storage could not read logs.")]
+    ReadFailed,
+    #[error("Local log storage could not save logs.")]
+    WriteFailed,
+    #[error("Local log storage queue is full; new logs could not be queued.")]
+    QueueFull,
+    #[error("Session not found.")]
+    SessionNotFound,
+    #[error("Invalid log query.")]
+    InvalidQuery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageConfig {
+    pub max_logs_per_session: usize,
+    pub max_total_logs: usize,
+    pub retention_days: u32,
+    pub max_message_chars: usize,
+    pub max_args_bytes: usize,
+    pub max_export_logs: usize,
+    pub channel_capacity: usize,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            max_logs_per_session: DEFAULT_MAX_LOGS_PER_SESSION,
+            max_total_logs: DEFAULT_MAX_TOTAL_LOGS,
+            retention_days: DEFAULT_RETENTION_DAYS,
+            max_message_chars: MAX_MESSAGE_CHARS,
+            max_args_bytes: MAX_ARGS_JSON_BYTES,
+            max_export_logs: DEFAULT_MAX_EXPORT_LOGS,
+            channel_capacity: DEFAULT_CHANNEL_CAPACITY,
+        }
+    }
+}
+
+impl StorageConfig {
+    fn normalized(mut self) -> Self {
+        self.max_logs_per_session = self.max_logs_per_session.max(1);
+        self.max_total_logs = self.max_total_logs.max(1);
+        self.max_message_chars = self.max_message_chars.clamp(256, MAX_MESSAGE_CHARS);
+        self.max_args_bytes = self.max_args_bytes.clamp(1024, 64 * 1024);
+        self.max_export_logs = self.max_export_logs.max(1);
+        self.channel_capacity = self.channel_capacity.clamp(16, 4096);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageHealth {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub dropped_writes: u64,
+    pub write_batches: u64,
+    pub log_events_written: u64,
+}
+
+impl StorageHealth {
+    fn initial() -> Self {
+        Self {
+            ok: true,
+            error: None,
+            dropped_writes: 0,
+            write_batches: 0,
+            log_events_written: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMetadata {
+    pub session_id: String,
+    pub client_name: String,
+    pub client_version: String,
+    pub capabilities: Vec<String>,
+    pub app_name: Option<String>,
+    pub app_version: Option<String>,
+    pub platform: Option<String>,
+    pub device_name: Option<String>,
+    pub device_id: Option<String>,
+    pub os_version: Option<String>,
+    pub runtime_version: Option<String>,
+    pub started_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedLog {
+    pub event_id: String,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub received_at_ms: u64,
+    pub level: LogLevel,
+    pub source: Option<String>,
+    pub message: String,
+    pub args: Option<Vec<JsonValue>>,
+    pub stack: Option<String>,
+    #[serde(default)]
+    pub message_truncated: bool,
+    #[serde(default)]
+    pub args_truncated: bool,
+    #[serde(default)]
+    pub stack_truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageDirection {
+    Latest,
+    Older,
+    Newer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogQuery {
+    pub session_id: String,
+    pub direction: PageDirection,
+    #[serde(default)]
+    pub cursor_id: Option<i64>,
+    #[serde(default = "default_page_limit")]
+    pub limit: u32,
+    #[serde(default)]
+    pub level: Option<LogLevel>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+}
+
+fn default_page_limit() -> u32 {
+    250
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelCounts {
+    pub trace: u64,
+    pub debug: u64,
+    pub info: u64,
+    pub warning: u64,
+    pub error: u64,
+}
+
+impl LevelCounts {
+    fn add(&mut self, level: LogLevel, count: u64) {
+        match level {
+            LogLevel::Trace => self.trace = self.trace.saturating_add(count),
+            LogLevel::Debug => self.debug = self.debug.saturating_add(count),
+            LogLevel::Info => self.info = self.info.saturating_add(count),
+            LogLevel::Warning => self.warning = self.warning.saturating_add(count),
+            LogLevel::Error => self.error = self.error.saturating_add(count),
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.trace
+            .saturating_add(self.debug)
+            .saturating_add(self.info)
+            .saturating_add(self.warning)
+            .saturating_add(self.error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogFacets {
+    pub total: u64,
+    pub by_level: LevelCounts,
+    pub sources: Vec<String>,
+    pub dropped_reported: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogRow {
+    pub id: i64,
+    pub event_id: String,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub received_at_ms: u64,
+    pub level: LogLevel,
+    pub source: Option<String>,
+    pub message_preview: String,
+    pub preview_truncated: bool,
+    pub repeat_key: String,
+    pub args_present: bool,
+    pub stack_present: bool,
+    pub message_truncated: bool,
+    pub args_truncated: bool,
+    pub stack_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPage {
+    pub session_id: String,
+    pub rows: Vec<LogRow>,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub matched_count: u64,
+    pub facets: LogFacets,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogDetail {
+    pub id: i64,
+    pub event_id: String,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub received_at_ms: u64,
+    pub level: LogLevel,
+    pub source: Option<String>,
+    pub message: String,
+    pub message_truncated: bool,
+    pub args: Option<JsonValue>,
+    pub args_truncated: bool,
+    pub stack: Option<String>,
+    pub stack_truncated: bool,
+    pub repeat_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogSessionSummary {
+    pub session_id: String,
+    pub app_name: Option<String>,
+    pub app_version: Option<String>,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
+    pub os_version: Option<String>,
+    pub client_name: String,
+    pub client_version: String,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub log_count: u64,
+    pub dropped_reported: u64,
+    pub last_log_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearLogsResult {
+    pub session_id: String,
+    pub cleared: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogExportDocument {
+    pub format: &'static str,
+    pub exported_at_ms: u64,
+    pub truncated: bool,
+    pub session: LogSessionSummary,
+    pub logs: Vec<LogDetail>,
+}
+
+#[derive(Debug)]
+enum Command {
+    UpsertSession(SessionMetadata),
+    EndSession {
+        session_id: String,
+        ended_at_ms: u64,
+    },
+    RecordDropped {
+        session_id: String,
+        dropped: u64,
+    },
+    InsertLogs(Vec<CapturedLog>),
+    QueryLogs {
+        query: LogQuery,
+        reply: oneshot::Sender<Result<LogPage, StorageError>>,
+    },
+    GetLogDetail {
+        session_id: String,
+        event_id: String,
+        reply: oneshot::Sender<Result<Option<LogDetail>, StorageError>>,
+    },
+    ListSessions {
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<LogSessionSummary>, StorageError>>,
+    },
+    ClearSessionLogs {
+        session_id: String,
+        reply: oneshot::Sender<Result<ClearLogsResult, StorageError>>,
+    },
+    ExportSession {
+        session_id: String,
+        reply: oneshot::Sender<Result<LogExportDocument, StorageError>>,
+    },
+    Flush {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+struct Inner {
+    sender: Mutex<Option<mpsc::Sender<Command>>>,
+    health: Arc<Mutex<StorageHealth>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Ok(mut sender) = self.sender.lock() {
+            let _ = sender.take();
+        }
+        if let Ok(mut worker) = self.worker.lock() {
+            if let Some(handle) = worker.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Storage {
+    inner: Arc<Inner>,
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(1)
+        .max(1)
+}
+
+fn level_to_str(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Trace => "trace",
+        LogLevel::Debug => "debug",
+        LogLevel::Info => "info",
+        LogLevel::Warning => "warning",
+        LogLevel::Error => "error",
+    }
+}
+
+fn parse_level(value: &str) -> LogLevel {
+    match value {
+        "trace" => LogLevel::Trace,
+        "debug" => LogLevel::Debug,
+        "warning" => LogLevel::Warning,
+        "error" => LogLevel::Error,
+        _ => LogLevel::Info,
+    }
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> (String, bool) {
+    let count = value.chars().count();
+    if count <= max_chars {
+        return (value.to_string(), false);
+    }
+    (value.chars().take(max_chars).collect(), true)
+}
+
+fn repeat_key(level: LogLevel, source: Option<&str>, message: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(level_to_str(level).as_bytes());
+    mix(source.unwrap_or("").as_bytes());
+    mix(message.as_bytes());
+    format!("{hash:016x}")
+}
+
+/// Applies bounds and second-pass redaction before a captured log is persisted.
+pub fn sanitize_captured_log(log: &mut CapturedLog, config: &StorageConfig, secrets: &[&str]) {
+    let (message, message_truncated) = truncate_chars(&log.message, config.max_message_chars);
+    log.message = redact_text(&message, secrets);
+    log.message_truncated |= message_truncated;
+
+    if let Some(source) = &log.source {
+        let (source, _) = truncate_chars(&redact_text(source, secrets), MAX_SOURCE_CHARS);
+        log.source = Some(source);
+    }
+    if let Some(stack) = &log.stack {
+        let (stack, stack_truncated) =
+            truncate_chars(&redact_text(stack, secrets), MAX_STACK_CHARS);
+        log.stack = Some(stack);
+        log.stack_truncated |= stack_truncated;
+    }
+    if let Some(args) = &mut log.args {
+        for value in args.iter_mut() {
+            redact_json_value(value);
+        }
+        if args.len() == 1 {
+            if let Some(JsonValue::String(text)) = args.first() {
+                let redacted = redact_text(text, secrets);
+                if redacted != *text {
+                    args[0] = JsonValue::String(redacted);
+                }
+            }
+        }
+        let serialized_len = serde_json::to_vec(args)
+            .map(|bytes| bytes.len())
+            .unwrap_or(usize::MAX);
+        if serialized_len > config.max_args_bytes {
+            log.args = Some(vec![JsonValue::String(format!(
+                "[Structured data truncated: exceeded {} bytes]",
+                config.max_args_bytes
+            ))]);
+            log.args_truncated = true;
+        }
+    }
+}
+
+fn configure_connection(connection: &Connection, in_memory: bool) -> Result<(), rusqlite::Error> {
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    if !in_memory {
+        let _: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        let _ = connection.pragma_update(None, "synchronous", "NORMAL");
+    }
+    Ok(())
+}
+
+fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at_ms INTEGER NOT NULL
+        );",
+    )?;
+    let current: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if current < MIGRATION_VERSION {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL DEFAULT '',
+                platform TEXT NOT NULL DEFAULT '',
+                first_seen_at_ms INTEGER NOT NULL,
+                last_seen_at_ms INTEGER NOT NULL,
+                UNIQUE(name, version, platform)
+            );
+            CREATE TABLE devices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                identity_key TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                platform TEXT NOT NULL DEFAULT '',
+                os_version TEXT NOT NULL DEFAULT '',
+                first_seen_at_ms INTEGER NOT NULL,
+                last_seen_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                application_ref_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+                device_ref_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+                client_name TEXT NOT NULL,
+                client_version TEXT NOT NULL,
+                capabilities_json TEXT NOT NULL,
+                app_name TEXT,
+                app_version TEXT,
+                platform TEXT,
+                device_name TEXT,
+                device_id TEXT,
+                os_version TEXT,
+                runtime_version TEXT,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER,
+                event_count INTEGER NOT NULL DEFAULT 0,
+                dropped_reported INTEGER NOT NULL DEFAULT 0,
+                last_log_at_ms INTEGER,
+                created_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX sessions_activity_idx ON sessions(started_at_ms DESC);
+            CREATE TABLE log_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                event_id TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                level TEXT NOT NULL,
+                source TEXT,
+                message TEXT NOT NULL,
+                message_truncated INTEGER NOT NULL DEFAULT 0,
+                args_json TEXT,
+                args_truncated INTEGER NOT NULL DEFAULT 0,
+                stack TEXT,
+                stack_truncated INTEGER NOT NULL DEFAULT 0,
+                repeat_key TEXT NOT NULL,
+                payload_bytes INTEGER NOT NULL,
+                UNIQUE(session_id, event_id)
+            );
+            CREATE INDEX log_events_session_idx ON log_events(session_id, id);
+            CREATE INDEX log_events_session_level_idx ON log_events(session_id, level, id);
+            CREATE INDEX log_events_session_source_idx ON log_events(session_id, source, id);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![MIGRATION_VERSION, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+fn run_retention_cleanup(
+    connection: &Connection,
+    config: &StorageConfig,
+) -> Result<(), rusqlite::Error> {
+    if config.retention_days == 0 {
+        return Ok(());
+    }
+    let cutoff = now_ms().saturating_sub(u64::from(config.retention_days).saturating_mul(DAY_MS));
+    let cutoff = i64::try_from(cutoff).unwrap_or(i64::MAX);
+    connection.execute(
+        "DELETE FROM log_events WHERE session_id IN (
+            SELECT id FROM sessions WHERE COALESCE(ended_at_ms, started_at_ms) < ?1
+        )",
+        params![cutoff],
+    )?;
+    connection.execute(
+        "DELETE FROM sessions WHERE COALESCE(ended_at_ms, started_at_ms) < ?1",
+        params![cutoff],
+    )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        if metadata.is_file() {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar = std::path::PathBuf::from(sidecar);
+        if let Ok(metadata) = std::fs::metadata(&sidecar) {
+            if metadata.is_file() {
+                let _ = std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) {}
+
+impl Storage {
+    pub fn open(path: impl AsRef<Path>, config: StorageConfig) -> Result<Self, StorageError> {
+        let config = config.normalized();
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| StorageError::OpenFailed)?;
+        }
+        let mut connection = Connection::open(path).map_err(|_| StorageError::OpenFailed)?;
+        configure_connection(&connection, false).map_err(|_| StorageError::OpenFailed)?;
+        run_migrations(&mut connection).map_err(|_| StorageError::OpenFailed)?;
+        run_retention_cleanup(&connection, &config).map_err(|_| StorageError::OpenFailed)?;
+        restrict_file_permissions(path);
+        Ok(Self::spawn_worker(connection, config))
+    }
+
+    pub fn open_in_memory(config: StorageConfig) -> Result<Self, StorageError> {
+        let config = config.normalized();
+        let mut connection = Connection::open_in_memory().map_err(|_| StorageError::OpenFailed)?;
+        configure_connection(&connection, true).map_err(|_| StorageError::OpenFailed)?;
+        run_migrations(&mut connection).map_err(|_| StorageError::OpenFailed)?;
+        Ok(Self::spawn_worker(connection, config))
+    }
+
+    fn spawn_worker(connection: Connection, config: StorageConfig) -> Self {
+        let (sender, receiver) = mpsc::channel(config.channel_capacity);
+        let health = Arc::new(Mutex::new(StorageHealth::initial()));
+        let worker_health = Arc::clone(&health);
+        let handle = std::thread::Builder::new()
+            .name("reactocrown-storage".to_string())
+            .spawn(move || worker_loop(connection, receiver, worker_health, config))
+            .expect("spawn storage worker");
+        Self {
+            inner: Arc::new(Inner {
+                sender: Mutex::new(Some(sender)),
+                health,
+                worker: Mutex::new(Some(handle)),
+            }),
+        }
+    }
+
+    pub fn health(&self) -> StorageHealth {
+        self.inner
+            .health
+            .lock()
+            .map(|health| health.clone())
+            .unwrap_or(StorageHealth {
+                ok: false,
+                error: Some("Local log storage health could not be read.".to_string()),
+                dropped_writes: 0,
+                write_batches: 0,
+                log_events_written: 0,
+            })
+    }
+
+    fn enqueue(&self, command: Command, dropped_count: u64) {
+        let sent = self
+            .inner
+            .sender
+            .lock()
+            .ok()
+            .and_then(|sender| {
+                sender
+                    .as_ref()
+                    .map(|sender| sender.try_send(command).is_ok())
+            })
+            .unwrap_or(false);
+        if !sent {
+            record_enqueue_failure(&self.inner.health, dropped_count);
+        }
+    }
+
+    fn sender(&self) -> Result<mpsc::Sender<Command>, StorageError> {
+        self.inner
+            .sender
+            .lock()
+            .ok()
+            .and_then(|sender| sender.clone())
+            .ok_or(StorageError::Unavailable)
+    }
+
+    pub fn upsert_session(&self, metadata: SessionMetadata) {
+        self.enqueue(Command::UpsertSession(metadata), 0);
+    }
+
+    pub fn end_session(&self, session_id: &str, ended_at_ms: u64) {
+        self.enqueue(
+            Command::EndSession {
+                session_id: session_id.to_string(),
+                ended_at_ms,
+            },
+            0,
+        );
+    }
+
+    pub fn record_dropped(&self, session_id: &str, dropped: u64) {
+        if dropped == 0 {
+            return;
+        }
+        self.enqueue(
+            Command::RecordDropped {
+                session_id: session_id.to_string(),
+                dropped,
+            },
+            0,
+        );
+    }
+
+    pub fn insert_logs(&self, logs: Vec<CapturedLog>) {
+        if logs.is_empty() {
+            return;
+        }
+        let dropped = logs.len() as u64;
+        self.enqueue(Command::InsertLogs(logs), dropped);
+    }
+
+    async fn request<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<Result<T, StorageError>>) -> Command,
+    ) -> Result<T, StorageError> {
+        let (reply, receiver) = oneshot::channel();
+        self.sender()?
+            .send(build(reply))
+            .await
+            .map_err(|_| StorageError::Unavailable)?;
+        receiver.await.map_err(|_| StorageError::Unavailable)?
+    }
+
+    pub async fn query_logs(&self, query: LogQuery) -> Result<LogPage, StorageError> {
+        self.request(|reply| Command::QueryLogs { query, reply })
+            .await
+    }
+
+    pub async fn get_log_detail(
+        &self,
+        session_id: &str,
+        event_id: &str,
+    ) -> Result<Option<LogDetail>, StorageError> {
+        let session_id = session_id.to_string();
+        let event_id = event_id.to_string();
+        self.request(|reply| Command::GetLogDetail {
+            session_id,
+            event_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_sessions(&self, limit: u32) -> Result<Vec<LogSessionSummary>, StorageError> {
+        self.request(|reply| Command::ListSessions { limit, reply })
+            .await
+    }
+
+    pub async fn clear_session_logs(
+        &self,
+        session_id: &str,
+    ) -> Result<ClearLogsResult, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ClearSessionLogs { session_id, reply })
+            .await
+    }
+
+    pub async fn export_session(
+        &self,
+        session_id: &str,
+    ) -> Result<LogExportDocument, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ExportSession { session_id, reply })
+            .await
+    }
+
+    /// Waits until all previously enqueued writes and commands are processed.
+    pub async fn flush(&self) -> Result<(), StorageError> {
+        let (reply, receiver) = oneshot::channel();
+        self.sender()?
+            .send(Command::Flush { reply })
+            .await
+            .map_err(|_| StorageError::Unavailable)?;
+        receiver.await.map_err(|_| StorageError::Unavailable)
+    }
+}
+
+fn record_enqueue_failure(health: &Arc<Mutex<StorageHealth>>, dropped: u64) {
+    if let Ok(mut health) = health.lock() {
+        health.ok = false;
+        health.error =
+            Some("Local log storage queue is full; new logs were not saved.".to_string());
+        health.dropped_writes = health.dropped_writes.saturating_add(dropped);
+    }
+}
+
+fn record_worker_error(health: &Arc<Mutex<StorageHealth>>, message: &str, dropped: u64) {
+    if let Ok(mut health) = health.lock() {
+        health.ok = false;
+        health.error = Some(message.to_string());
+        health.dropped_writes = health.dropped_writes.saturating_add(dropped);
+    }
+}
+
+fn record_worker_success(health: &Arc<Mutex<StorageHealth>>, batches: u64, events: u64) {
+    if let Ok(mut health) = health.lock() {
+        health.write_batches = health.write_batches.saturating_add(batches);
+        health.log_events_written = health.log_events_written.saturating_add(events);
+    }
+}
+
+fn worker_loop(
+    mut connection: Connection,
+    mut receiver: mpsc::Receiver<Command>,
+    health: Arc<Mutex<StorageHealth>>,
+    config: StorageConfig,
+) {
+    let mut session_counts: HashMap<String, i64> = HashMap::new();
+    let mut total_count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+        .unwrap_or(0);
+    let mut pending: std::collections::VecDeque<Command> = std::collections::VecDeque::new();
+
+    loop {
+        let next = match pending.pop_front() {
+            Some(command) => command,
+            None => match receiver.blocking_recv() {
+                Some(command) => command,
+                None => break,
+            },
+        };
+        match next {
+            Command::UpsertSession(metadata) => {
+                if let Err(error) = upsert_session(&mut connection, &metadata) {
+                    let _ = error;
+                    record_worker_error(
+                        &health,
+                        "Local log storage could not save session metadata.",
+                        0,
+                    );
+                } else {
+                    record_worker_success(&health, 1, 0);
+                }
+            }
+            Command::EndSession {
+                session_id,
+                ended_at_ms,
+            } => {
+                let result = connection.execute(
+                    "UPDATE sessions SET ended_at_ms = COALESCE(ended_at_ms, ?2) WHERE id = ?1",
+                    params![session_id, ended_at_ms as i64],
+                );
+                if result.is_err() {
+                    record_worker_error(
+                        &health,
+                        "Local log storage could not update a session.",
+                        0,
+                    );
+                }
+            }
+            Command::RecordDropped {
+                session_id,
+                dropped,
+            } => {
+                let result = connection.execute(
+                    "UPDATE sessions SET dropped_reported = dropped_reported + ?2 WHERE id = ?1",
+                    params![session_id, dropped as i64],
+                );
+                if result.is_err() {
+                    record_worker_error(
+                        &health,
+                        "Local log storage could not record dropped events.",
+                        0,
+                    );
+                }
+            }
+            Command::InsertLogs(mut logs) => {
+                let mut extra: Vec<CapturedLog> = Vec::new();
+                while logs.len() + extra.len() < 1024 {
+                    match receiver.try_recv() {
+                        Ok(Command::InsertLogs(more)) => extra.extend(more),
+                        Ok(other) => {
+                            pending.push_back(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                logs.extend(extra);
+                let count = logs.len() as u64;
+                match insert_logs(
+                    &mut connection,
+                    &config,
+                    logs,
+                    &mut session_counts,
+                    &mut total_count,
+                ) {
+                    Ok(inserted) => record_worker_success(&health, 1, inserted),
+                    Err(error) => {
+                        let _ = error;
+                        record_worker_error(
+                            &health,
+                            "Local log storage could not save a log batch.",
+                            count,
+                        );
+                    }
+                }
+            }
+            Command::QueryLogs { query, reply } => {
+                let _ = reply.send(query_logs(&connection, &config, query));
+            }
+            Command::GetLogDetail {
+                session_id,
+                event_id,
+                reply,
+            } => {
+                let _ = reply.send(get_log_detail(&connection, &session_id, &event_id));
+            }
+            Command::ListSessions { limit, reply } => {
+                let _ = reply.send(list_sessions(&connection, limit));
+            }
+            Command::ClearSessionLogs { session_id, reply } => {
+                let result = clear_session_logs(
+                    &mut connection,
+                    &session_id,
+                    &mut session_counts,
+                    &mut total_count,
+                );
+                if result.is_ok() {
+                    if let Ok(ClearLogsResult { cleared, .. }) = &result {
+                        if *cleared > 0 {
+                            record_worker_success(&health, 1, 0);
+                        }
+                    }
+                } else {
+                    record_worker_error(
+                        &health,
+                        "Local log storage could not clear session logs.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::ExportSession { session_id, reply } => {
+                let _ = reply.send(export_session(&connection, &config, &session_id));
+            }
+            Command::Flush { reply } => {
+                let _ = reply.send(());
+            }
+        }
+    }
+}
+
+fn upsert_session(
+    connection: &mut Connection,
+    metadata: &SessionMetadata,
+) -> Result<(), rusqlite::Error> {
+    let transaction = connection.transaction()?;
+
+    let application_id: Option<i64> = if let Some(app_name) = metadata.app_name.as_deref() {
+        let (app_name, _) = truncate_chars(app_name, 128);
+        let (app_version, _) = truncate_chars(metadata.app_version.as_deref().unwrap_or(""), 64);
+        let (platform, _) = truncate_chars(metadata.platform.as_deref().unwrap_or(""), 32);
+        transaction.execute(
+            "INSERT INTO applications (name, version, platform, first_seen_at_ms, last_seen_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT(name, version, platform) DO UPDATE SET last_seen_at_ms = excluded.last_seen_at_ms",
+            params![app_name, app_version, platform, metadata.started_at_ms as i64],
+        )?;
+        transaction
+            .query_row(
+                "SELECT id FROM applications WHERE name = ?1 AND version = ?2 AND platform = ?3",
+                params![app_name, app_version, platform],
+                |row| row.get(0),
+            )
+            .optional()?
+    } else {
+        None
+    };
+
+    let device_id: Option<i64> = {
+        let device_name = metadata
+            .device_name
+            .clone()
+            .or_else(|| metadata.device_id.clone());
+        if let Some(device_name) = device_name {
+            let (device_name, _) = truncate_chars(&device_name, 128);
+            let identity_key = metadata
+                .device_id
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}|{}",
+                        device_name,
+                        metadata.platform.clone().unwrap_or_default()
+                    )
+                });
+            let (identity_key, _) = truncate_chars(&identity_key, 256);
+            let (platform, _) = truncate_chars(metadata.platform.as_deref().unwrap_or(""), 32);
+            let (os_version, _) = truncate_chars(metadata.os_version.as_deref().unwrap_or(""), 64);
+            transaction.execute(
+                "INSERT INTO devices (identity_key, name, platform, os_version, first_seen_at_ms, last_seen_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(identity_key) DO UPDATE SET
+                    name = excluded.name,
+                    platform = excluded.platform,
+                    os_version = excluded.os_version,
+                    last_seen_at_ms = excluded.last_seen_at_ms",
+                params![
+                    identity_key,
+                    device_name,
+                    platform,
+                    os_version,
+                    metadata.started_at_ms as i64
+                ],
+            )?;
+            transaction
+                .query_row(
+                    "SELECT id FROM devices WHERE identity_key = ?1",
+                    params![identity_key],
+                    |row| row.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        }
+    };
+
+    let capabilities_json =
+        serde_json::to_string(&metadata.capabilities).unwrap_or_else(|_| "[]".to_string());
+    transaction.execute(
+        "INSERT INTO sessions (
+            id, application_ref_id, device_ref_id, client_name, client_version, capabilities_json,
+            app_name, app_version, platform, device_name, device_id, os_version, runtime_version,
+            started_at_ms, ended_at_ms, event_count, dropped_reported, last_log_at_ms, created_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, 0, 0, NULL, ?15)
+         ON CONFLICT(id) DO UPDATE SET
+            application_ref_id = COALESCE(excluded.application_ref_id, sessions.application_ref_id),
+            device_ref_id = COALESCE(excluded.device_ref_id, sessions.device_ref_id),
+            client_name = excluded.client_name,
+            client_version = excluded.client_version,
+            capabilities_json = excluded.capabilities_json,
+            app_name = COALESCE(excluded.app_name, sessions.app_name),
+            app_version = COALESCE(excluded.app_version, sessions.app_version),
+            platform = COALESCE(excluded.platform, sessions.platform),
+            device_name = COALESCE(excluded.device_name, sessions.device_name),
+            device_id = COALESCE(excluded.device_id, sessions.device_id),
+            os_version = COALESCE(excluded.os_version, sessions.os_version),
+            runtime_version = COALESCE(excluded.runtime_version, sessions.runtime_version)",
+        params![
+            metadata.session_id,
+            application_id,
+            device_id,
+            metadata.client_name,
+            metadata.client_version,
+            capabilities_json,
+            metadata.app_name,
+            metadata.app_version,
+            metadata.platform,
+            metadata.device_name,
+            metadata.device_id,
+            metadata.os_version,
+            metadata.runtime_version,
+            metadata.started_at_ms as i64,
+            now_ms() as i64,
+        ],
+    )?;
+    transaction.commit()
+}
+
+fn insert_logs(
+    connection: &mut Connection,
+    config: &StorageConfig,
+    mut logs: Vec<CapturedLog>,
+    session_counts: &mut HashMap<String, i64>,
+    total_count: &mut i64,
+) -> Result<u64, rusqlite::Error> {
+    for log in &mut logs {
+        sanitize_captured_log(log, config, &[]);
+        if log.event_id.is_empty() || log.session_id.is_empty() {
+            continue;
+        }
+    }
+    logs.retain(|log| !log.event_id.is_empty() && !log.session_id.is_empty());
+
+    let transaction = connection.transaction()?;
+    let mut inserted = 0u64;
+    let mut touched_sessions: HashMap<String, i64> = HashMap::new();
+    let mut max_timestamps: HashMap<String, i64> = HashMap::new();
+
+    {
+        let mut statement = transaction.prepare_cached(
+            "INSERT OR IGNORE INTO log_events (
+                session_id, event_id, timestamp_ms, received_at_ms, level, source,
+                message, message_truncated, args_json, args_truncated, stack, stack_truncated,
+                repeat_key, payload_bytes
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        )?;
+        for log in &logs {
+            let args_json = log
+                .args
+                .as_ref()
+                .map(|args| serde_json::to_string(args).unwrap_or_else(|_| "[]".to_string()));
+            let payload_bytes = log.message.len()
+                + log.source.as_deref().map(str::len).unwrap_or(0)
+                + log.stack.as_deref().map(str::len).unwrap_or(0)
+                + args_json.as_deref().map(str::len).unwrap_or(0);
+            let changes = statement.execute(params![
+                log.session_id,
+                log.event_id,
+                log.timestamp_ms as i64,
+                log.received_at_ms as i64,
+                level_to_str(log.level),
+                log.source,
+                log.message,
+                if log.message_truncated { 1 } else { 0 },
+                args_json,
+                if log.args_truncated { 1 } else { 0 },
+                log.stack,
+                if log.stack_truncated { 1 } else { 0 },
+                repeat_key(log.level, log.source.as_deref(), &log.message),
+                payload_bytes as i64,
+            ])?;
+            if changes > 0 {
+                inserted += 1;
+                *touched_sessions.entry(log.session_id.clone()).or_insert(0) += 1;
+                let timestamp = log.timestamp_ms as i64;
+                let entry = max_timestamps
+                    .entry(log.session_id.clone())
+                    .or_insert(timestamp);
+                if timestamp > *entry {
+                    *entry = timestamp;
+                }
+            }
+        }
+    }
+
+    if inserted == 0 {
+        transaction.commit()?;
+        return Ok(0);
+    }
+
+    let mut removed_by_retention = 0i64;
+    for (session_id, added) in &touched_sessions {
+        let count = match session_counts.get(session_id).copied() {
+            Some(value) => {
+                let next = value + added;
+                session_counts.insert(session_id.clone(), next);
+                next
+            }
+            None => {
+                // The rows for this batch are already inserted in this
+                // transaction, so the SQL count includes `added` once.
+                let existing: i64 = transaction.query_row(
+                    "SELECT COUNT(*) FROM log_events WHERE session_id = ?1",
+                    params![session_id],
+                    |row| row.get(0),
+                )?;
+                session_counts.insert(session_id.clone(), existing);
+                existing
+            }
+        };
+        session_counts.insert(session_id.clone(), count);
+        let overflow = (count - config.max_logs_per_session as i64).max(0);
+        let mut remaining = count;
+        if overflow > 0 {
+            let deleted = transaction.execute(
+                "DELETE FROM log_events WHERE id IN (
+                    SELECT id FROM log_events WHERE session_id = ?1 ORDER BY id ASC LIMIT ?2
+                 )",
+                params![session_id, overflow],
+            )? as i64;
+            removed_by_retention += deleted;
+            remaining = (count - deleted).max(0);
+            session_counts.insert(session_id.clone(), remaining);
+        }
+        let max_timestamp = max_timestamps.get(session_id).copied().unwrap_or(0);
+        transaction.execute(
+            "UPDATE sessions SET
+                event_count = ?2,
+                last_log_at_ms = CASE
+                    WHEN last_log_at_ms IS NULL OR last_log_at_ms < ?3 THEN ?3
+                    ELSE last_log_at_ms
+                END
+             WHERE id = ?1",
+            params![session_id, remaining, max_timestamp],
+        )?;
+    }
+    *total_count = (*total_count + inserted as i64 - removed_by_retention).max(0);
+
+    if *total_count > config.max_total_logs as i64 {
+        let overflow = *total_count - config.max_total_logs as i64;
+        let affected: Vec<String> = {
+            let mut statement = transaction
+                .prepare("SELECT DISTINCT session_id FROM log_events ORDER BY id ASC LIMIT ?1")?;
+            let rows = statement.query_map(params![overflow], |row| row.get(0))?;
+            rows.filter_map(Result::ok).collect()
+        };
+        transaction.execute(
+            "DELETE FROM log_events WHERE id IN (
+                SELECT id FROM log_events ORDER BY id ASC LIMIT ?1
+             )",
+            params![overflow],
+        )?;
+        for session_id in affected {
+            let remaining: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM log_events WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )?;
+            session_counts.insert(session_id.clone(), remaining);
+            transaction.execute(
+                "UPDATE sessions SET event_count = ?2 WHERE id = ?1",
+                params![session_id, remaining],
+            )?;
+        }
+        *total_count = config.max_total_logs as i64;
+    }
+
+    transaction.commit()?;
+    Ok(inserted)
+}
+
+fn escape_like(search: &str) -> String {
+    let mut pattern = String::with_capacity(search.len() + 2);
+    pattern.push('%');
+    for ch in search.chars() {
+        match ch {
+            '%' | '_' | '\\' => {
+                pattern.push('\\');
+                pattern.push(ch);
+            }
+            _ => pattern.push(ch),
+        }
+    }
+    pattern.push('%');
+    pattern
+}
+
+fn build_filter(query: &LogQuery, include_cursor: bool) -> (String, Vec<SqlValue>) {
+    let mut clause = String::from("e.session_id = ?");
+    let mut params: Vec<SqlValue> = vec![SqlValue::Text(query.session_id.clone())];
+    if let Some(level) = query.level {
+        clause.push_str(" AND e.level = ?");
+        params.push(SqlValue::Text(level_to_str(level).to_string()));
+    }
+    if let Some(source) = query
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        clause.push_str(" AND e.source = ?");
+        params.push(SqlValue::Text(source.to_string()));
+    }
+    if let Some(search) = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let pattern = escape_like(&search.chars().take(128).collect::<String>());
+        clause.push_str(
+            " AND (e.message LIKE ? ESCAPE '\\' OR COALESCE(e.source, '') LIKE ? ESCAPE '\\' OR COALESCE(e.args_json, '') LIKE ? ESCAPE '\\')",
+        );
+        for _ in 0..3 {
+            params.push(SqlValue::Text(pattern.clone()));
+        }
+    }
+    if include_cursor {
+        if let Some(cursor) = query.cursor_id {
+            match query.direction {
+                PageDirection::Older => {
+                    clause.push_str(" AND e.id < ?");
+                    params.push(SqlValue::Integer(cursor));
+                }
+                PageDirection::Newer => {
+                    clause.push_str(" AND e.id > ?");
+                    params.push(SqlValue::Integer(cursor));
+                }
+                PageDirection::Latest => {}
+            }
+        }
+    }
+    (clause, params)
+}
+
+fn query_logs(
+    connection: &Connection,
+    config: &StorageConfig,
+    query: LogQuery,
+) -> Result<LogPage, StorageError> {
+    let session_exists: Option<u64> = connection
+        .query_row(
+            "SELECT dropped_reported FROM sessions WHERE id = ?1",
+            params![query.session_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|_| StorageError::ReadFailed)?
+        .map(|value| value.max(0) as u64);
+    let dropped_reported = session_exists.ok_or(StorageError::SessionNotFound)?;
+    let limit = query.limit.clamp(1, MAX_PAGE_LIMIT) as i64;
+
+    let (base_clause, base_params) = build_filter(&query, false);
+    let (cursor_clause, cursor_params) = build_filter(&query, true);
+
+    let matched_count: i64 = {
+        let sql = format!("SELECT COUNT(*) FROM log_events e WHERE {base_clause}");
+        connection
+            .query_row(&sql, params_from_iter(base_params.iter()), |row| row.get(0))
+            .map_err(|_| StorageError::ReadFailed)?
+    };
+
+    let (rows, has_older, has_newer) = match query.direction {
+        PageDirection::Latest => {
+            let sql = format!(
+                "SELECT e.id, e.event_id, e.session_id, e.timestamp_ms, e.received_at_ms, e.level, e.source,
+                        substr(e.message, 1, {MAX_PREVIEW_CHARS}),
+                        CASE WHEN length(e.message) > {MAX_PREVIEW_CHARS} THEN 1 ELSE 0 END,
+                        e.repeat_key,
+                        CASE WHEN e.args_json IS NOT NULL AND e.args_json != 'null' THEN 1 ELSE 0 END,
+                        CASE WHEN e.stack IS NOT NULL AND length(e.stack) > 0 THEN 1 ELSE 0 END,
+                        e.message_truncated, e.args_truncated, e.stack_truncated
+                 FROM log_events e WHERE {base_clause} ORDER BY e.id DESC LIMIT ?"
+            );
+            let mut params = base_params.clone();
+            params.push(SqlValue::Integer(limit));
+            let mut rows = read_rows(connection, &sql, &params)?;
+            rows.reverse();
+            let has_older = match rows.first() {
+                Some(first) => {
+                    exists_relative(connection, &base_clause, &base_params, "<", first.id)?
+                }
+                None => false,
+            };
+            let has_newer = match rows.last() {
+                Some(last) => {
+                    exists_relative(connection, &base_clause, &base_params, ">", last.id)?
+                }
+                None => false,
+            };
+            (rows, has_older, has_newer)
+        }
+        PageDirection::Older => {
+            let cursor = query.cursor_id.ok_or(StorageError::InvalidQuery)?;
+            let sql = format!(
+                "SELECT e.id, e.event_id, e.session_id, e.timestamp_ms, e.received_at_ms, e.level, e.source,
+                        substr(e.message, 1, {MAX_PREVIEW_CHARS}),
+                        CASE WHEN length(e.message) > {MAX_PREVIEW_CHARS} THEN 1 ELSE 0 END,
+                        e.repeat_key,
+                        CASE WHEN e.args_json IS NOT NULL AND e.args_json != 'null' THEN 1 ELSE 0 END,
+                        CASE WHEN e.stack IS NOT NULL AND length(e.stack) > 0 THEN 1 ELSE 0 END,
+                        e.message_truncated, e.args_truncated, e.stack_truncated
+                 FROM log_events e WHERE {cursor_clause} ORDER BY e.id DESC LIMIT ?"
+            );
+            let mut params = cursor_params;
+            params.push(SqlValue::Integer(limit));
+            let mut rows = read_rows(connection, &sql, &params)?;
+            rows.reverse();
+            let has_older = match rows.first() {
+                Some(first) => {
+                    exists_relative(connection, &base_clause, &base_params, "<", first.id)?
+                }
+                None => false,
+            };
+            let has_newer = match rows.last() {
+                Some(last) => {
+                    exists_relative(connection, &base_clause, &base_params, ">", last.id)?
+                }
+                None => cursor > 0,
+            };
+            (rows, has_older, has_newer)
+        }
+        PageDirection::Newer => {
+            let cursor = query.cursor_id.ok_or(StorageError::InvalidQuery)?;
+            let sql = format!(
+                "SELECT e.id, e.event_id, e.session_id, e.timestamp_ms, e.received_at_ms, e.level, e.source,
+                        substr(e.message, 1, {MAX_PREVIEW_CHARS}),
+                        CASE WHEN length(e.message) > {MAX_PREVIEW_CHARS} THEN 1 ELSE 0 END,
+                        e.repeat_key,
+                        CASE WHEN e.args_json IS NOT NULL AND e.args_json != 'null' THEN 1 ELSE 0 END,
+                        CASE WHEN e.stack IS NOT NULL AND length(e.stack) > 0 THEN 1 ELSE 0 END,
+                        e.message_truncated, e.args_truncated, e.stack_truncated
+                 FROM log_events e WHERE {cursor_clause} ORDER BY e.id ASC LIMIT ?"
+            );
+            let mut params = cursor_params;
+            params.push(SqlValue::Integer(limit));
+            let rows = read_rows(connection, &sql, &params)?;
+            let has_newer = match rows.last() {
+                Some(last) => {
+                    exists_relative(connection, &base_clause, &base_params, ">", last.id)?
+                }
+                None => cursor > 0,
+            };
+            let has_older = match rows.first() {
+                Some(first) => {
+                    exists_relative(connection, &base_clause, &base_params, "<", first.id)?
+                }
+                None => false,
+            };
+            (rows, has_older, has_newer)
+        }
+    };
+
+    let by_level = level_counts(connection, &query.session_id)?;
+    let total = by_level.total();
+    let sources = {
+        let mut statement = connection
+            .prepare(
+                "SELECT DISTINCT source FROM log_events
+                 WHERE session_id = ?1 AND source IS NOT NULL AND length(source) > 0
+                 ORDER BY source ASC LIMIT 200",
+            )
+            .map_err(|_| StorageError::ReadFailed)?;
+        let rows = statement
+            .query_map(params![query.session_id], |row| row.get::<_, String>(0))
+            .map_err(|_| StorageError::ReadFailed)?;
+        rows.filter_map(Result::ok).collect()
+    };
+    let _ = config;
+
+    Ok(LogPage {
+        session_id: query.session_id,
+        rows,
+        has_older,
+        has_newer,
+        matched_count: matched_count.max(0) as u64,
+        facets: LogFacets {
+            total,
+            by_level,
+            sources,
+            dropped_reported,
+        },
+    })
+}
+
+fn exists_relative(
+    connection: &Connection,
+    base_clause: &str,
+    base_params: &[SqlValue],
+    operator: &str,
+    id: i64,
+) -> Result<bool, StorageError> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM log_events e WHERE {base_clause} AND e.id {operator} ?)"
+    );
+    let mut params = base_params.to_vec();
+    params.push(SqlValue::Integer(id));
+    connection
+        .query_row(&sql, params_from_iter(params.iter()), |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|value| value > 0)
+        .map_err(|_| StorageError::ReadFailed)
+}
+
+fn level_counts(connection: &Connection, session_id: &str) -> Result<LevelCounts, StorageError> {
+    let mut statement = connection
+        .prepare("SELECT level, COUNT(*) FROM log_events WHERE session_id = ?1 GROUP BY level")
+        .map_err(|_| StorageError::ReadFailed)?;
+    let rows = statement
+        .query_map(params![session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|_| StorageError::ReadFailed)?;
+    let mut counts = LevelCounts::default();
+    for row in rows {
+        let (level, count) = row.map_err(|_| StorageError::ReadFailed)?;
+        if count > 0 {
+            counts.add(parse_level(&level), count as u64);
+        }
+    }
+    Ok(counts)
+}
+
+fn read_rows(
+    connection: &Connection,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<Vec<LogRow>, StorageError> {
+    let mut statement = connection
+        .prepare(sql)
+        .map_err(|_| StorageError::ReadFailed)?;
+    let mapped = statement
+        .query_map(params_from_iter(params.iter()), |row| {
+            Ok(LogRow {
+                id: row.get(0)?,
+                event_id: row.get(1)?,
+                session_id: row.get(2)?,
+                timestamp_ms: row.get::<_, i64>(3)?.max(0) as u64,
+                received_at_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                level: parse_level(&row.get::<_, String>(5)?),
+                source: row.get(6)?,
+                message_preview: row.get(7)?,
+                preview_truncated: row.get::<_, i64>(8)? != 0,
+                repeat_key: row.get(9)?,
+                args_present: row.get::<_, i64>(10)? != 0,
+                stack_present: row.get::<_, i64>(11)? != 0,
+                message_truncated: row.get::<_, i64>(12)? != 0,
+                args_truncated: row.get::<_, i64>(13)? != 0,
+                stack_truncated: row.get::<_, i64>(14)? != 0,
+            })
+        })
+        .map_err(|_| StorageError::ReadFailed)?;
+    mapped
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| StorageError::ReadFailed)
+}
+
+fn get_log_detail(
+    connection: &Connection,
+    session_id: &str,
+    event_id: &str,
+) -> Result<Option<LogDetail>, StorageError> {
+    connection
+        .query_row(
+            "SELECT id, event_id, session_id, timestamp_ms, received_at_ms, level, source,
+                    message, message_truncated, args_json, args_truncated, stack, stack_truncated, repeat_key
+             FROM log_events WHERE session_id = ?1 AND event_id = ?2",
+            params![session_id, event_id],
+            |row| {
+                let args_json: Option<String> = row.get(9)?;
+                let args = args_json.and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok());
+                Ok(LogDetail {
+                    id: row.get(0)?,
+                    event_id: row.get(1)?,
+                    session_id: row.get(2)?,
+                    timestamp_ms: row.get::<_, i64>(3)?.max(0) as u64,
+                    received_at_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                    level: parse_level(&row.get::<_, String>(5)?),
+                    source: row.get(6)?,
+                    message: row.get(7)?,
+                    message_truncated: row.get::<_, i64>(8)? != 0,
+                    args,
+                    args_truncated: row.get::<_, i64>(10)? != 0,
+                    stack: row.get(11)?,
+                    stack_truncated: row.get::<_, i64>(12)? != 0,
+                    repeat_key: row.get(13)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| StorageError::ReadFailed)
+}
+
+fn session_summary_from_row(row: &rusqlite::Row<'_>) -> Result<LogSessionSummary, rusqlite::Error> {
+    Ok(LogSessionSummary {
+        session_id: row.get(0)?,
+        app_name: row.get(1)?,
+        app_version: row.get(2)?,
+        device_name: row.get(3)?,
+        platform: row.get(4)?,
+        os_version: row.get(5)?,
+        client_name: row.get(6)?,
+        client_version: row.get(7)?,
+        started_at_ms: row.get::<_, i64>(8)?.max(0) as u64,
+        ended_at_ms: row
+            .get::<_, Option<i64>>(9)?
+            .map(|value| value.max(0) as u64),
+        log_count: row.get::<_, i64>(10)?.max(0) as u64,
+        dropped_reported: row.get::<_, i64>(11)?.max(0) as u64,
+        last_log_at_ms: row
+            .get::<_, Option<i64>>(12)?
+            .map(|value| value.max(0) as u64),
+    })
+}
+
+const SESSION_SELECT: &str = "SELECT id, app_name, app_version, device_name, platform, os_version,
+    client_name, client_version, started_at_ms, ended_at_ms, event_count, dropped_reported, last_log_at_ms
+    FROM sessions";
+
+fn get_session_summary(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<LogSessionSummary>, StorageError> {
+    connection
+        .query_row(
+            &format!("{SESSION_SELECT} WHERE id = ?1"),
+            params![session_id],
+            session_summary_from_row,
+        )
+        .optional()
+        .map_err(|_| StorageError::ReadFailed)
+}
+
+fn list_sessions(
+    connection: &Connection,
+    limit: u32,
+) -> Result<Vec<LogSessionSummary>, StorageError> {
+    let limit = limit.clamp(1, MAX_SESSION_LIST_LIMIT) as i64;
+    let mut statement = connection
+        .prepare(&format!(
+            "{SESSION_SELECT} ORDER BY COALESCE(last_log_at_ms, started_at_ms) DESC, started_at_ms DESC LIMIT ?1"
+        ))
+        .map_err(|_| StorageError::ReadFailed)?;
+    let rows = statement
+        .query_map(params![limit], session_summary_from_row)
+        .map_err(|_| StorageError::ReadFailed)?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|_| StorageError::ReadFailed)
+}
+
+fn clear_session_logs(
+    connection: &mut Connection,
+    session_id: &str,
+    session_counts: &mut HashMap<String, i64>,
+    total_count: &mut i64,
+) -> Result<ClearLogsResult, StorageError> {
+    let transaction: Transaction<'_> = connection
+        .transaction()
+        .map_err(|_| StorageError::WriteFailed)?;
+    let exists: Option<i64> = transaction
+        .query_row(
+            "SELECT 1 FROM sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| StorageError::WriteFailed)?;
+    if exists.is_none() {
+        return Err(StorageError::SessionNotFound);
+    }
+    let cleared = transaction
+        .execute(
+            "DELETE FROM log_events WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|_| StorageError::WriteFailed)? as u64;
+    transaction
+        .execute(
+            "UPDATE sessions SET event_count = 0, last_log_at_ms = NULL WHERE id = ?1",
+            params![session_id],
+        )
+        .map_err(|_| StorageError::WriteFailed)?;
+    transaction
+        .commit()
+        .map_err(|_| StorageError::WriteFailed)?;
+    session_counts.insert(session_id.to_string(), 0);
+    *total_count = total_count.saturating_sub(cleared as i64).max(0);
+    Ok(ClearLogsResult {
+        session_id: session_id.to_string(),
+        cleared,
+    })
+}
+
+fn export_session(
+    connection: &Connection,
+    config: &StorageConfig,
+    session_id: &str,
+) -> Result<LogExportDocument, StorageError> {
+    let session =
+        get_session_summary(connection, session_id)?.ok_or(StorageError::SessionNotFound)?;
+    let max_export = config.max_export_logs.max(1);
+    let mut statement = connection
+        .prepare(
+            "SELECT id, event_id, session_id, timestamp_ms, received_at_ms, level, source,
+                    message, message_truncated, args_json, args_truncated, stack, stack_truncated, repeat_key
+             FROM log_events WHERE session_id = ?1 ORDER BY id ASC LIMIT ?2",
+        )
+        .map_err(|_| StorageError::ReadFailed)?;
+    let mapped = statement
+        .query_map(params![session_id, (max_export + 1) as i64], |row| {
+            let args_json: Option<String> = row.get(9)?;
+            let args = args_json.and_then(|raw| serde_json::from_str::<JsonValue>(&raw).ok());
+            Ok(LogDetail {
+                id: row.get(0)?,
+                event_id: row.get(1)?,
+                session_id: row.get(2)?,
+                timestamp_ms: row.get::<_, i64>(3)?.max(0) as u64,
+                received_at_ms: row.get::<_, i64>(4)?.max(0) as u64,
+                level: parse_level(&row.get::<_, String>(5)?),
+                source: row.get(6)?,
+                message: row.get(7)?,
+                message_truncated: row.get::<_, i64>(8)? != 0,
+                args,
+                args_truncated: row.get::<_, i64>(10)? != 0,
+                stack: row.get(11)?,
+                stack_truncated: row.get::<_, i64>(12)? != 0,
+                repeat_key: row.get(13)?,
+            })
+        })
+        .map_err(|_| StorageError::ReadFailed)?;
+    let mut logs = mapped
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| StorageError::ReadFailed)?;
+    let truncated = logs.len() > max_export;
+    logs.truncate(max_export);
+    for log in &mut logs {
+        log.message = redact_text(&log.message, &[]);
+        if let Some(source) = &log.source {
+            log.source = Some(redact_text(source, &[]));
+        }
+        if let Some(stack) = &log.stack {
+            log.stack = Some(redact_text(stack, &[]));
+        }
+        if let Some(args) = &mut log.args {
+            redact_json_value(args);
+        }
+    }
+    Ok(LogExportDocument {
+        format: "reactocrown.logs.v1",
+        exported_at_ms: now_ms(),
+        truncated,
+        session,
+        logs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn captured(session_id: &str, index: usize, level: LogLevel, message: &str) -> CapturedLog {
+        CapturedLog {
+            event_id: format!("evt-{index}"),
+            session_id: session_id.to_string(),
+            timestamp_ms: 1_700_000_000_000 + index as u64,
+            received_at_ms: 1_700_000_000_100 + index as u64,
+            level,
+            source: Some("test/source".to_string()),
+            message: message.to_string(),
+            args: Some(vec![json!({ "index": index, "password": "secret-value" })]),
+            stack: None,
+            message_truncated: false,
+            args_truncated: false,
+            stack_truncated: false,
+        }
+    }
+
+    fn metadata(session_id: &str) -> SessionMetadata {
+        SessionMetadata {
+            session_id: session_id.to_string(),
+            client_name: "@reactocrown/react-native".to_string(),
+            client_version: "0.1.0".to_string(),
+            capabilities: vec!["logs".to_string()],
+            app_name: Some("Orbit Tasks".to_string()),
+            app_version: Some("1.0.0".to_string()),
+            platform: Some("android".to_string()),
+            device_name: Some("Pixel 8".to_string()),
+            device_id: Some("device-1".to_string()),
+            os_version: Some("15".to_string()),
+            runtime_version: None,
+            started_at_ms: now_ms(),
+        }
+    }
+
+    async fn open_test() -> Storage {
+        Storage::open_in_memory(StorageConfig::default()).expect("open in-memory storage")
+    }
+
+    #[tokio::test]
+    async fn stores_lists_paginates_and_scopes_logs() {
+        let storage = open_test().await;
+        storage.upsert_session(metadata("sess-a"));
+        storage.upsert_session(SessionMetadata {
+            session_id: "sess-b".to_string(),
+            ..metadata("sess-b")
+        });
+        let logs_a: Vec<CapturedLog> = (0..12)
+            .map(|index| captured("sess-a", index, LogLevel::Info, &format!("message {index}")))
+            .collect();
+        let logs_b = vec![captured("sess-b", 99, LogLevel::Error, "other session")];
+        storage.insert_logs(logs_a);
+        storage.insert_logs(logs_b);
+        storage.flush().await.expect("flush");
+
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        assert_eq!(sessions.len(), 2);
+        let session_a = sessions
+            .iter()
+            .find(|session| session.session_id == "sess-a")
+            .expect("session a");
+        assert_eq!(session_a.log_count, 12);
+        assert_eq!(session_a.app_name.as_deref(), Some("Orbit Tasks"));
+
+        let latest = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 5,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("latest page");
+        assert_eq!(latest.rows.len(), 5);
+        assert_eq!(latest.rows[0].event_id, "evt-7");
+        assert_eq!(latest.rows[4].event_id, "evt-11");
+        assert!(latest.has_older);
+        assert!(!latest.has_newer);
+        assert_eq!(latest.matched_count, 12);
+        assert_eq!(latest.facets.total, 12);
+        assert_eq!(latest.facets.by_level.info, 12);
+        assert!(latest.rows[0].args_present);
+
+        let older = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Older,
+                cursor_id: Some(latest.rows[0].id),
+                limit: 5,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("older page");
+        assert_eq!(
+            older.rows.first().map(|row| row.event_id.as_str()),
+            Some("evt-2")
+        );
+        assert_eq!(
+            older.rows.last().map(|row| row.event_id.as_str()),
+            Some("evt-6")
+        );
+        assert!(older.has_older);
+
+        let older_last = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Older,
+                cursor_id: Some(older.rows[0].id),
+                limit: 5,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("last older page");
+        assert_eq!(older_last.rows.len(), 2);
+        assert!(!older_last.has_older);
+
+        let newer = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Newer,
+                cursor_id: Some(latest.rows[0].id),
+                limit: 5,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("newer page");
+        assert_eq!(newer.rows.len(), 4);
+        assert_eq!(newer.rows[0].event_id, "evt-8");
+        assert!(!newer.rows.iter().any(|row| row.session_id == "sess-b"));
+
+        let filtered = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 50,
+                level: Some(LogLevel::Info),
+                source: None,
+                search: Some("message 3".to_string()),
+            })
+            .await
+            .expect("filtered");
+        assert_eq!(filtered.rows.len(), 1);
+        assert_eq!(filtered.rows[0].event_id, "evt-3");
+        assert_eq!(filtered.matched_count, 1);
+        assert_eq!(filtered.facets.total, 12);
+    }
+
+    #[tokio::test]
+    async fn persists_across_reopen_and_enforces_retention_and_clear() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-storage-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("logs.sqlite3");
+        {
+            let config = StorageConfig {
+                max_logs_per_session: 3,
+                max_total_logs: 5,
+                ..StorageConfig::default()
+            };
+            let storage = Storage::open(&path, config.clone()).expect("open file");
+            storage.upsert_session(metadata("sess-a"));
+            storage.upsert_session(SessionMetadata {
+                session_id: "sess-b".to_string(),
+                ..metadata("sess-b")
+            });
+            let logs: Vec<CapturedLog> = (0..5)
+                .map(|index| captured("sess-a", index, LogLevel::Warning, &format!("a{index}")))
+                .collect();
+            storage.insert_logs(logs);
+            storage.end_session("sess-a", now_ms());
+            storage.flush().await.expect("flush");
+            let health = storage.health();
+            assert!(health.ok, "storage should be healthy: {health:?}");
+        }
+        let reopened = Storage::open(&path, StorageConfig::default()).expect("reopen");
+        let page = reopened
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 50,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("page after reopen");
+        assert_eq!(page.rows.len(), 3);
+        assert_eq!(
+            page.rows
+                .iter()
+                .map(|row| row.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["evt-2", "evt-3", "evt-4"]
+        );
+        let detail = reopened
+            .get_log_detail("sess-a", "evt-4")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert_eq!(detail.message, "a4");
+        assert!(!serde_json::to_string(&detail.args)
+            .unwrap()
+            .contains("secret-value"));
+
+        let cleared = reopened.clear_session_logs("sess-a").await.expect("clear");
+        assert_eq!(cleared.cleared, 3);
+        let after_clear = reopened
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 50,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("after clear");
+        assert!(after_clear.rows.is_empty());
+        assert_eq!(after_clear.facets.total, 0);
+        let sessions = reopened.list_sessions(10).await.expect("sessions");
+        assert!(
+            sessions
+                .iter()
+                .find(|session| session.session_id == "sess-b")
+                .expect("other session retained")
+                .log_count
+                == 0
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn bounds_truncates_and_exports_sanitized_logs() {
+        let storage = open_test().await;
+        storage.upsert_session(metadata("sess-export"));
+        let long_message = "y".repeat(MAX_MESSAGE_CHARS + 10);
+        let big_args = vec![json!({ "payload": "z".repeat(40 * 1024), "token": "abc" })];
+        let mut log = captured("sess-export", 1, LogLevel::Error, &long_message);
+        log.args = Some(big_args);
+        log.stack = Some("Error: boom\n    at test (x.ts:1:1)".to_string());
+        log.message = format!("{long_message} Bearer secret-123");
+        storage.insert_logs(vec![log]);
+        storage.flush().await.expect("flush");
+
+        let page = storage
+            .query_logs(LogQuery {
+                session_id: "sess-export".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("page");
+        let row = page.rows.first().expect("row");
+        assert!(row.message_truncated);
+        assert!(row.args_truncated);
+        assert!(row.message_preview.chars().count() <= MAX_PREVIEW_CHARS);
+        assert!(row.preview_truncated);
+
+        let detail = storage
+            .get_log_detail("sess-export", "evt-1")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert!(detail.message.chars().count() <= MAX_MESSAGE_CHARS);
+        assert!(!detail.message.contains("secret-123"));
+        assert!(detail.args_truncated);
+        assert!(detail.stack.is_some());
+
+        let export = storage.export_session("sess-export").await.expect("export");
+        assert_eq!(export.format, "reactocrown.logs.v1");
+        assert_eq!(export.logs.len(), 1);
+        let encoded = serde_json::to_string(&export).expect("serialize export");
+        assert!(encoded.contains("reactocrown.logs.v1"));
+        assert!(!encoded.contains("secret-123"));
+        assert!(!encoded.contains("secret-value"));
+    }
+
+    #[tokio::test]
+    async fn handles_storage_errors_and_unknown_sessions_visibly() {
+        let storage = open_test().await;
+        let error = storage
+            .query_logs(LogQuery {
+                session_id: "missing".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect_err("missing session");
+        assert_eq!(error, StorageError::SessionNotFound);
+        assert!(storage
+            .get_log_detail("missing", "evt")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            storage.clear_session_logs("missing").await.unwrap_err(),
+            StorageError::SessionNotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn handles_ten_thousand_logs_with_bounded_reads() {
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        storage.upsert_session(metadata("sess-burst"));
+        let started = std::time::Instant::now();
+        for batch_index in 0..100u64 {
+            let logs: Vec<CapturedLog> = (0..100u64)
+                .map(|offset| {
+                    let index = batch_index * 100 + offset;
+                    let level = match index % 20 {
+                        0 => LogLevel::Error,
+                        1 => LogLevel::Warning,
+                        2 => LogLevel::Debug,
+                        3 => LogLevel::Trace,
+                        _ => LogLevel::Info,
+                    };
+                    CapturedLog {
+                        event_id: format!("evt-burst-{index}"),
+                        session_id: "sess-burst".to_string(),
+                        timestamp_ms: 1_700_000_000_000 + index,
+                        received_at_ms: 1_700_000_000_500 + index,
+                        level,
+                        source: Some(format!("burst/{}", index % 5)),
+                        message: format!("High volume synthetic log {index}"),
+                        args: Some(vec![json!({ "index": index, "synthetic": true })]),
+                        stack: None,
+                        message_truncated: false,
+                        args_truncated: false,
+                        stack_truncated: false,
+                    }
+                })
+                .collect();
+            storage.insert_logs(logs);
+        }
+        storage.flush().await.expect("flush burst");
+        let insert_elapsed = started.elapsed();
+
+        let latest_started = std::time::Instant::now();
+        let latest = storage
+            .query_logs(LogQuery {
+                session_id: "sess-burst".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 250,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("latest page");
+        let latest_elapsed = latest_started.elapsed();
+        assert_eq!(latest.rows.len(), 250);
+        assert_eq!(latest.matched_count, 10_000);
+        assert_eq!(latest.facets.total, 10_000);
+        assert!(latest.has_older);
+
+        let older = storage
+            .query_logs(LogQuery {
+                session_id: "sess-burst".to_string(),
+                direction: PageDirection::Older,
+                cursor_id: Some(latest.rows[0].id),
+                limit: 250,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("older page");
+        assert_eq!(older.rows.len(), 250);
+        assert!(older.has_older);
+
+        let search_started = std::time::Instant::now();
+        let searched = storage
+            .query_logs(LogQuery {
+                session_id: "sess-burst".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 250,
+                level: None,
+                source: None,
+                search: Some("synthetic log 9999".to_string()),
+            })
+            .await
+            .expect("search page");
+        let search_elapsed = search_started.elapsed();
+        assert_eq!(searched.matched_count, 1);
+        assert_eq!(searched.rows.len(), 1);
+
+        eprintln!(
+            "high-volume fixture: insert 10,000 logs={insert_elapsed:?}, latest page={latest_elapsed:?}, search={search_elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn applies_age_retention_on_reopen() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-retention-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("logs.sqlite3");
+        let old_started = now_ms().saturating_sub(3 * DAY_MS);
+        {
+            let storage = Storage::open(
+                &path,
+                StorageConfig {
+                    retention_days: 0,
+                    ..StorageConfig::default()
+                },
+            )
+            .expect("open");
+            storage.upsert_session(SessionMetadata {
+                started_at_ms: old_started,
+                ..metadata("sess-old")
+            });
+            storage.insert_logs(vec![captured("sess-old", 1, LogLevel::Info, "old log")]);
+            storage.end_session("sess-old", old_started + 1000);
+            storage.flush().await.expect("flush");
+        }
+        let reopened = Storage::open(
+            &path,
+            StorageConfig {
+                retention_days: 1,
+                ..StorageConfig::default()
+            },
+        )
+        .expect("reopen");
+        let sessions = reopened.list_sessions(10).await.expect("sessions");
+        assert!(sessions.is_empty(), "expired sessions should be pruned");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+}

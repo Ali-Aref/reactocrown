@@ -4,6 +4,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Logo } from "@/components/Logo";
 import { StatusDot, type StatusDotTone } from "@/components/StatusDot";
 import { useConnectionStore } from "@/features/connection/connection-store";
+import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
 import { WindowControls } from "@/features/shell/WindowControls";
 import { useWindowControls } from "@/features/shell/use-window-controls";
 import { modShortcut } from "@/lib/platform";
@@ -16,6 +17,27 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const isWelcome = route === "welcome";
   const activeDevice =
     serverStatus?.devices.find((device) => device.status === "connected") ?? null;
+  const logsContext = useLogsSelectionStore((state) => state.context);
+  const showLogsContext = route === "logs" && logsContext !== null;
+
+  let workspaceLabel = activeDevice ? "Live session" : "Demo workspace";
+  let contextLabel = activeDevice
+    ? `${activeDevice.appName ?? activeDevice.name} · ${activeDevice.name}`
+    : "Demo fixture (fictional)";
+  if (showLogsContext && logsContext) {
+    workspaceLabel = logsContext.isDemo
+      ? "Demo workspace"
+      : logsContext.isLive
+        ? "Live session"
+        : "Stored session";
+    contextLabel = logsContext.isDemo
+      ? "Demo fixture (fictional)"
+      : `${logsContext.appName ?? "App not reported"}${
+          logsContext.appVersion ? ` ${logsContext.appVersion}` : ""
+        } · ${logsContext.deviceName ?? "Device not reported"}${
+          logsContext.isLive ? "" : " · historical (read-only)"
+        }`;
+  }
 
   let connectionTone: StatusDotTone = "warning";
   let connectionLabel = "Server starting";
@@ -105,13 +127,11 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
             className="pointer-events-none flex min-w-0 flex-1 items-center gap-1.5"
           >
             <span className="truncate text-[13px] font-medium leading-5 text-secondary">
-              {activeDevice ? "Live preview" : "Demo workspace"}
+              {workspaceLabel}
             </span>
             <span className="hidden text-[13px] leading-5 text-muted xl:inline">/</span>
             <span className="hidden truncate text-[13px] leading-5 text-muted xl:inline">
-              {activeDevice
-                ? `${activeDevice.appName ?? activeDevice.name} · ${activeDevice.name}`
-                : "Demo fixture (fictional)"}
+              {contextLabel}
             </span>
           </div>
           <div

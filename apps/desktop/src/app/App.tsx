@@ -1,5 +1,7 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
+import { desktopQueryClient } from "@/app/query-client";
 import { parseHash } from "@/app/navigation";
 import { useRouteStore } from "@/app/router";
 import { Logo } from "@/components/Logo";
@@ -66,5 +68,9 @@ export function App() {
     return <AppSplash />;
   }
 
-  return <AppShell />;
+  return (
+    <QueryClientProvider client={desktopQueryClient}>
+      <AppShell />
+    </QueryClientProvider>
+  );
 }

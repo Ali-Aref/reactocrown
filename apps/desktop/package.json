@@ -27,6 +27,8 @@
     "@radix-ui/react-tabs": "1.2.6",
     "@radix-ui/react-tooltip": "1.5.1",
     "@reactocrown/protocol": "workspace:*",
+    "@tanstack/react-query": "5.108.9",
+    "@tanstack/react-virtual": "3.15.4",
     "@tauri-apps/api": "2.13.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

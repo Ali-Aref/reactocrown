@@ -74,6 +74,13 @@ export interface ReconnectConfig {
   jitter: number;
 }
 
+export interface ConsoleCaptureConfig {
+  /** Defaults to true when a config object is supplied. */
+  enabled?: boolean;
+  /** Console methods to capture; defaults to all supported methods. */
+  levels?: Array<"trace" | "debug" | "log" | "info" | "warn" | "error">;
+}
+
 export interface ReactoCrownConfig {
   /** Loopback WebSocket address, e.g. ws://127.0.0.1:9090. */
   url: string;
@@ -87,6 +94,11 @@ export interface ReactoCrownConfig {
   client?: Partial<ClientMetadata>;
   capabilities?: Capability[];
   redaction?: RedactionConfig;
+  /**
+   * Opt-in, reversible `console.*` interception. Off by default; original
+   * console behavior is preserved and the hook is removed on disconnect.
+   */
+  consoleCapture?: boolean | ConsoleCaptureConfig;
   queue?: Partial<QueueConfig>;
   batching?: Partial<BatchConfig>;
   reconnect?: Partial<ReconnectConfig>;

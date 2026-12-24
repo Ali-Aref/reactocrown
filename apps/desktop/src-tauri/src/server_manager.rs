@@ -15,6 +15,10 @@ use reactocrown_server::{
     start_server as start_loopback_server, ServerConfig, ServerControl, ServerHandle,
     ServerStartError,
 };
+use reactocrown_storage::{
+    ClearLogsResult, LogDetail, LogExportDocument, LogPage, LogQuery, LogSessionSummary, Storage,
+    StorageHealth,
+};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::{broadcast, Mutex};
@@ -62,6 +66,18 @@ pub struct ServerStatus {
     pub last_failure: Option<HandshakeFailure>,
     pub connecting: Option<ConnectingClient>,
     pub last_event_at_ms: Option<u64>,
+    pub storage: Option<StorageHealth>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportLogsResult {
+    pub session_id: String,
+    pub path: String,
+    pub log_count: usize,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub exported_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +113,8 @@ struct Runtime {
 
 pub struct ServerManager {
     core: Arc<Core>,
+    storage: Option<Storage>,
+    storage_error: Option<String>,
     runtime: Mutex<Runtime>,
     status_tx: broadcast::Sender<()>,
     server_version: String,
@@ -126,12 +144,21 @@ async fn find_suggested_port(current: u16) -> Option<u16> {
 
 impl ServerManager {
     pub fn new() -> Self {
-        let core = Arc::new(Core::with_pairing_ttl(Duration::from_millis(
-            PAIRING_TTL_MS,
-        )));
+        Self::with_storage(None, None)
+    }
+
+    pub fn with_storage(storage: Option<Storage>, storage_error: Option<String>) -> Self {
+        let core = Arc::new(match storage.clone() {
+            Some(storage) => {
+                Core::with_storage_and_ttl(Some(storage), Duration::from_millis(PAIRING_TTL_MS))
+            }
+            None => Core::with_pairing_ttl(Duration::from_millis(PAIRING_TTL_MS)),
+        });
         let (status_tx, _) = broadcast::channel(16);
         Self {
             core,
+            storage,
+            storage_error,
             runtime: Mutex::new(Runtime {
                 running: None,
                 state: ServerState::Stopped,
@@ -175,7 +202,80 @@ impl ServerManager {
             last_failure: snapshot.last_failure,
             connecting: snapshot.connecting,
             last_event_at_ms: snapshot.last_event_at_ms,
+            storage: self.storage_status(),
         }
+    }
+
+    fn storage_status(&self) -> Option<StorageHealth> {
+        if let Some(storage) = &self.storage {
+            Some(storage.health())
+        } else {
+            self.storage_error.as_ref().map(|error| StorageHealth {
+                ok: false,
+                error: Some(error.clone()),
+                dropped_writes: 0,
+                write_batches: 0,
+                log_events_written: 0,
+            })
+        }
+    }
+
+    fn require_storage(&self) -> Result<Storage, String> {
+        if let Some(storage) = &self.storage {
+            Ok(storage.clone())
+        } else if let Some(error) = &self.storage_error {
+            Err(error.clone())
+        } else {
+            Err("Local log storage is unavailable.".to_string())
+        }
+    }
+
+    pub fn storage_health_snapshot(&self) -> Option<StorageHealth> {
+        self.storage_status()
+    }
+
+    pub async fn list_log_sessions(&self, limit: u32) -> Result<Vec<LogSessionSummary>, String> {
+        let storage = self.require_storage()?;
+        storage
+            .list_sessions(limit)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn query_logs(&self, query: LogQuery) -> Result<LogPage, String> {
+        let storage = self.require_storage()?;
+        storage
+            .query_logs(query)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn get_log_detail(
+        &self,
+        session_id: &str,
+        event_id: &str,
+    ) -> Result<Option<LogDetail>, String> {
+        let storage = self.require_storage()?;
+        storage
+            .get_log_detail(session_id, event_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn clear_session_logs(&self, session_id: &str) -> Result<ClearLogsResult, String> {
+        let storage = self.require_storage()?;
+        storage
+            .clear_session_logs(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn export_session_logs(&self, session_id: &str) -> Result<LogExportDocument, String> {
+        let storage = self.require_storage()?;
+        storage
+            .export_session(session_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub async fn status(&self) -> ServerStatus {
@@ -311,6 +411,7 @@ impl ServerManager {
             let mut pending_logs: Vec<LogPreview> = Vec::new();
             let mut lost_logs: u64 = 0;
             let mut status_dirty = false;
+            let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -347,6 +448,11 @@ impl ServerManager {
                         }
                     }
                     _ = interval.tick() => {
+                        let storage_health = manager.storage_health_snapshot();
+                        if storage_health != last_storage_health {
+                            last_storage_health = storage_health;
+                            status_dirty = true;
+                        }
                         if status_dirty {
                             status_dirty = false;
                             let status = manager.status().await;
@@ -419,6 +525,107 @@ pub async fn disconnect_device(
     manager: tauri::State<'_, Arc<ServerManager>>,
 ) -> Result<ServerStatus, String> {
     manager.disconnect_device(&session_id).await
+}
+
+#[tauri::command]
+pub async fn get_storage_health(
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<StorageHealth>, String> {
+    Ok(manager.storage_health_snapshot())
+}
+
+#[tauri::command]
+pub async fn list_log_sessions(
+    limit: Option<u32>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<LogSessionSummary>, String> {
+    manager.list_log_sessions(limit.unwrap_or(20)).await
+}
+
+#[tauri::command]
+pub async fn query_logs(
+    query: LogQuery,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<LogPage, String> {
+    manager.query_logs(query).await
+}
+
+#[tauri::command]
+pub async fn get_log_detail(
+    session_id: String,
+    event_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<LogDetail>, String> {
+    manager.get_log_detail(&session_id, &event_id).await
+}
+
+#[tauri::command]
+pub async fn clear_session_logs(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ClearLogsResult, String> {
+    manager.clear_session_logs(&session_id).await
+}
+
+fn safe_session_file_part(session_id: &str) -> Option<String> {
+    if session_id.is_empty() || session_id.len() > 64 {
+        return None;
+    }
+    if session_id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        Some(session_id.to_string())
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn export_session_logs(
+    app: tauri::AppHandle,
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ExportLogsResult, String> {
+    use tauri::Manager;
+    let file_part = safe_session_file_part(&session_id)
+        .ok_or_else(|| "Invalid session identifier.".to_string())?;
+    let document = manager.export_session_logs(&session_id).await?;
+    let export_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve the app data directory.".to_string())?
+        .join("exports");
+    std::fs::create_dir_all(&export_dir)
+        .map_err(|_| "Could not create the exports directory.".to_string())?;
+    let file_name = format!(
+        "reactocrown-logs-{file_part}-{}.json",
+        document.exported_at_ms
+    );
+    let target_path = export_dir.join(file_name);
+    let temporary_path = export_dir.join(format!(
+        "reactocrown-export-{}.tmp",
+        document.exported_at_ms
+    ));
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| "Could not serialize the sanitized log export.".to_string())?;
+    std::fs::write(&temporary_path, &bytes)
+        .map_err(|_| "Could not write the sanitized log export.".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temporary_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temporary_path, &target_path)
+        .map_err(|_| "Could not finalize the sanitized log export.".to_string())?;
+    Ok(ExportLogsResult {
+        session_id,
+        path: target_path.to_string_lossy().to_string(),
+        log_count: document.logs.len(),
+        bytes: bytes.len(),
+        truncated: document.truncated,
+        exported_at_ms: document.exported_at_ms,
+    })
 }
 
 #[tauri::command]
@@ -531,5 +738,131 @@ mod tests {
         let initial = manager.status().await;
         assert_eq!(initial.state, ServerState::Stopped);
         assert_eq!(initial.port, DEFAULT_SERVER_PORT);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exposes_storage_health_and_log_commands_from_the_manager() {
+        use reactocrown_protocol::{
+            Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel,
+        };
+        use reactocrown_storage::{LogQuery, PageDirection, StorageConfig};
+
+        let storage = match Storage::open_in_memory(StorageConfig::default()) {
+            Ok(storage) => storage,
+            Err(error) => panic!("storage should open: {error:?}"),
+        };
+        let manager = ServerManager::with_storage(Some(storage.clone()), None);
+        let status = manager.status().await;
+        let health = status.storage.expect("storage health in status");
+        assert!(health.ok);
+        assert!(health.error.is_none());
+
+        let (session_id, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Pixel 8".to_string()),
+                    device_id: Some("device-1".to_string()),
+                    app_name: Some("Orbit Tasks".to_string()),
+                    app_version: Some("1.0.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register session");
+        manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::LogEntry {
+                        id: "evt-manager-1".to_string(),
+                        timestamp: now_ms(),
+                        payload: LogEntryPayload {
+                            level: LogLevel::Info,
+                            message: "Persisted through the manager".to_string(),
+                            source: Some("test/manager".to_string()),
+                            args: Some(vec![serde_json::json!({ "ok": true })]),
+                            stack: None,
+                        },
+                    }],
+                },
+            )
+            .expect("ingest batch");
+        storage.flush().await.expect("flush");
+
+        let sessions = manager.list_log_sessions(10).await.expect("sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, session_id);
+        assert_eq!(sessions[0].log_count, 1);
+
+        let page = manager
+            .query_logs(LogQuery {
+                session_id: session_id.clone(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: Some("manager".to_string()),
+            })
+            .await
+            .expect("log page");
+        assert_eq!(page.rows.len(), 1);
+        let detail = manager
+            .get_log_detail(&session_id, "evt-manager-1")
+            .await
+            .expect("detail")
+            .expect("stored detail");
+        assert_eq!(detail.message, "Persisted through the manager");
+
+        let exported = manager
+            .export_session_logs(&session_id)
+            .await
+            .expect("export");
+        assert_eq!(exported.logs.len(), 1);
+        assert_eq!(exported.format, "reactocrown.logs.v1");
+
+        let cleared = manager
+            .clear_session_logs(&session_id)
+            .await
+            .expect("clear");
+        assert_eq!(cleared.cleared, 1);
+        let empty = manager
+            .query_logs(LogQuery {
+                session_id,
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("empty page");
+        assert!(empty.rows.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn surfaces_storage_initialization_errors_in_status() {
+        let manager = ServerManager::with_storage(
+            None,
+            Some("Local log storage could not be opened in the app data directory.".to_string()),
+        );
+        let status = manager.status().await;
+        let health = status.storage.expect("storage error health");
+        assert!(!health.ok);
+        assert!(health
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("could not be opened"));
+        assert!(manager.list_log_sessions(10).await.is_err());
     }
 }

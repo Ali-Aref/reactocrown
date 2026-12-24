@@ -114,7 +114,7 @@ function LiveLogRows({
     <div className="flex flex-col gap-1 rounded-[4px] border border-border bg-background p-2">
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-[9px] font-medium uppercase leading-[14px] tracking-[0.05em] text-muted">
-          Live log preview · bounded in memory
+          Recent live events · persisted to local SQLite
         </span>
         <span className="font-mono text-[9px] leading-[14px] text-muted">{logs.length} kept</span>
       </div>
@@ -135,8 +135,8 @@ function LiveLogRows({
       </ul>
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <span className="truncate text-[10px] leading-[14px] text-muted">
-          {logs[logs.length - 1]?.deviceName ?? "Device"} · full persistent Logs inspector arrives
-          in Sprint 03
+          {logs[logs.length - 1]?.deviceName ?? "Device"} · open Logs for filtered history, detail
+          and export
         </span>
         <Button
           variant="ghost"

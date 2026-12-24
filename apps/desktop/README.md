@@ -4,19 +4,24 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 02 adds the embedded loopback WebSocket server, pairing credential UI,
-real connection states, a bounded live log preview and device dialog backed by
-Tauri commands/channels. Persistent logs, network capture, inspectors and
-sessions arrive in later sprints; see the [MVP plan](../../docs/plans/project-plan.md)
-and [protocol contract](../../docs/architecture/protocol.md).
+Sprint 03 adds persistent SQLite log storage, a dedicated storage worker, the
+complete virtualized Logs inspector (filters, search, live pause/resume,
+auto-scroll, word wrap, timestamp modes, repeated-message grouping, lazy
+detail inspection, copy, sanitized export and scoped confirmed clear) and
+reversible opt-in console interception in the SDK. Network capture, further
+inspectors and sessions arrive in later sprints; see the
+[MVP plan](../../docs/plans/project-plan.md),
+[protocol contract](../../docs/architecture/protocol.md) and
+[log storage architecture](../../docs/architecture/log-storage.md).
 
 ## Stack
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS, Radix UI primitives,
-  Zustand.
-- **Desktop:** Tauri 2, Rust, Tokio/Axum WebSocket server on loopback, and the
-  platform webview. The server core lives in `crates/{protocol,core,server}` and
-  is independent of Tauri.
+  Zustand, TanStack Query (bounded caches) and TanStack Virtual.
+- **Desktop:** Tauri 2, Rust, Tokio/Axum WebSocket server on loopback, bundled
+  SQLite via `rusqlite` and the platform webview. The core, storage and server
+  crates live in `crates/{protocol,core,storage,server}` and are independent of
+  Tauri.
 - **Tests:** Vitest and React Testing Library for the UI; Cargo tests for Rust.
 
 ## Layout
@@ -33,9 +38,12 @@ and [protocol contract](../../docs/architecture/protocol.md).
 - `src/test/` — Vitest setup and test helpers. Tests are co-located beside
   source files as `*.test.ts` or `*.test.tsx`.
 - `src-tauri/` — Rust backend, `load_preferences`/`save_preferences`,
-  `server_manager.rs` (server lifecycle, pairing rotation, live channel bridge)
-  and commands `get_server_status`, `start_server`, `stop_server`,
-  `rotate_pairing_token`, `disconnect_device`, `subscribe_live`.
+  `server_manager.rs` (server lifecycle, pairing rotation, live channel bridge,
+  SQLite storage lifecycle and log/export commands) and commands
+  `get_server_status`, `start_server`, `stop_server`,
+  `rotate_pairing_token`, `disconnect_device`, `subscribe_live`,
+  `get_storage_health`, `list_log_sessions`, `query_logs`, `get_log_detail`,
+  `clear_session_logs`, `export_session_logs`.
 - `public/` — static frontend assets.
 
 ## Development
@@ -66,17 +74,21 @@ pnpm check                                    # Formatting, lint, types and Rust
 
 - The webview has no filesystem, shell, HTTP, opener or remote-content
   capabilities; its capabilities remain limited to the custom title bar and
-  window events. Typed commands expose preferences, server status/actions and
-  the bounded live channel only — no raw SQL, file access or shell.
+  window events. Typed commands expose preferences, server status/actions, the
+  bounded live channel and typed log queries/clear/export only — no raw SQL,
+  arbitrary file paths or shell. Exports are written by the backend into
+  `app-data/exports/` with mode `0600`.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never
   persisted, logged, put in URLs or exported), expires after 30 minutes and
   can be regenerated. Failed handshakes are rate-limited.
-- Demo fixtures remain fictional and clearly labeled; live preview logs are
-  bounded in memory and shown separately from demo fixture rows. Persistent
-  capture, export and session storage are not implemented in Sprint 02.
+- Demo fixtures remain fictional, clearly labeled and isolated from real
+  sessions; they cannot be exported or cleared. Captured logs are sanitized in
+  the SDK and again before SQLite persistence/export, bounded by retention
+  limits, and shown with explicit storage error, loss and truncation indicators.
 - Preferences are validated JSON stored in the OS app-data directory, with a
-  localStorage mirror used for fast theme paint and browser previews.
+  localStorage mirror used for fast theme paint and browser previews. The SQLite
+  database (`reactocrown.sqlite3`) lives in the same app-data directory.
 
 See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the pull request workflow and
 [docs/README.md](../../docs/README.md) for architecture notes and plans.

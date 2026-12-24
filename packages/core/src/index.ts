@@ -8,9 +8,19 @@ export {
   type RedactorOptions,
 } from "./redaction";
 export { safeSerialize, truncateChars, charLength, type SafeSerializeOptions } from "./serialize";
+export {
+  CONSOLE_METHODS,
+  consoleArgsToLog,
+  consoleMethodToLevel,
+  normalizeConsoleCaptureConfig,
+  registerConsoleCapture,
+  type ConsoleListener,
+  type ConsoleMethod,
+} from "./console";
 export type {
   BatchConfig,
   ConnectionState,
+  ConsoleCaptureConfig,
   ExtensionContext,
   LogEntryInput,
   PublishableEvent,
