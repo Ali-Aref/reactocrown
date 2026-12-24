@@ -104,14 +104,15 @@ no telemetry, account, cloud sync or network access in this build.
 
 ```text
 apps/desktop/            React + Vite frontend
-  src/app/               routing, preferences store, theme hooks, toasts
+  src/app/               routing, providers, preferences store, toasts
   src/components/        shared UI primitives and approved shell pieces
-  src/features/          shell, welcome, logs, network, settings, demo fixtures
-  src/lib/               typed helpers, schema, formatting, platform, clipboard
+  src/features/          feature modules (shell, welcome, logs, network, settings, palette, …)
+  src/lib/               typed helpers, schema, formatting, theme, platform, clipboard
   src/test/              Vitest setup and helpers
   src-tauri/             Tauri v2 Rust backend, capabilities, icons, preferences
 docs/
   architecture/          architecture notes
+  plans/                 MVP product plan and Figma design brief
   prerequisites.md       Linux, Windows and macOS setup
   sprints/sprint-01.md   Sprint 01 completion report
   screenshots/           visual QA captures
@@ -119,8 +120,9 @@ schemas/                 planned canonical protocol schemas (Sprint 02)
 packages/                planned TypeScript SDK packages (Sprint 02+)
 ```
 
-The target layout for later sprints is documented in the MVP plan. Empty
-directories are only created when they contain real work.
+The target layout for later sprints is documented in the
+[MVP plan](docs/plans/project-plan.md). Empty directories are only created when
+they contain real work.
 
 ## Design source of truth
 
