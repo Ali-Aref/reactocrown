@@ -1,0 +1,13 @@
+{
+  "identifier": "default",
+  "description": "Minimal capabilities for the main ReactoCrown window. No filesystem, shell, HTTP or opener permissions are granted to the webview.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized"
+  ]
+}

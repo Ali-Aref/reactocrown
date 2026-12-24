@@ -1,0 +1,42 @@
+{
+  "name": "reactocrown",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "description": "Local-first desktop debugger for React Native and Expo",
+  "packageManager": "pnpm@12.4.2",
+  "engines": {
+    "node": ">=24.21.0 <25",
+    "pnpm": ">=12.4.2 <13"
+  },
+  "scripts": {
+    "dev:desktop": "pnpm --filter @reactocrown/desktop tauri dev",
+    "dev:web": "pnpm --filter @reactocrown/desktop dev:web",
+    "build:desktop": "pnpm --filter @reactocrown/desktop tauri build",
+    "build:web": "turbo run build:web",
+    "typecheck": "turbo run typecheck",
+    "test": "pnpm test:ui && pnpm rust:test",
+    "test:ui": "pnpm --filter @reactocrown/desktop test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "rust:fmt:check": "cargo fmt --all -- --check",
+    "rust:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
+    "rust:test": "cargo test --workspace",
+    "rust:check": "pnpm rust:fmt:check && pnpm rust:clippy",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm rust:check"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "eslint-config-prettier": "10.2.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "eslint-plugin-react-refresh": "0.5.8",
+    "globals": "17.15.1",
+    "prettier": "3.10.3",
+    "turbo": "2.11.17",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.77.0"
+  }
+}

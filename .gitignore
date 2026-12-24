@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+target/
+apps/desktop/src-tauri/gen/
+*.tsbuildinfo
+
+# Turbo
+.turbo/
+
+# Test and coverage output
+coverage/
+playwright-report/
+test-results/
+
+# Local tooling and OS files
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.local
+.env.*.local
+.vscode/
+.idea/
+
+# Local build measurement output
+benchmarks/local/
