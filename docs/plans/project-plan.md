@@ -137,6 +137,7 @@ reactocrown/
 ├── benchmarks/
 ├── docs/
 │   ├── architecture/
+│   ├── plans/
 │   ├── sprints/
 │   └── sdk/
 ├── Cargo.toml
