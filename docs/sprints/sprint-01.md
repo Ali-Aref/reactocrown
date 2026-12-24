@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-24
 **Status:** Completed for Sprint 01 scope on Linux; visual acceptance pending owner
-**Plan:** `llm/plans/project-plan.md` (Sprint 01 only; no Sprint 02 work started)
+**Plan:** `docs/plans/project-plan.md` (Sprint 01 only; no Sprint 02 work started)
 
 ## Goal and status
 
