@@ -4,15 +4,26 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 01 delivers the desktop shell, design system, demo workspace and
-settings. Live device connections, capture, sessions and SDKs arrive in later
-sprints; see the [MVP plan](../../docs/plans/project-plan.md).
+Sprint 04 adds the Network Requests inspector backed by opt-in reversible
+fetch/XMLHttpRequest/Axios instrumentation in the SDK, bounded SQLite network
+metadata/detail storage, live pause/resume, sorting, resizable/visibility
+columns, lazy Overview/Headers/Payload/Response/Timing detail, sanitized cURL
+and JSON exports, request preservation preference and a deterministic loopback
+fixture HTTP API (`pnpm dev:fixtures`). Sprint 03's SQLite log storage, Logs
+inspector and console interception remain. Device switching/Overview, further
+inspectors and sessions arrive in later sprints; see the
+[MVP plan](../../docs/plans/project-plan.md),
+[protocol contract](../../docs/architecture/protocol.md) and
+[log storage architecture](../../docs/architecture/log-storage.md).
 
 ## Stack
 
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS, Radix UI primitives,
-  Zustand.
-- **Desktop:** Tauri 2, Rust, serde, and the platform webview.
+  Zustand, TanStack Query (bounded caches) and TanStack Virtual.
+- **Desktop:** Tauri 2, Rust, Tokio/Axum WebSocket server on loopback, bundled
+  SQLite via `rusqlite` and the platform webview. The core, storage and server
+  crates live in `crates/{protocol,core,storage,server}` and are independent of
+  Tauri.
 - **Tests:** Vitest and React Testing Library for the UI; Cargo tests for Rust.
 
 ## Layout
@@ -28,8 +39,16 @@ sprints; see the [MVP plan](../../docs/plans/project-plan.md).
   Tailwind theme mapping.
 - `src/test/` — Vitest setup and test helpers. Tests are co-located beside
   source files as `*.test.ts` or `*.test.tsx`.
-- `src-tauri/` — Rust backend, `load_preferences` and `save_preferences`
-  commands, minimal capabilities, icons and `tauri.conf.json`.
+- `src-tauri/` — Rust backend, `load_preferences`/`save_preferences`,
+  `server_manager.rs` (server lifecycle, pairing rotation, live channel bridge,
+  SQLite storage lifecycle and log/export commands) and commands
+  `get_server_status`, `start_server`, `stop_server`,
+  `rotate_pairing_token`, `disconnect_device`, `subscribe_live`,
+  `get_storage_health`, `list_log_sessions`, `query_logs`, `get_log_detail`,
+  `clear_session_logs`, `export_session_logs`, `query_network`,
+  `get_network_request_detail`, `clear_session_network`,
+  `export_session_network`, `export_network_request`,
+  `set_network_preservation`.
 - `public/` — static frontend assets.
 
 ## Development
@@ -49,19 +68,36 @@ pnpm dev:web                                  # Browser preview at http://127.0.
 pnpm test:ui                                  # Vitest UI tests
 pnpm --filter @reactocrown/desktop test       # UI tests only
 pnpm --filter @reactocrown/desktop typecheck  # TypeScript checks
-pnpm rust:test                                # Rust unit tests
+pnpm test:sdk                                 # Protocol/SDK package tests
+pnpm test:contracts                           # TS + Rust shared protocol fixtures
+pnpm test:integration                         # Real TS SDK ↔ Rust loopback server
+pnpm dev:fixtures                             # Loopback fixture HTTP API on 127.0.0.1:7070
+pnpm rust:test                                # Rust workspace tests
 pnpm check                                    # Formatting, lint, types and Rust checks
 ```
 
 ## Security notes
 
 - The webview has no filesystem, shell, HTTP, opener or remote-content
-  capabilities. The only Tauri commands exposed are `load_preferences` and
-  `save_preferences`.
-- The app is loopback-only with no telemetry, accounts or cloud sync in this
-  sprint. Demo fixtures are fictional and redact sensitive-looking values.
+  capabilities; its capabilities remain limited to the custom title bar and
+  window events. Typed commands expose preferences, server status/actions, the
+  bounded live channel and typed log/network queries/clear/export only — no raw
+  SQL, arbitrary file paths or shell. Exports (logs, sessions, requests) are
+  written by the backend into `app-data/exports/` with mode `0600`.
+- The embedded server binds `127.0.0.1` only and requires the per-run pairing
+  credential in the handshake. The credential is held in memory only (never
+  persisted, logged, put in URLs or exported), expires after 30 minutes and
+  can be regenerated. Failed handshakes are rate-limited.
+- Demo fixtures remain fictional, clearly labeled and isolated from real
+  sessions; they cannot be exported or cleared. Captured logs and network
+  metadata/details are sanitized in the SDK and again before SQLite
+  persistence/export, bounded by retention limits, and shown with explicit
+  storage error, loss, redaction and truncation indicators. Network body
+  capture is opt-in; the Preserve switch controls whether new live requests are
+  persisted (existing rows are never deleted by turning it off).
 - Preferences are validated JSON stored in the OS app-data directory, with a
-  localStorage mirror used for fast theme paint and browser previews.
+  localStorage mirror used for fast theme paint and browser previews. The SQLite
+  database (`reactocrown.sqlite3`) lives in the same app-data directory.
 
 See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the pull request workflow and
 [docs/README.md](../../docs/README.md) for architecture notes and plans.

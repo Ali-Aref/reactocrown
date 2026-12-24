@@ -1,0 +1,920 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad1",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-0",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-1",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-2",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-3",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-4",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-5",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-6",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-7",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-8",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-9",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-10",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-11",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-12",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-13",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-14",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-15",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-16",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-17",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-18",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-19",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-20",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-21",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-22",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-23",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-24",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-25",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-26",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-27",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-28",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-29",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-30",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-31",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-32",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-33",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-34",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-35",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-36",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-37",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-38",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-39",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-40",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-41",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-42",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-43",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-44",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-45",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-46",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-47",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-48",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-49",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-50",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-51",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-52",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-53",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-54",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-55",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-56",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-57",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-58",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-59",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-60",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-61",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-62",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-63",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-64",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-65",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-66",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-67",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-68",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-69",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-70",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-71",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-72",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-73",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-74",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-75",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-76",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-77",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-78",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-79",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-80",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-81",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-82",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-83",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-84",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-85",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-86",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-87",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-88",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-89",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-90",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-91",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-92",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-93",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-94",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-95",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-96",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-97",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-98",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-99",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      },
+      {
+        "id": "evt-100",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "x"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "ReactoCrown Playground",
+    "slug": "reactocrown-playground",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "scheme": "reactocrownplayground",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.reactocrown.playground"
+    },
+    "android": {
+      "package": "dev.reactocrown.playground",
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": ["expo-dev-client"]
+  }
+}

@@ -1,10 +1,27 @@
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowDown, ChevronDown, ChevronUp } from "lucide-react";
 import { useState } from "react";
-import type { DemoNetworkSummary } from "@/features/demo/demo-filters";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export function NetworkSummary({ summary }: { summary: DemoNetworkSummary }) {
+export interface NetworkSummaryValues {
+  total: number;
+  failed: number;
+  pending: number;
+  averageDurationMs: number | null;
+  transferredBytes: number;
+}
+
+export function NetworkSummary({
+  summary,
+  sourceLabel,
+  unseenCount = 0,
+  onShowUnseen,
+}: {
+  summary: NetworkSummaryValues;
+  sourceLabel?: string;
+  unseenCount?: number;
+  onShowUnseen?: () => void;
+}) {
   const [expanded, setExpanded] = useState(true);
 
   const metrics = [
@@ -45,6 +62,16 @@ export function NetworkSummary({ summary }: { summary: DemoNetworkSummary }) {
           {summary.total} requests · {summary.failed} failed · {summary.pending} pending · avg{" "}
           {formatDuration(summary.averageDurationMs)} · {formatBytes(summary.transferredBytes)}
         </span>
+        {unseenCount > 0 && onShowUnseen ? (
+          <button
+            type="button"
+            onClick={onShowUnseen}
+            className="inline-flex h-[20px] shrink-0 items-center gap-1 rounded-[3px] border border-primary/40 bg-primary-muted px-1.5 font-mono text-[10px] leading-4 text-primary hover:border-primary"
+          >
+            <ArrowDown aria-hidden="true" className="size-3" />
+            {unseenCount} new
+          </button>
+        ) : null}
         <button
           type="button"
           aria-expanded={false}
@@ -78,9 +105,21 @@ export function NetworkSummary({ summary }: { summary: DemoNetworkSummary }) {
           </div>
         ))}
       </div>
-      <span className="hidden shrink-0 font-mono text-[10px] leading-[14px] text-muted xl:inline">
-        Fixture totals
-      </span>
+      {unseenCount > 0 && onShowUnseen ? (
+        <button
+          type="button"
+          onClick={onShowUnseen}
+          className="mr-2 inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-primary/40 bg-primary-muted px-1.5 font-mono text-[10px] leading-4 text-primary transition-colors duration-150 hover:border-primary"
+          title="Jump to newly captured requests"
+        >
+          <ArrowDown aria-hidden="true" className="size-3" />
+          {unseenCount} new
+        </button>
+      ) : sourceLabel ? (
+        <span className="hidden shrink-0 font-mono text-[10px] leading-[14px] text-muted xl:inline">
+          {sourceLabel}
+        </span>
+      ) : null}
       <button
         type="button"
         aria-expanded={true}

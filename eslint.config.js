@@ -51,11 +51,17 @@ export default tseslint.config(
     },
   },
   {
-    files: ["**/*.js"],
+    files: ["**/*.{js,mjs}"],
     languageOptions: {
       globals: {
         ...globals.node,
       },
+    },
+  },
+  {
+    files: ["apps/playground/metro.config.js"],
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
     },
   },
   prettierConfig,

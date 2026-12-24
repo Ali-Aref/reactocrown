@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "control.ping",
+  "id": "ping-001",
+  "timestamp": 1766544000000,
+  "payload": {
+    "nonce": "n-1"
+  }
+}

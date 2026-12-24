@@ -1,50 +1,72 @@
-import { AlertCircle, Copy, Download, Terminal } from "lucide-react";
+import { AlertCircle, Copy, Download, LoaderCircle, RotateCw, Terminal } from "lucide-react";
+import { useState } from "react";
 import { FieldList } from "@/components/FieldList";
 import { JsonView } from "@/components/JsonView";
 import { MethodBadge, RequestStatusBadge } from "@/components/TechnicalBadges";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { DemoRequest } from "@/features/demo/demo-data";
+import {
+  bodyOmittedMessage,
+  buildSanitizedCurl,
+  formatNetworkStatus,
+  formatNetworkTimestamp,
+  networkStateLabel,
+  parseQueryParams,
+} from "@/features/network/network-format";
+import type { NetworkDetail } from "@/features/network/network-types";
 import { copyText } from "@/lib/clipboard";
-import { formatBytes, formatDuration, formatFullTimestamp } from "@/lib/format";
-import type { RequestState } from "@/lib/technical";
+import { formatBytes, formatDuration } from "@/lib/format";
+import { httpStatusTone, type StatusTone } from "@/lib/technical";
 import { cn } from "@/lib/utils";
 
 const SECTION_LABEL =
   "font-mono text-[10px] font-medium uppercase leading-[14px] tracking-[0.07em] text-muted";
 
-const STATE_LABELS: Record<RequestState, string> = {
-  success: "Completed",
-  pending: "Pending",
-  failed: "Failed",
-  cancelled: "Cancelled",
+const STATUS_TONE_CLASS: Record<StatusTone, string> = {
+  success: "text-success",
+  info: "text-info",
+  warning: "text-warning",
+  error: "text-error",
+  debug: "text-debug",
+  neutral: "text-secondary",
+  muted: "text-muted",
 };
 
-function requestEndTime(request: DemoRequest): string | null {
-  if (request.durationMs === null) {
-    return null;
-  }
-  return new Date(new Date(request.startTime).getTime() + request.durationMs).toISOString();
-}
-
-function getCompletionLabel(request: DemoRequest, endTime: string | null): string {
-  if (request.state === "pending") {
+function completionLabel(detail: NetworkDetail): string {
+  if (detail.state === "pending") {
     return "Still pending";
   }
-  if (!endTime) {
-    return request.state === "failed"
-      ? "Failed"
-      : request.state === "cancelled"
-        ? "Cancelled"
-        : "Not completed";
+  if (detail.completedAtMs === null) {
+    switch (detail.state) {
+      case "failed":
+        return "Failed";
+      case "cancelled":
+        return "Cancelled";
+      case "interrupted":
+        return "Interrupted";
+      default:
+        return "Not completed";
+    }
   }
   const prefix =
-    request.state === "failed"
+    detail.state === "failed"
       ? "Failed"
-      : request.state === "cancelled"
+      : detail.state === "cancelled"
         ? "Cancelled"
-        : "Completed";
-  return `${prefix} ${formatFullTimestamp(endTime)}`;
+        : detail.state === "interrupted"
+          ? "Interrupted"
+          : "Completed";
+  return `${prefix} ${formatNetworkTimestamp(detail.completedAtMs)}`;
+}
+
+function completedFieldValue(detail: NetworkDetail): string {
+  if (detail.state === "pending") {
+    return "Still pending";
+  }
+  if (detail.completedAtMs === null) {
+    return networkStateLabel(detail.state);
+  }
+  return formatNetworkTimestamp(detail.completedAtMs);
 }
 
 interface RequestIssue {
@@ -53,47 +75,71 @@ interface RequestIssue {
   body: string;
 }
 
-function getRequestIssue(request: DemoRequest): RequestIssue | null {
-  const isError = request.state === "failed" || (request.status !== null && request.status >= 500);
-  const isWarning = request.status !== null && request.status >= 400 && request.status < 500;
-  if (!isError && !isWarning) {
+function getRequestIssue(detail: NetworkDetail): RequestIssue | null {
+  if (detail.state === "failed") {
+    return {
+      tone: "error",
+      title: detail.statusCode !== null ? `HTTP ${detail.statusCode}` : "Request failed",
+      body:
+        detail.errorMessage ??
+        detail.statusText ??
+        "The request failed before a response was received.",
+    };
+  }
+  if (detail.state === "interrupted") {
+    return {
+      tone: "warning",
+      title: "Request interrupted",
+      body: detail.errorMessage ?? "The session disconnected before the request completed.",
+    };
+  }
+  if (detail.state === "cancelled") {
+    return {
+      tone: "warning",
+      title: "Request cancelled",
+      body: detail.errorMessage ?? "The request was cancelled before a response was received.",
+    };
+  }
+  if (detail.statusCode === null) {
     return null;
   }
-
-  let body = request.errorMessage;
-  if (!body && request.responseBody && typeof request.responseBody === "object") {
-    const errorField = (request.responseBody as { error?: unknown }).error;
-    if (
-      errorField &&
-      typeof errorField === "object" &&
-      "message" in errorField &&
-      typeof (errorField as { message?: unknown }).message === "string"
-    ) {
-      body = (errorField as { message: string }).message;
-    }
+  if (detail.statusCode >= 500) {
+    return {
+      tone: "error",
+      title: `HTTP ${detail.statusCode}`,
+      body:
+        detail.errorMessage ??
+        detail.statusText ??
+        `The server returned HTTP ${detail.statusCode}.`,
+    };
   }
-  if (!body) {
-    body = `The fixture returned HTTP ${request.status ?? "error"}.`;
+  if (detail.statusCode >= 400) {
+    return {
+      tone: "warning",
+      title: `HTTP ${detail.statusCode}`,
+      body:
+        detail.errorMessage ??
+        detail.statusText ??
+        `The server returned HTTP ${detail.statusCode}.`,
+    };
   }
-
-  return {
-    tone: isWarning ? "warning" : "error",
-    title: request.status !== null ? `HTTP ${request.status}` : "Request failed",
-    body,
-  };
+  return null;
 }
 
-function statusText(request: DemoRequest): string {
-  if (request.status !== null) {
-    return String(request.status);
+function statusValueClass(detail: NetworkDetail): string {
+  if (detail.state === "failed") {
+    return "text-error";
   }
-  if (request.state === "failed") {
-    return "Failed";
+  if (detail.state === "cancelled" || detail.state === "pending") {
+    return "text-secondary";
   }
-  if (request.state === "pending") {
-    return "Pending";
+  if (detail.state === "interrupted") {
+    return "text-warning";
   }
-  return "Cancelled";
+  if (detail.statusCode === null) {
+    return "text-secondary";
+  }
+  return STATUS_TONE_CLASS[httpStatusTone(detail.statusCode)];
 }
 
 function HeaderSection({
@@ -102,13 +148,21 @@ function HeaderSection({
   emptyMessage,
 }: {
   title: string;
-  headers: Record<string, string>;
+  headers: Record<string, string> | null;
   emptyMessage: string;
 }) {
-  const entries = Object.entries(headers);
+  const entries = headers ? Object.entries(headers) : [];
+  const redactedCount = entries.filter(([, value]) => value.includes("[redacted")).length;
   return (
     <section className="flex flex-col gap-1.5">
-      <h3 className={SECTION_LABEL}>{title}</h3>
+      <div className="flex items-center gap-2">
+        <h3 className={SECTION_LABEL}>{title}</h3>
+        {redactedCount > 0 ? (
+          <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
+            {redactedCount} redacted
+          </span>
+        ) : null}
+      </div>
       {entries.length === 0 ? (
         <p className="rounded-[4px] border border-border bg-background px-3 py-2 font-mono text-[11px] leading-4 text-muted">
           {emptyMessage}
@@ -133,52 +187,180 @@ function HeaderSection({
           ))}
         </div>
       )}
+      {redactedCount > 0 ? (
+        <p className="text-[11px] leading-4 text-muted">
+          Sensitive values are masked before capture and cannot be revealed. Redaction is
+          best-effort and not a guarantee against every secret pattern.
+        </p>
+      ) : null}
     </section>
   );
 }
 
-export function RequestDetail({ request }: { request: DemoRequest }) {
-  const endTime = requestEndTime(request);
-  const issue = getRequestIssue(request);
-  const completionLabel = getCompletionLabel(request, endTime);
-  const statusValue = statusText(request);
-  const statusClass =
-    request.state === "failed" || (request.status !== null && request.status >= 500)
-      ? "text-error"
-      : request.status !== null && request.status >= 400
-        ? "text-warning"
-        : request.state === "pending"
-          ? "text-secondary"
-          : request.state === "cancelled"
-            ? "text-muted"
-            : "text-success";
+function rawBodyText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return "[Value could not be serialized for preview]";
+  }
+}
+
+function QueryParameters({ url }: { url: string }) {
+  const params = parseQueryParams(url);
+  return (
+    <section className="flex flex-col gap-1.5">
+      <h3 className={SECTION_LABEL}>Query parameters</h3>
+      {params.length === 0 ? (
+        <p className="rounded-[4px] border border-border bg-background px-3 py-2 text-[11px] leading-4 text-muted">
+          No query parameters are present in the captured URL.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-1 rounded-[4px] border border-border bg-background px-3 py-2">
+          {params.map((param, index) => (
+            <div
+              key={`${param.key}-${index}`}
+              className="flex items-start justify-between gap-3 font-mono text-[11px] leading-4"
+            >
+              <span className="shrink-0 text-muted">{param.key}</span>
+              <span className="min-w-0 break-all text-right text-secondary">{param.value}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function RequestDetail({
+  detail,
+  loading,
+  error,
+  onRetry,
+}: {
+  detail: NetworkDetail | null;
+  loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
+}) {
+  const [bodyView, setBodyView] = useState<"json" | "raw">("json");
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2 px-3 py-4 font-mono text-[11px] leading-4 text-muted">
+        <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+        Loading request details from local storage…
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div
+        role="alert"
+        className="m-3 flex flex-col gap-2 rounded-[4px] border border-error/40 bg-surface p-3"
+      >
+        <div className="flex items-center gap-2 text-[12px] font-semibold text-error">
+          <AlertCircle aria-hidden="true" className="size-4" />
+          Request detail could not be loaded
+        </div>
+        <p className="text-[11px] leading-4 text-secondary">{error}</p>
+        {onRetry ? (
+          <div>
+            <Button variant="secondary" size="xs" onClick={onRetry} className="gap-1.5">
+              <RotateCw aria-hidden="true" className="size-3" />
+              Retry
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <p className="px-3 py-4 text-[11px] leading-4 text-muted">
+        Select a request row to inspect its headers, payload, response and timing.
+      </p>
+    );
+  }
+
+  const issue = getRequestIssue(detail);
+  const statusText = formatNetworkStatus(detail);
+  const bodyViewToggle = (
+    <div
+      role="group"
+      aria-label="Response view mode"
+      className="flex shrink-0 items-center gap-0.5 rounded-[4px] border border-border bg-background p-0.5"
+    >
+      {(["json", "raw"] as const).map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          aria-pressed={bodyView === mode}
+          onClick={() => setBodyView(mode)}
+          className={cn(
+            "h-[22px] rounded-[3px] px-2 font-mono text-[10px] uppercase leading-4 transition-colors duration-150",
+            bodyView === mode
+              ? "bg-surface-selected text-foreground"
+              : "text-muted hover:text-secondary",
+          )}
+        >
+          {mode}
+        </button>
+      ))}
+    </div>
+  );
+
+  const responseBodyText =
+    detail.responseBody !== null ? rawBodyText(detail.responseBody.value) : null;
+  const responseOmittedMessage = detail.responseBodyOmitted
+    ? bodyOmittedMessage(detail.responseBodyOmitted, "response", detail)
+    : (detail.responseBodyUnavailable ?? null);
+  const requestBodyOmittedMessage = detail.requestBodyOmitted
+    ? bodyOmittedMessage(detail.requestBodyOmitted, "request")
+    : null;
+  const timing = detail.timing ?? null;
+  const hasTimingValues =
+    timing !== null &&
+    [timing.dnsMs, timing.connectMs, timing.tlsMs, timing.waitingMs, timing.downloadMs].some(
+      (value) => typeof value === "number",
+    );
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 flex-col gap-1 border-b border-border px-3 py-2">
         <div className="flex items-center gap-2">
-          <MethodBadge method={request.method} />
-          <RequestStatusBadge status={request.status} state={request.state} variant="pill" />
+          {detail.method ? (
+            <MethodBadge method={detail.method} />
+          ) : (
+            <span className="font-mono text-[11px] font-semibold text-muted">—</span>
+          )}
+          <RequestStatusBadge status={detail.statusCode} state={detail.state} variant="pill" />
           <span
             className={cn(
               "font-mono text-[11px] leading-4 text-secondary",
-              request.state === "failed" && "text-error",
+              (detail.state === "failed" || detail.state === "interrupted") && "text-error",
             )}
           >
-            {formatDuration(request.durationMs)}
+            {formatDuration(detail.durationMs)}
           </span>
           <span className="ml-auto font-mono text-[10px] leading-[14px] text-muted">
-            {formatBytes(request.responseSize)}
+            {formatBytes(detail.responseSizeBytes)}
           </span>
         </div>
         <div className="break-all font-mono text-[11px] leading-4 text-secondary">
-          {request.url}
+          {detail.url || "Request URL was not reported."}
         </div>
         <div className="flex items-center gap-1.5 font-mono text-[10px] leading-[14px] text-muted">
-          <span>{request.type}</span>
+          <span>{detail.transport ?? "transport not reported"}</span>
           <span aria-hidden="true">·</span>
-          <span>Started {formatFullTimestamp(request.startTime)}</span>
-          <span className="ml-auto hidden truncate text-right lg:inline">{completionLabel}</span>
+          <span>Started {formatNetworkTimestamp(detail.startedAtMs)}</span>
+          <span className="ml-auto hidden truncate text-right lg:inline">
+            {completionLabel(detail)}
+          </span>
         </div>
       </div>
 
@@ -199,39 +381,43 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
               fields={[
                 {
                   label: "Request URL",
-                  value: <span className="text-[10.5px]">{request.url}</span>,
+                  value: (
+                    <span className="break-all text-[10.5px]">{detail.url || "Not reported"}</span>
+                  ),
                 },
-                { label: "Method", value: request.method },
+                { label: "Method", value: detail.method ?? "Not reported" },
                 {
                   label: "Status",
-                  value: <span className={statusClass}>{statusValue}</span>,
+                  value: (
+                    <span className={statusValueClass(detail)}>
+                      {statusText}
+                      {detail.statusText ? ` ${detail.statusText}` : ""}
+                    </span>
+                  ),
                 },
-                { label: "Duration", value: formatDuration(request.durationMs) },
+                { label: "Duration", value: formatDuration(detail.durationMs) },
                 {
                   label: "Request size",
                   value:
-                    request.requestSize !== null
-                      ? formatBytes(request.requestSize)
+                    detail.requestSizeBytes !== null
+                      ? formatBytes(detail.requestSizeBytes)
                       : "Not reported",
                 },
                 {
                   label: "Response size",
                   value:
-                    request.responseSize !== null
-                      ? formatBytes(request.responseSize)
+                    detail.responseSizeBytes !== null
+                      ? formatBytes(detail.responseSizeBytes)
                       : "Not reported",
                 },
-                { label: "Started", value: formatFullTimestamp(request.startTime) },
+                { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
                 {
-                  label: "Completed",
-                  value: endTime
-                    ? formatFullTimestamp(endTime)
-                    : request.state === "pending"
-                      ? "Still pending"
-                      : "Not completed",
+                  label: detail.state === "success" ? "Completed" : "Ended",
+                  value: completedFieldValue(detail),
                 },
-                { label: "State", value: STATE_LABELS[request.state] },
-                { label: "Request ID", value: request.id },
+                { label: "State", value: networkStateLabel(detail.state) },
+                { label: "Transport", value: detail.transport ?? "Not reported" },
+                { label: "Request ID", value: detail.requestId },
               ]}
             />
             {issue ? (
@@ -267,47 +453,100 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
           <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
             <HeaderSection
               title="Request headers"
-              headers={request.requestHeaders}
+              headers={detail.requestHeaders}
               emptyMessage="No request headers were captured."
             />
             <HeaderSection
               title="Response headers"
-              headers={request.responseHeaders}
-              emptyMessage="No response headers were captured for this fixture state."
+              headers={detail.responseHeaders}
+              emptyMessage="No response headers were captured."
             />
           </div>
         </TabsContent>
 
         <TabsContent value="payload">
-          <div className="px-3 pb-2 pt-2">
-            {request.requestBody !== null ? (
-              <JsonView value={request.requestBody} />
-            ) : (
-              <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
-                No request body was captured for this fixture request.
-              </p>
-            )}
+          <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
+            <QueryParameters url={detail.url} />
+            <section className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <h3 className={SECTION_LABEL}>Request body</h3>
+                {detail.requestBody?.truncated ? (
+                  <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
+                    truncated at capture limit
+                  </span>
+                ) : null}
+              </div>
+              {detail.requestBody ? (
+                <>
+                  <JsonView value={detail.requestBody.value} />
+                  {detail.requestBody.truncated ? (
+                    <p className="text-[11px] leading-4 text-secondary tint-warning rounded-[4px] border px-3 py-2">
+                      Request body was truncated at the configured capture limit. The app sent its
+                      original body.
+                    </p>
+                  ) : null}
+                </>
+              ) : (
+                <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
+                  {requestBodyOmittedMessage ?? "No request body was captured."}
+                </p>
+              )}
+            </section>
           </div>
         </TabsContent>
 
         <TabsContent value="response">
           <div className="flex flex-col gap-2.5 px-3 pb-2 pt-2">
-            {request.responseBody !== null ? (
-              <JsonView value={request.responseBody} />
+            {detail.responseBody ? (
+              <>
+                <div className="flex items-center gap-2">
+                  {detail.responseBody.truncated ? (
+                    <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
+                      truncated at capture limit
+                    </span>
+                  ) : null}
+                  <span className="min-w-0 flex-1" />
+                  {bodyViewToggle}
+                </div>
+                {bodyView === "json" ? (
+                  <JsonView value={detail.responseBody.value} />
+                ) : (
+                  <pre className="max-h-[340px] overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-border bg-background p-2.5 font-mono text-[11px] leading-[18px] text-secondary">
+                    {responseBodyText}
+                  </pre>
+                )}
+                {detail.responseBody.truncated ? (
+                  <p className="rounded-[4px] border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
+                    Response body exceeded the capture limit and was truncated for inspection. The
+                    app received its full original response.
+                  </p>
+                ) : null}
+              </>
             ) : (
               <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
-                {request.responseBodyUnavailable ?? "No response body was captured."}
+                {responseOmittedMessage ??
+                  detail.errorMessage ??
+                  (detail.state === "pending"
+                    ? "The request is still pending; no response has been received."
+                    : "No response body was captured.")}
               </p>
             )}
-            {request.responseNote ? (
+            {detail.responseNote ? (
               <p className="rounded-[4px] border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
-                {request.responseNote}
+                {detail.responseNote}
               </p>
             ) : null}
-            {request.errorMessage && request.responseBody === null ? (
-              <div className="flex items-start gap-2 rounded-[4px] border px-3 py-2 text-[11px] leading-4 tint-error text-error">
+            {detail.errorMessage && detail.responseBody === null ? (
+              <div
+                className={cn(
+                  "flex items-start gap-2 rounded-[4px] border px-3 py-2 text-[11px] leading-4",
+                  detail.state === "failed"
+                    ? "tint-error text-error"
+                    : "tint-warning text-secondary",
+                )}
+              >
                 <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                <span>{request.errorMessage}</span>
+                <span>{detail.errorMessage}</span>
               </div>
             ) : null}
           </div>
@@ -319,22 +558,64 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
               style="inspector"
               align="right"
               fields={[
-                { label: "Started", value: formatFullTimestamp(request.startTime) },
+                { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
                 {
-                  label: "Completed",
-                  value: endTime
-                    ? formatFullTimestamp(endTime)
-                    : request.state === "pending"
-                      ? "Still pending"
-                      : "Not completed",
+                  label: detail.state === "success" ? "Completed" : "Ended",
+                  value: completedFieldValue(detail),
                 },
-                { label: "Total duration", value: formatDuration(request.durationMs) },
+                { label: "Total duration", value: formatDuration(detail.durationMs) },
               ]}
             />
+            {hasTimingValues && timing ? (
+              <section className="flex flex-col gap-1.5">
+                <h3 className={SECTION_LABEL}>Reported timing phases</h3>
+                <FieldList
+                  style="inspector"
+                  align="right"
+                  fields={[
+                    {
+                      label: "DNS",
+                      value:
+                        timing.dnsMs !== undefined
+                          ? formatDuration(timing.dnsMs)
+                          : "Not reported by SDK",
+                    },
+                    {
+                      label: "Connect",
+                      value:
+                        timing.connectMs !== undefined
+                          ? formatDuration(timing.connectMs)
+                          : "Not reported by SDK",
+                    },
+                    {
+                      label: "TLS",
+                      value:
+                        timing.tlsMs !== undefined
+                          ? formatDuration(timing.tlsMs)
+                          : "Not reported by SDK",
+                    },
+                    {
+                      label: "Waiting (TTFB)",
+                      value:
+                        timing.waitingMs !== undefined
+                          ? formatDuration(timing.waitingMs)
+                          : "Not reported by SDK",
+                    },
+                    {
+                      label: "Download",
+                      value:
+                        timing.downloadMs !== undefined
+                          ? formatDuration(timing.downloadMs)
+                          : "Not reported by SDK",
+                    },
+                  ]}
+                />
+              </section>
+            ) : null}
             <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
-              Only total duration is available for this fixture. Detailed timing phases (DNS,
-              connection, TLS, waiting, download) appear only when the connected SDK reports them;
-              missing phases are never estimated.
+              {hasTimingValues
+                ? "Only timing phases reported by the connected SDK are shown. Missing phases are never estimated."
+                : "Only total duration is available from fetch/XMLHttpRequest instrumentation. Detailed timing phases (DNS, connect, TLS, TTFB, download) were not reported by the SDK and are never estimated."}
             </p>
           </div>
         </TabsContent>
@@ -343,31 +624,59 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
   );
 }
 
-export function RequestDetailFooter({ request }: { request: DemoRequest }) {
+export function RequestDetailFooter({
+  detail,
+  onExport,
+  exporting,
+  exportDisabledReason,
+}: {
+  detail: NetworkDetail | null;
+  onExport?: () => void;
+  exporting?: boolean;
+  exportDisabledReason?: string;
+}) {
+  const disabled = detail === null;
   return (
     <>
       <Button
         variant="outline"
         size="xs"
+        disabled={disabled}
         onClick={() => {
-          void copyText(request.url, "Request URL");
+          if (detail) {
+            void copyText(detail.url, "Request URL");
+          }
         }}
       >
         <Copy aria-hidden="true" className="size-3" />
         Copy URL
       </Button>
-      <span title="Sanitized cURL export arrives in Sprint 04." className="inline-flex">
-        <Button variant="outline" size="xs" disabled>
-          <Terminal aria-hidden="true" className="size-3" />
-          Copy cURL
-        </Button>
-      </span>
-      <span title="Request export arrives in Sprint 04." className="inline-flex">
-        <Button variant="outline" size="xs" disabled>
-          <Download aria-hidden="true" className="size-3" />
-          Export
-        </Button>
-      </span>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={disabled}
+        title="Copy a sanitized cURL command (redacted and sensitive headers omitted)"
+        onClick={() => {
+          if (detail) {
+            void copyText(buildSanitizedCurl(detail), "cURL command");
+          }
+        }}
+      >
+        <Terminal aria-hidden="true" className="size-3" />
+        Copy cURL
+      </Button>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={disabled || !onExport || exporting}
+        title={
+          exportDisabledReason ?? "Export this sanitized request to the app data exports folder"
+        }
+        onClick={() => onExport?.()}
+      >
+        <Download aria-hidden="true" className="size-3" />
+        {exporting ? "Exporting…" : "Export"}
+      </Button>
     </>
   );
 }

@@ -250,7 +250,7 @@ export const DEMO_REQUESTS: readonly DemoRequest[] = [
     },
     responseBodyUnavailable: null,
     responseNote:
-      "Fixture preview is trimmed. Large response bodies will load on demand in Sprint 04.",
+      "Fixture preview is trimmed. Captured response bodies load on demand in the request inspector.",
     errorMessage: null,
   },
   {

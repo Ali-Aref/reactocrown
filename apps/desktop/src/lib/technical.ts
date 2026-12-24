@@ -22,7 +22,7 @@ export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export const HTTP_METHODS: readonly HttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
-export type RequestState = "success" | "pending" | "failed" | "cancelled";
+export type RequestState = "success" | "pending" | "failed" | "cancelled" | "interrupted";
 
 export type StatusTone = "success" | "info" | "warning" | "error" | "debug" | "neutral" | "muted";
 

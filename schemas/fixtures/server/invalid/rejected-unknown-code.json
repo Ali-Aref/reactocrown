@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "control.rejected",
+  "id": "rej-bad",
+  "timestamp": 1766544000000,
+  "payload": {
+    "code": "forbidden",
+    "message": "Nope"
+  }
+}

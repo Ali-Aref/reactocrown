@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "control.welcome",
+  "id": "welcome-bad",
+  "timestamp": 1766544000000,
+  "payload": {
+    "sessionId": "sess_9f2a7c81d0b34e5f",
+    "protocolVersion": 2,
+    "server": {
+      "name": "ReactoCrown",
+      "version": "0.1.0"
+    },
+    "heartbeatIntervalMs": 15000,
+    "heartbeatTimeoutMs": 45000,
+    "maxFrameBytes": 262144,
+    "maxBatchEvents": 100,
+    "maxQueueEvents": 500,
+    "resume": false,
+    "capabilities": ["logs"]
+  }
+}

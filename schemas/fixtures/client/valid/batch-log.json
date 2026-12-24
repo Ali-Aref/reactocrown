@@ -1,0 +1,47 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-001",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "dropped": 0,
+    "events": [
+      {
+        "id": "evt-001",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "Sample log from Expo playground",
+          "source": "playground",
+          "args": [
+            {
+              "screen": "home",
+              "count": 2
+            },
+            ["a", "b"],
+            null,
+            true
+          ]
+        }
+      },
+      {
+        "id": "evt-002",
+        "type": "log.entry",
+        "timestamp": 1766544000005,
+        "payload": {
+          "level": "error",
+          "message": "Render failed",
+          "stack": "Error: Render failed\n    at App (App.tsx:12:3)",
+          "args": [
+            {
+              "authorization": "[redacted]",
+              "token": "[redacted]"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

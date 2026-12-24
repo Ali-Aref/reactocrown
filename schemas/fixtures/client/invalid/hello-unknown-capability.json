@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "type": "control.hello",
+  "id": "hello-bad2",
+  "timestamp": 1766544000000,
+  "payload": {
+    "protocolVersion": 1,
+    "client": {
+      "name": "@reactocrown/react-native",
+      "version": "0.1.0",
+      "platform": "android",
+      "deviceName": "Pixel 8",
+      "deviceId": "emulator-5554",
+      "appName": "ReactoCrown Playground",
+      "appVersion": "0.1.0",
+      "osVersion": "15",
+      "runtimeVersion": "0.81.0"
+    },
+    "capabilities": ["logs", "shell"],
+    "pairingToken": "rc_test_pairing_token_do_not_use"
+  }
+}

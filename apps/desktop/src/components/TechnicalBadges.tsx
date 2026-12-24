@@ -136,21 +136,27 @@ export function RequestStatusBadge({
 }) {
   const isPending = state === "pending";
   const isFailed = state === "failed";
-  const isCancelled = state === "cancelled" || status === null;
+  const isInterrupted = state === "interrupted";
+  const isCancelled =
+    state === "cancelled" || (status === null && !isPending && !isFailed && !isInterrupted);
   const tone: StatusTone = isPending
     ? "muted"
     : isFailed
       ? "error"
-      : isCancelled
-        ? "muted"
-        : httpStatusTone(status);
+      : isInterrupted
+        ? "warning"
+        : isCancelled || status === null
+          ? "muted"
+          : httpStatusTone(status);
   const label = isPending
     ? "Pending"
     : isFailed
       ? "Failed"
-      : isCancelled
-        ? "Cancelled"
-        : String(status);
+      : isInterrupted
+        ? "Interrupted"
+        : isCancelled
+          ? "Cancelled"
+          : String(status ?? "—");
 
   if (variant === "pill") {
     return (

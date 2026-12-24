@@ -16,7 +16,7 @@
     "build:desktop": "pnpm --filter @reactocrown/desktop tauri build",
     "build:web": "turbo run build:web",
     "typecheck": "turbo run typecheck",
-    "test": "pnpm test:ui && pnpm rust:test",
+    "test": "pnpm test:ui && pnpm test:sdk && pnpm rust:test",
     "test:ui": "pnpm --filter @reactocrown/desktop test",
     "lint": "eslint .",
     "format": "prettier --write . && pnpm rust:fmt",
@@ -26,10 +26,17 @@
     "rust:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
     "rust:test": "cargo test --workspace",
     "rust:check": "pnpm rust:fmt:check && pnpm rust:clippy",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm rust:clippy"
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm rust:clippy",
+    "test:sdk": "vitest run --config vitest.sdk.config.ts",
+    "test:contracts": "vitest run --config vitest.sdk.config.ts packages/protocol && cargo test -p reactocrown-protocol",
+    "dev:playground": "pnpm --filter @reactocrown/playground start",
+    "playground:android": "pnpm --filter @reactocrown/playground android",
+    "test:integration": "cargo build -p reactocrown-server --example dev_server && vitest run --config vitest.integration.config.ts",
+    "dev:fixtures": "node tools/fixture-api/server.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
+    "@types/node": "26.6.12",
     "eslint": "9.39.5",
     "eslint-config-prettier": "10.2.0",
     "eslint-plugin-react-hooks": "7.1.1",
@@ -38,6 +45,7 @@
     "prettier": "3.10.3",
     "turbo": "2.11.17",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.77.0"
+    "typescript-eslint": "8.77.0",
+    "vitest": "5.1.2"
   }
 }

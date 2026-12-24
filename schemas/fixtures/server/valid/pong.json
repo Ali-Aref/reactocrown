@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "control.pong",
+  "id": "pong-001",
+  "timestamp": 1766544000000,
+  "payload": {
+    "ref": "ping-001",
+    "nonce": "n-1"
+  }
+}

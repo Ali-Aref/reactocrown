@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactocrown.dev/schemas/v1/client-message.schema.json",
+  "title": "ReactoCrown protocol v1 client-to-server message",
+  "description": "Messages sent by an SDK client to the ReactoCrown loopback server. Text frames are limited to 256 KiB; a batch holds at most 100 events and 192 KiB of serialized events.",
+  "$ref": "#/$defs/clientMessage",
+  "$defs": {
+    "clientMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "control.hello" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["protocolVersion", "client", "capabilities", "pairingToken"],
+              "properties": {
+                "protocolVersion": { "const": 1 },
+                "client": { "$ref": "common.schema.json#/$defs/clientMetadata" },
+                "capabilities": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": { "$ref": "common.schema.json#/$defs/capability" }
+                },
+                "pairingToken": { "type": "string", "minLength": 1, "maxLength": 128 }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "event.batch" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["seq", "events"],
+              "properties": {
+                "seq": { "type": "integer", "minimum": 1 },
+                "events": {
+                  "type": "array",
+                  "maxItems": 100,
+                  "items": { "$ref": "common.schema.json#/$defs/event" }
+                },
+                "dropped": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": { "const": 1 },
+            "type": { "const": "control.ping" },
+            "id": { "$ref": "common.schema.json#/$defs/id" },
+            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "nonce": { "type": "string", "minLength": 1, "maxLength": 64 }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

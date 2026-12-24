@@ -25,6 +25,7 @@ describe("preferences schema", () => {
       inspectorHeight: 300,
       port: 9090,
       workspace: "welcome",
+      preserveNetworkRequests: true,
     });
     expect(DEFAULT_INSPECTOR_WIDTH).toBe(380);
     expect(DEFAULT_INSPECTOR_HEIGHT).toBe(300);

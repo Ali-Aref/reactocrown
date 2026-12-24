@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-deep",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-deep",
+        "type": "log.entry",
+        "timestamp": 1766544000000,
+        "payload": {
+          "level": "info",
+          "message": "deep",
+          "args": [
+            {
+              "nested": {
+                "nested": {
+                  "nested": {
+                    "nested": {
+                      "nested": {
+                        "nested": {
+                          "nested": {
+                            "nested": {
+                              "nested": {
+                                "nested": "leaf"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

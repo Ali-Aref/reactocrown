@@ -1,18 +1,20 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { createDesktopQueryClient } from "@/app/query-client";
 import { Toaster } from "@/app/Toaster";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { LogsPage } from "@/features/logs/LogsPage";
-import { DEMO_LOGS } from "@/features/demo/demo-data";
 import { seedHydratedPreferences } from "@/test/helpers";
 
 function renderLogsPage() {
+  const queryClient = createDesktopQueryClient();
   return render(
-    <>
+    <QueryClientProvider client={queryClient}>
       <LogsPage />
       <Toaster />
-    </>,
+    </QueryClientProvider>,
   );
 }
 
@@ -20,10 +22,18 @@ function dataRows(): HTMLElement[] {
   const table = screen.getByTestId("logs-table");
   return within(table)
     .getAllByRole("row")
-    .filter((row) => row.querySelector("td") !== null);
+    .filter((row) => row.getAttribute("data-log-id") !== null);
 }
 
-describe("LogsPage demo shell", () => {
+function rowForText(text: string): HTMLElement {
+  const row = screen.getByText(text).closest<HTMLElement>("[data-log-id]");
+  if (!row) {
+    throw new Error(`No log row found for ${text}`);
+  }
+  return row;
+}
+
+describe("LogsPage demo fixture", () => {
   it("renders the Figma-derived header, toolbar, filters, table and selected detail", () => {
     seedHydratedPreferences({ workspace: "demo" });
     renderLogsPage();
@@ -54,9 +64,9 @@ describe("LogsPage demo shell", () => {
       within(inspector).getByText(/Error: Demo order preview rejected by fixture API/),
     ).toBeInTheDocument();
     expect(within(inspector).getByTestId("json-view")).toHaveTextContent("DEMO_FIXTURE_FAILURE");
-    expect(within(inspector).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
-    expect(within(inspector).getByRole("button", { name: "Copy stack" })).toBeInTheDocument();
-    expect(within(inspector).getByRole("button", { name: "JSON" })).toBeInTheDocument();
+    expect(within(inspector).getByRole("button", { name: "Copy message" })).toBeEnabled();
+    expect(within(inspector).getByRole("button", { name: "Copy stack" })).toBeEnabled();
+    expect(within(inspector).getByRole("button", { name: "JSON" })).toBeEnabled();
   });
 
   it("filters by search, level and source, then clears all filters", async () => {
@@ -64,42 +74,64 @@ describe("LogsPage demo shell", () => {
     seedHydratedPreferences({ workspace: "demo" });
     renderLogsPage();
 
-    const levelFilters = screen.getByRole("group", { name: "Filter by log level" });
-    await user.click(within(levelFilters).getByRole("button", { name: /^Warning/ }));
+    expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
+
+    const levelButton = (name: RegExp) =>
+      within(screen.getByRole("group", { name: "Filter by log level" })).getByRole("button", {
+        name,
+      });
+    await user.click(levelButton(/^Error/));
     expect(dataRows()).toHaveLength(2);
+    expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
+
+    await user.click(levelButton(/^Warning/));
+    expect(dataRows()).toHaveLength(2);
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
+    });
     expect(screen.getByText("PATCH /v1/cart/items/42 rejected with 422")).toBeInTheDocument();
     expect(screen.queryByText("GET /v1/catalog completed")).not.toBeInTheDocument();
 
+    await user.click(
+      screen.getByText("PATCH /v1/cart/items/42 rejected with 422").closest("tr, [data-log-id]")!,
+    );
+    expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
     const search = screen.getByRole("textbox", { name: "Search demo logs" });
     await user.type(search, "checkout");
-    expect(dataRows()).toHaveLength(1);
+    await waitFor(() => {
+      expect(dataRows()).toHaveLength(1);
+    });
     expect(screen.getByText("Fixture sync paused while demo checkout is open")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
+    });
 
     await user.clear(search);
-    await user.click(within(levelFilters).getByRole("button", { name: /^All/ }));
+    await user.click(levelButton(/^All/));
     await user.click(screen.getByRole("combobox", { name: "Filter by source" }));
     await user.click(await screen.findByRole("option", { name: "api/client" }));
     expect(dataRows()).toHaveLength(3);
     const logsTable = within(screen.getByTestId("logs-table"));
     expect(logsTable.getByText("GET /v1/catalog completed")).toBeInTheDocument();
     expect(logsTable.getByText("POST /v1/orders/preview failed with 500")).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
 
     await user.type(search, "no-such-entry");
-    expect(screen.getByText("No demo logs match these filters")).toBeInTheDocument();
+    expect(screen.getByText("No logs match “no-such-entry”")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(dataRows()).toHaveLength(DEMO_LOGS.length);
+    expect(dataRows()).toHaveLength(14);
     expect(search).toHaveValue("");
     expect(search).toHaveFocus();
+    expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
   });
 
-  it("selects rows, copies message/stack/JSON and closes the inspector with Escape", async () => {
+  it("selects rows, copies message/stack/JSON, toggles wrap and closes the inspector with Escape", async () => {
     const user = userEvent.setup();
     seedHydratedPreferences({ workspace: "demo" });
     renderLogsPage();
 
-    const targetRow = screen.getByText("Cart total recalculated").closest("tr");
-    expect(targetRow).not.toBeNull();
-    await user.click(targetRow!);
+    const targetRow = rowForText("Cart total recalculated");
+    await user.click(targetRow);
     const inspector = screen.getByRole("complementary", { name: "Log detail" });
     expect(within(inspector).getByText("Cart total recalculated")).toBeInTheDocument();
     expect(within(inspector).getByTestId("json-view")).toHaveTextContent("previousTotal");
@@ -114,10 +146,15 @@ describe("LogsPage demo shell", () => {
     expect(await navigator.clipboard.readText()).toContain('"nextTotal": 38');
     expect(screen.getByText("JSON copied")).toBeInTheDocument();
 
+    const wrapButton = screen.getByRole("button", { name: "Word wrap" });
+    expect(wrapButton).toHaveAttribute("aria-pressed", "false");
+    await user.click(wrapButton);
+    expect(wrapButton).toHaveAttribute("aria-pressed", "true");
+
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByText("GET /v1/catalog completed"));
+    await user.click(screen.getByText("GET /v1/catalog completed").closest("[data-log-id]")!);
     expect(screen.getByRole("complementary", { name: "Log detail" })).toBeInTheDocument();
   });
 
@@ -144,5 +181,14 @@ describe("LogsPage demo shell", () => {
 
     await user.click(screen.getByRole("button", { name: "Close inspector" }));
     expect(screen.queryByRole("complementary", { name: "Log detail" })).not.toBeInTheDocument();
+  });
+
+  it("disables demo export and clear controls with honest reasons", () => {
+    seedHydratedPreferences({ workspace: "demo" });
+    renderLogsPage();
+    expect(screen.getByRole("button", { name: "Export logs" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Clear logs" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause live view" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Auto-scroll" })).toBeDisabled();
   });
 });

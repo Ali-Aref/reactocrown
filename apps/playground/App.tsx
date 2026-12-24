@@ -1,0 +1,1182 @@
+import axios from "axios";
+import { StatusBar } from "expo-status-bar";
+import { useEffect, useRef, useState } from "react";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StatusBar as NativeStatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import type { ReactoCrownClient, ReactoCrownStatus } from "@reactocrown/react-native";
+import {
+  DEFAULT_SERVER_URL,
+  PLAYGROUND_APP_NAME,
+  PLAYGROUND_APP_VERSION,
+  configureClient,
+  getDeviceInfo,
+  isDevelopmentBuild,
+  isEntryGuarded,
+} from "./src/crown";
+
+const C = {
+  bg: "#0C1219",
+  sidebar: "#101821",
+  surface: "#131E28",
+  elevated: "#192630",
+  border: "#293B45",
+  borderStrong: "#3B505B",
+  primary: "#38DFC0",
+  primaryMuted: "#173B36",
+  text: "#E2ECF2",
+  secondary: "#A6BAC8",
+  muted: "#788D9C",
+  error: "#F87171",
+  warning: "#F4C56A",
+  info: "#60A5FA",
+} as const;
+
+function statusTone(state: ReactoCrownStatus["state"] | "disabled"): {
+  label: string;
+  color: string;
+  background: string;
+} {
+  switch (state) {
+    case "connected":
+      return { label: "Connected", color: C.primary, background: C.primaryMuted };
+    case "connecting":
+    case "authenticating":
+      return {
+        label: state === "connecting" ? "Connecting" : "Authenticating",
+        color: C.warning,
+        background: "#2A2415",
+      };
+    case "reconnecting":
+      return { label: "Reconnecting", color: C.warning, background: "#2A2415" };
+    case "rejected":
+    case "error":
+      return {
+        label: state === "rejected" ? "Rejected" : "Error",
+        color: C.error,
+        background: "#2B181B",
+      };
+    case "disconnected":
+      return { label: "Disconnected", color: C.secondary, background: C.elevated };
+    case "disabled":
+      return { label: "Disabled", color: C.muted, background: C.elevated };
+    default:
+      return { label: "Idle", color: C.muted, background: C.elevated };
+  }
+}
+
+function Badge({ label, color, background }: { label: string; color: string; background: string }) {
+  return (
+    <View style={[styles.badge, { backgroundColor: background, borderColor: color }]}>
+      <Text style={[styles.badgeText, { color }]}>{label}</Text>
+    </View>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.kvRow}>
+      <Text style={styles.kvLabel}>{label}</Text>
+      <Text style={styles.kvValue} selectable>
+        {value}
+      </Text>
+    </View>
+  );
+}
+
+function ReleaseDisabledScreen() {
+  return (
+    <View style={[styles.root, styles.centered]}>
+      <StatusBar style="light" />
+      <Text style={styles.brand}>ReactoCrown Playground</Text>
+      <View style={styles.card}>
+        <Badge label="DISABLED" color={C.muted} background={C.elevated} />
+        <Text style={styles.cardTitle}>Capture is disabled in release builds</Text>
+        <Text style={styles.bodyText}>
+          ReactoCrown is development-only. This build does not open WebSocket connections, queue
+          events or register instrumentation.
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+export default function App() {
+  const devBuild = isDevelopmentBuild();
+  const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER_URL);
+  const [token, setToken] = useState("");
+  const [showToken, setShowToken] = useState(false);
+  const [status, setStatus] = useState<ReactoCrownStatus | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [sentCount, setSentCount] = useState(0);
+  const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
+  const [captureBodies, setCaptureBodies] = useState(false);
+  const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
+  const [networkMessage, setNetworkMessage] = useState<string | null>(null);
+  const [configured, setConfigured] = useState(false);
+  const clientRef = useRef<ReactoCrownClient | null>(null);
+  const unsubscribeRef = useRef<(() => void) | null>(null);
+  const burstCancelRef = useRef(false);
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const labSequenceRef = useRef(0);
+
+  const guarded = isEntryGuarded();
+
+  useEffect(() => {
+    return () => {
+      burstCancelRef.current = true;
+      if (burstTimerRef.current) {
+        clearTimeout(burstTimerRef.current);
+        burstTimerRef.current = null;
+      }
+      unsubscribeRef.current?.();
+      unsubscribeRef.current = null;
+      clientRef.current?.disconnect();
+      clientRef.current = null;
+    };
+  }, []);
+
+  if (!devBuild) {
+    return <ReleaseDisabledScreen />;
+  }
+
+  const deviceInfo = getDeviceInfo();
+  const state = status?.state ?? "idle";
+  const tone = statusTone(state);
+  const isConnected = state === "connected";
+  const isBusy = state === "connecting" || state === "authenticating" || state === "reconnecting";
+
+  const handleConnect = () => {
+    setLocalError(null);
+    const trimmedToken = token.trim();
+    if (trimmedToken.length === 0) {
+      setLocalError("Paste the development pairing credential from ReactoCrown first.");
+      return;
+    }
+    try {
+      const client = configureClient({
+        url: serverUrl,
+        token: trimmedToken,
+        captureNetworkBodies: captureBodies,
+      });
+      unsubscribeRef.current?.();
+      clientRef.current = client;
+      setConfigured(true);
+      setStatus(client.status);
+      unsubscribeRef.current = client.subscribe((next) => setStatus(next));
+      void client.connect().catch(() => {
+        setStatus(client.status);
+      });
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "Could not create the SDK client.");
+    }
+  };
+
+  const handleDisconnect = () => {
+    const client = clientRef.current;
+    if (!client) {
+      return;
+    }
+    burstCancelRef.current = true;
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    setBurst(null);
+    client.disconnect();
+    setStatus(client.status);
+  };
+
+  const handleSampleLog = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const next = sentCount + 1;
+    client.info("Sample log from ReactoCrown Playground", {
+      sequence: next,
+      screen: "connection-setup",
+      device: deviceInfo.deviceName,
+      platform: deviceInfo.platform,
+      note: "Synthetic development log",
+    });
+    void client.flush();
+    setSentCount(next);
+  };
+
+  const sendLevel = (level: "trace" | "debug" | "info" | "warning" | "error") => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const next = sentCount + 1;
+    client.log(level, `Synthetic ${level} log for the Logs inspector`, {
+      sequence: next,
+      level,
+      screen: "log-lab",
+      synthetic: true,
+    });
+    void client.flush();
+    setSentCount(next);
+  };
+
+  const sendNestedCircular = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const circular: Record<string, unknown> = {
+      label: "Synthetic nested object",
+      nested: {
+        items: [1, "two", { deep: true }],
+        tags: ["demo", "fixture", "synthetic"],
+      },
+      password: "synthetic-password-value",
+      customerEmail: "synthetic@example.invalid",
+      demoSecret: "synthetic-secret-value",
+    };
+    circular.self = circular;
+    labSequenceRef.current += 1;
+    client.info("Nested and circular synthetic object", circular, {
+      sequence: labSequenceRef.current,
+      note: "Sensitive keys should be masked before storage",
+    });
+    void client.flush();
+  };
+
+  const sendErrorWithStack = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const syntheticError = new Error("Synthetic checkout failure with captured stack");
+    labSequenceRef.current += 1;
+    client.error("Checkout preview failed (synthetic)", syntheticError, {
+      sequence: labSequenceRef.current,
+      orderId: "demo-order-42",
+      paymentToken: "synthetic-payment-token",
+    });
+    void client.flush();
+  };
+
+  const sendLongMessage = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const longText = Array.from(
+      { length: 18 },
+      (_, index) =>
+        `segment-${index + 1}: synthetic long message for word-wrap and detail inspection`,
+    ).join(" · ");
+    labSequenceRef.current += 1;
+    client.warn(`Long synthetic message — ${longText}`, {
+      sequence: labSequenceRef.current,
+      characters: longText.length,
+    });
+    setSentCount((count) => count + 1);
+    void client.flush();
+  };
+
+  const sendConsoleLog = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    labSequenceRef.current += 1;
+    console.info("Console-intercepted synthetic log", {
+      sequence: labSequenceRef.current,
+      source: "console.info",
+      password: "synthetic-console-secret",
+    });
+    void client.flush();
+  };
+
+  const handleBurst = (total: number) => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected" || burst?.active) {
+      return;
+    }
+    burstCancelRef.current = false;
+    let sent = 0;
+    const chunkSize = 250;
+    setBurst({ active: true, sent: 0, total });
+    const pump = () => {
+      const activeClient = clientRef.current;
+      if (burstCancelRef.current || !activeClient || activeClient.status.state !== "connected") {
+        setBurst(null);
+        return;
+      }
+      const end = Math.min(total, sent + chunkSize);
+      for (; sent < end; sent += 1) {
+        const index = sent;
+        const level =
+          index % 50 === 0
+            ? "error"
+            : index % 10 === 0
+              ? "warning"
+              : index % 3 === 0
+                ? "debug"
+                : "info";
+        activeClient.logEntry({
+          level,
+          message: `Synthetic burst log #${index + 1} of ${total}`,
+          source: `burst/${level}`,
+          args: [{ index, total, level, synthetic: true }],
+        });
+      }
+      setBurst({ active: sent < total, sent, total });
+      if (sent < total) {
+        burstTimerRef.current = setTimeout(pump, 25);
+      } else {
+        burstTimerRef.current = null;
+        void activeClient.flush();
+      }
+    };
+    pump();
+  };
+
+  const cancelBurst = () => {
+    burstCancelRef.current = true;
+    if (burstTimerRef.current) {
+      clearTimeout(burstTimerRef.current);
+      burstTimerRef.current = null;
+    }
+    setBurst(null);
+  };
+
+  const reportNetwork = (label: string, detail: string) => {
+    setNetworkMessage(`${label} · ${detail}`);
+  };
+
+  const runFetch = async (
+    label: string,
+    path: string,
+    init?: RequestInit,
+    options?: { abortAfterMs?: number },
+  ) => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (options?.abortAfterMs) {
+      timer = setTimeout(() => controller.abort(), options.abortAfterMs);
+    }
+    setNetworkMessage(`${label} · sending…`);
+    try {
+      const response = await fetch(`${fixtureUrl.trim()}${path}`, {
+        ...init,
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      reportNetwork(
+        label,
+        `${response.status} ${response.statusText} · ${text.length} response bytes`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      reportNetwork(label, `app rejected: ${message}`);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  };
+
+  const runXhr = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    setNetworkMessage("XHR 200 · sending…");
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", `${fixtureUrl.trim()}/v1/tasks?limit=2&token=synthetic-xhr-query-token`, true);
+    xhr.setRequestHeader("Authorization", "Bearer synthetic-xhr-auth-token");
+    xhr.onload = () => {
+      reportNetwork(
+        "XHR 200",
+        `${xhr.status} ${xhr.statusText} · ${xhr.responseText.length} response bytes`,
+      );
+    };
+    xhr.onerror = () => reportNetwork("XHR 200", "app observed a network error");
+    xhr.send();
+  };
+
+  const runAxios = async () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    setNetworkMessage("Axios 200 · sending…");
+    try {
+      const response = await axios.get(
+        `${fixtureUrl.trim()}/v1/tasks?limit=2&token=synthetic-axios-query-token`,
+        {
+          headers: { Authorization: "Bearer synthetic-axios-auth-token" },
+        },
+      );
+      const count = Array.isArray(response.data?.tasks) ? response.data.tasks.length : 0;
+      reportNetwork("Axios 200", `${response.status} · ${count} synthetic tasks received`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      reportNetwork("Axios 200", `app rejected: ${message}`);
+    }
+  };
+
+  return (
+    <View style={styles.root}>
+      <StatusBar style="light" />
+      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <View style={styles.header}>
+          <View style={styles.brandRow}>
+            <Text style={styles.brand}>ReactoCrown Playground</Text>
+            <Badge label="DEV BUILD" color={C.primary} background={C.primaryMuted} />
+          </View>
+          <Text style={styles.subtitle}>
+            Test app for the ReactoCrown SDK · v{PLAYGROUND_APP_VERSION} · no account, no cloud
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>SDK connection</Text>
+            <Badge
+              label={tone.label.toUpperCase()}
+              color={tone.color}
+              background={tone.background}
+            />
+          </View>
+          <Text style={styles.helperText}>
+            {guarded
+              ? "Entry guard active (__DEV__). The SDK also checks __DEV__ internally."
+              : "Entry guard pending; keep this app in a development build."}
+          </Text>
+
+          <Text style={styles.fieldLabel}>Server URL (loopback only)</Text>
+          <TextInput
+            testID="server-url-input"
+            value={serverUrl}
+            onChangeText={setServerUrl}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="ws://127.0.0.1:9090"
+            placeholderTextColor={C.muted}
+            style={styles.input}
+          />
+
+          <Text style={styles.fieldLabel}>Development pairing credential</Text>
+          <View style={styles.tokenRow}>
+            <TextInput
+              testID="token-input"
+              value={token}
+              onChangeText={setToken}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry={!showToken}
+              placeholder="Paste the credential from ReactoCrown"
+              placeholderTextColor={C.muted}
+              style={[styles.input, styles.tokenInput]}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={showToken ? "Hide credential" : "Show credential"}
+              onPress={() => setShowToken((value) => !value)}
+              style={styles.secondaryButton}
+            >
+              <Text style={styles.secondaryButtonText}>{showToken ? "Hide" : "Show"}</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.helperText}>
+            Kept in memory for this session only. Never placed in the URL, logs or exports.
+          </Text>
+
+          <Pressable
+            testID="network-body-capture-toggle"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: captureBodies }}
+            accessibilityLabel="Capture request and response bodies"
+            onPress={() => setCaptureBodies((value) => !value)}
+            style={({ pressed }) => [
+              styles.toggleRow,
+              captureBodies && styles.toggleRowActive,
+              pressed && styles.pressedButton,
+            ]}
+          >
+            <View style={styles.toggleText}>
+              <Text style={styles.toggleTitle}>Capture request / response bodies</Text>
+              <Text style={styles.helperText}>
+                Off by default. Metadata and sanitized headers are always captured when connected.
+                Bodies are opt-in, redacted and bounded.
+              </Text>
+            </View>
+            <Badge
+              label={captureBodies ? "BODIES ON" : "METADATA ONLY"}
+              color={captureBodies ? C.info : C.muted}
+              background={captureBodies ? "#17263A" : C.elevated}
+            />
+          </Pressable>
+
+          {localError ? (
+            <Text testID="local-error" style={styles.errorText}>
+              {localError}
+            </Text>
+          ) : null}
+
+          <View style={styles.buttonRow}>
+            <Pressable
+              testID="connect-button"
+              accessibilityRole="button"
+              onPress={handleConnect}
+              disabled={isConnected || isBusy}
+              style={({ pressed }) => [
+                styles.primaryButton,
+                (isConnected || isBusy) && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.primaryButtonText}>{isBusy ? "Connecting…" : "Connect"}</Text>
+            </Pressable>
+            <Pressable
+              testID="disconnect-button"
+              accessibilityRole="button"
+              onPress={handleDisconnect}
+              disabled={!configured || state === "disconnected" || state === "idle"}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.flexButton,
+                (!configured || state === "disconnected" || state === "idle") &&
+                  styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Disconnect</Text>
+            </Pressable>
+          </View>
+
+          {status?.lastError ? (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorText}>
+                {status.lastRejectionCode ? `Rejected (${status.lastRejectionCode}): ` : ""}
+                {status.lastError}
+              </Text>
+              {state === "reconnecting" && status.reconnectDelayMs !== null ? (
+                <Text style={styles.helperText}>
+                  Attempt {status.attempt} of {status.maxAttempts} · retrying in{" "}
+                  {status.reconnectDelayMs} ms
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          <View style={styles.statusGrid}>
+            <Row label="Session" value={status?.sessionId ?? "Not connected"} />
+            <Row
+              label="Server"
+              value={
+                status?.server
+                  ? `${status.server.name} ${status.server.version} · v1 · heartbeat ${status.server.heartbeatIntervalMs} ms`
+                  : "Not negotiated"
+              }
+            />
+            <Row
+              label="Queue"
+              value={`${status?.queueSize ?? 0} events · ${status?.droppedEvents ?? 0} dropped`}
+            />
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Sample events</Text>
+            {sentCount > 0 ? (
+              <Badge label={`${sentCount} SENT`} color={C.info} background="#17263A" />
+            ) : null}
+          </View>
+          <Text style={styles.bodyText}>
+            Press the button to send an explicit info log with synthetic structured data. The
+            guaranteed-redacted event shows up in ReactoCrown with this device's identity.
+          </Text>
+          <Pressable
+            testID="sample-log-button"
+            accessibilityRole="button"
+            onPress={handleSampleLog}
+            disabled={!isConnected}
+            style={({ pressed }) => [
+              styles.primaryButton,
+              styles.fullWidthButton,
+              !isConnected && styles.disabledButton,
+              pressed && styles.pressedButton,
+            ]}
+          >
+            <Text style={styles.primaryButtonText}>Send sample log</Text>
+          </Pressable>
+          {!isConnected ? (
+            <Text style={styles.helperText}>
+              Connect to the local ReactoCrown server to send logs.
+            </Text>
+          ) : null}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Log lab · Sprint 03</Text>
+            <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
+          </View>
+          <Text style={styles.bodyText}>
+            Send every log level, nested/circular values, an error stack, a long message, a
+            redaction sample and console interception. All values are synthetic.
+          </Text>
+          <View style={styles.buttonGrid}>
+            {(["trace", "debug", "info", "warning", "error"] as const).map((level) => (
+              <Pressable
+                key={level}
+                testID={`level-${level}-button`}
+                accessibilityRole="button"
+                onPress={() => sendLevel(level)}
+                disabled={!isConnected}
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  styles.smallLabButton,
+                  !isConnected && styles.disabledButton,
+                  pressed && styles.pressedButton,
+                ]}
+              >
+                <Text style={styles.secondaryButtonText}>{level}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="nested-circular-button"
+              accessibilityRole="button"
+              onPress={sendNestedCircular}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Nested + circular</Text>
+            </Pressable>
+            <Pressable
+              testID="error-stack-button"
+              accessibilityRole="button"
+              onPress={sendErrorWithStack}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Error + stack</Text>
+            </Pressable>
+            <Pressable
+              testID="long-message-button"
+              accessibilityRole="button"
+              onPress={sendLongMessage}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Long message</Text>
+            </Pressable>
+            <Pressable
+              testID="console-info-button"
+              accessibilityRole="button"
+              onPress={sendConsoleLog}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>console.info()</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.helperText}>
+            console.info is captured by the opt-in reversible hook. Disconnect restores the original
+            console methods.
+          </Text>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="burst-1000-button"
+              accessibilityRole="button"
+              onPress={() => handleBurst(1000)}
+              disabled={!isConnected || Boolean(burst?.active)}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                (!isConnected || Boolean(burst?.active)) && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Send 1,000 logs</Text>
+            </Pressable>
+            <Pressable
+              testID="burst-10000-button"
+              accessibilityRole="button"
+              onPress={() => handleBurst(10_000)}
+              disabled={!isConnected || Boolean(burst?.active)}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                (!isConnected || Boolean(burst?.active)) && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Send 10,000 logs</Text>
+            </Pressable>
+            {burst?.active ? (
+              <Pressable
+                testID="burst-cancel-button"
+                accessibilityRole="button"
+                onPress={cancelBurst}
+                style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressedButton]}
+              >
+                <Text style={styles.secondaryButtonText}>Cancel burst</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {burst ? (
+            <Text testID="burst-status" style={styles.helperText}>
+              {burst.active
+                ? `Burst queued ${burst.sent.toLocaleString()} / ${burst.total.toLocaleString()} synthetic logs…`
+                : `Burst finished: ${burst.total.toLocaleString()} synthetic logs queued (watch ReactoCrown Logs).`}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              Controlled burst: 10,000 synthetic logs for high-volume Logs testing. The SDK queue is
+              bounded to 20,000 events / 16 MB for this test.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Network lab · Sprint 04</Text>
+            <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
+          </View>
+          <Text style={styles.bodyText}>
+            Real fetch, XMLHttpRequest and Axios requests to the local fixture API. Run{" "}
+            <Text style={styles.inlineCode}>pnpm dev:fixtures</Text> and forward port 7070 when
+            testing over USB. Bodies appear in Requests only when the bodies toggle was enabled
+            before connecting.
+          </Text>
+          <Text style={styles.fieldLabel}>Fixture API URL (loopback host)</Text>
+          <TextInput
+            testID="fixture-url-input"
+            value={fixtureUrl}
+            onChangeText={setFixtureUrl}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="http://127.0.0.1:7070"
+            placeholderTextColor={C.muted}
+            style={styles.input}
+          />
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="network-fetch-200-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("GET 200", "/v1/tasks?limit=3")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>GET 200</Text>
+            </Pressable>
+            <Pressable
+              testID="network-post-201-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runFetch("POST 201", "/v1/tasks", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    title: "Synthetic task from playground",
+                    password: "synthetic-body-password",
+                    pin: "4821",
+                  }),
+                })
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>POST 201</Text>
+            </Pressable>
+            <Pressable
+              testID="network-404-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("404 missing", "/v1/missing")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>404</Text>
+            </Pressable>
+            <Pressable
+              testID="network-500-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("500 error", "/v1/error")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>500</Text>
+            </Pressable>
+            <Pressable
+              testID="network-slow-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("Delayed 1.2 s", "/v1/slow?ms=1200")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Delayed</Text>
+            </Pressable>
+            <Pressable
+              testID="network-cancel-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runFetch("Cancel via AbortController", "/v1/timeout?ms=10000", undefined, {
+                  abortAfterMs: 600,
+                })
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Cancel / timeout</Text>
+            </Pressable>
+            <Pressable
+              testID="network-large-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("Large 600 KB response", "/v1/large?kb=600")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Large response</Text>
+            </Pressable>
+            <Pressable
+              testID="network-stream-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("Streaming response", "/v1/stream")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Streaming</Text>
+            </Pressable>
+            <Pressable
+              testID="network-sensitive-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runFetch(
+                  "Sensitive synthetic headers + body",
+                  "/v1/tasks?token=synthetic-query-secret&api_key=synthetic-query-key",
+                  {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      Authorization: "Bearer synthetic-authorization-secret",
+                      Cookie: "session=synthetic-cookie-secret",
+                      "X-Api-Key": "synthetic-header-api-key",
+                    },
+                    body: JSON.stringify({
+                      title: "Sensitive synthetic request",
+                      password: "synthetic-password-secret",
+                      pin: "4821",
+                      customerEmail: "synthetic@example.invalid",
+                      note: "visible synthetic field",
+                    }),
+                  },
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Secrets + body</Text>
+            </Pressable>
+            <Pressable
+              testID="network-xhr-button"
+              accessibilityRole="button"
+              onPress={runXhr}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>XHR 200</Text>
+            </Pressable>
+            <Pressable
+              testID="network-axios-button"
+              accessibilityRole="button"
+              onPress={() => void runAxios()}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Axios 200</Text>
+            </Pressable>
+          </View>
+          {networkMessage ? (
+            <Text testID="network-status" style={styles.helperText}>
+              {networkMessage}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              App results appear here; captured requests appear in ReactoCrown Network Requests.
+              Fetch, XHR and Axios are captured once through one reversible hook.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Device identity</Text>
+          <View style={styles.statusGrid}>
+            <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
+            <Row label="Device" value={deviceInfo.deviceName} />
+            <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
+            <Row label="Capabilities" value="logs, network" />
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Connect over USB / emulator</Text>
+          <Text style={styles.helperText}>
+            Loopback only. Local-network connections are not available.
+          </Text>
+          <View style={styles.codeBlock}>
+            <Text style={styles.codeText} selectable>
+              adb reverse tcp:9090 tcp:9090
+            </Text>
+          </View>
+          <Text style={styles.bodyText}>
+            1. Start ReactoCrown desktop and leave the local server running.{"\n"}
+            2. Copy the pairing credential from Connection setup or the Devices dialog.{"\n"}
+            3. Run adb reverse for the selected port, paste the credential above and press Connect.
+            {"\n"}
+            4. Press “Send sample log”, then open Logs in ReactoCrown to inspect persisted rows.
+            {"\n"}
+            5. For Network Requests: run pnpm dev:fixtures, adb reverse tcp:7070 tcp:7070, then use
+            the Network lab. Requests are captured while connected; disconnect restores fetch and
+            XMLHttpRequest.
+          </Text>
+        </View>
+
+        <Text style={styles.footerText}>
+          {PLAYGROUND_APP_NAME} · synthetic development data only · ReactoCrown is disabled in
+          production builds
+        </Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+const mono = "monospace";
+// Android 15+ edge-to-edge can report StatusBar.currentHeight as 0; keep a
+// safe fallback so the header never sits under the system status bar.
+const ANDROID_STATUS_BAR_FALLBACK = 40;
+const TOP_INSET =
+  Platform.OS === "android"
+    ? Math.max(NativeStatusBar.currentHeight ?? 0, ANDROID_STATUS_BAR_FALLBACK) + 16
+    : 20;
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  centered: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+    paddingBottom: 24,
+    paddingTop: TOP_INSET,
+    gap: 16,
+  },
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: TOP_INSET,
+    paddingBottom: 32,
+    gap: 12,
+  },
+  header: { gap: 4, marginBottom: 4 },
+  brandRow: { flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" },
+  brand: { color: C.text, fontSize: 22, fontWeight: "700", letterSpacing: 0.2 },
+  subtitle: { color: C.muted, fontSize: 12, lineHeight: 18 },
+  card: {
+    backgroundColor: C.surface,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 6,
+    padding: 14,
+    gap: 8,
+  },
+  cardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  cardTitle: { color: C.text, fontSize: 15, fontWeight: "600" },
+  bodyText: { color: C.secondary, fontSize: 12, lineHeight: 18 },
+  helperText: { color: C.muted, fontSize: 11, lineHeight: 16 },
+  fieldLabel: { color: C.secondary, fontSize: 11, fontWeight: "600", marginTop: 4 },
+  input: {
+    backgroundColor: C.bg,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 4,
+    color: C.text,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    fontSize: 13,
+    fontFamily: mono,
+  },
+  tokenRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  tokenInput: { flex: 1 },
+  buttonRow: { flexDirection: "row", gap: 8, marginTop: 6 },
+  toggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 4,
+    backgroundColor: C.bg,
+    padding: 10,
+  },
+  toggleRowActive: { borderColor: C.info, backgroundColor: "#121F2D" },
+  toggleText: { flex: 1, gap: 3 },
+  toggleTitle: { color: C.text, fontSize: 12, fontWeight: "600" },
+  inlineCode: { color: C.primary, fontFamily: mono },
+  buttonGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  smallLabButton: { flexGrow: 1, minWidth: 86 },
+  primaryButton: {
+    backgroundColor: C.primary,
+    borderRadius: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  primaryButtonText: { color: "#06231F", fontSize: 13, fontWeight: "700" },
+  fullWidthButton: { width: "100%", marginTop: 4 },
+  secondaryButton: {
+    backgroundColor: C.elevated,
+    borderColor: C.borderStrong,
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  secondaryButtonText: { color: C.secondary, fontSize: 12, fontWeight: "600" },
+  flexButton: { flex: 1 },
+  disabledButton: { opacity: 0.45 },
+  pressedButton: { opacity: 0.75 },
+  badge: {
+    borderWidth: 1,
+    borderRadius: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    alignSelf: "flex-start",
+  },
+  badgeText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.6, fontFamily: mono },
+  errorBox: {
+    borderColor: "#5A2A2E",
+    borderWidth: 1,
+    backgroundColor: "#2B181B",
+    borderRadius: 4,
+    padding: 9,
+    gap: 4,
+  },
+  errorText: { color: C.error, fontSize: 12, lineHeight: 17 },
+  statusGrid: { gap: 4, marginTop: 4 },
+  kvRow: {
+    flexDirection: "row",
+    gap: 8,
+    borderTopColor: C.border,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 6,
+    marginTop: 2,
+  },
+  kvLabel: {
+    width: 86,
+    color: C.muted,
+    fontSize: 10,
+    fontFamily: mono,
+    textTransform: "uppercase",
+  },
+  kvValue: { flex: 1, color: C.secondary, fontSize: 11, lineHeight: 16, fontFamily: mono },
+  codeBlock: {
+    backgroundColor: C.bg,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 4,
+    padding: 10,
+  },
+  codeText: { color: C.primary, fontSize: 12, fontFamily: mono },
+  footerText: { color: C.muted, fontSize: 10, textAlign: "center", lineHeight: 15, marginTop: 4 },
+});

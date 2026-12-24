@@ -1,0 +1,73 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-004",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 4,
+    "dropped": 0,
+    "events": [
+      {
+        "id": "evt-net-001",
+        "type": "network.start",
+        "timestamp": 1766544000000,
+        "payload": {
+          "requestId": "req-001",
+          "method": "GET",
+          "url": "http://127.0.0.1:7070/v1/tasks?token=[redacted]",
+          "transport": "fetch",
+          "requestHeaders": {
+            "accept": "application/json",
+            "authorization": "[redacted]"
+          }
+        }
+      },
+      {
+        "id": "evt-net-002",
+        "type": "network.complete",
+        "timestamp": 1766544000184,
+        "payload": {
+          "requestId": "req-001",
+          "status": 200,
+          "statusText": "OK",
+          "durationMs": 184,
+          "responseHeaders": {
+            "content-type": "application/json",
+            "content-length": "124"
+          },
+          "responseBody": {
+            "value": {
+              "tasks": [{ "id": "tsk_9f1c", "title": "Ship v1.4 beta" }],
+              "synthetic": true
+            },
+            "bytes": 124,
+            "truncated": false
+          },
+          "requestSizeBytes": 0,
+          "responseSizeBytes": 124
+        }
+      },
+      {
+        "id": "evt-net-003",
+        "type": "network.failure",
+        "timestamp": 1766544000400,
+        "payload": {
+          "requestId": "req-002",
+          "durationMs": 10000,
+          "errorMessage": "Request timed out",
+          "timedOut": true
+        }
+      },
+      {
+        "id": "evt-net-004",
+        "type": "network.cancel",
+        "timestamp": 1766544000500,
+        "payload": {
+          "requestId": "req-003",
+          "durationMs": 64,
+          "reason": "Aborted by caller"
+        }
+      }
+    ]
+  }
+}

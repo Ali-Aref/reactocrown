@@ -6,3 +6,4 @@ apps/desktop/src-tauri/gen
 apps/desktop/src-tauri/icons
 coverage
 .turbo
+schemas/fixtures/**/not-json.json

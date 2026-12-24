@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-002",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 2,
+    "dropped": 0,
+    "events": [
+      {
+        "id": "evt-003",
+        "type": "device.info",
+        "timestamp": 1766544000000,
+        "payload": {
+          "appName": "ReactoCrown Playground",
+          "appVersion": "0.1.0",
+          "platform": "android",
+          "deviceName": "Pixel 8",
+          "osVersion": "15"
+        }
+      }
+    ]
+  }
+}

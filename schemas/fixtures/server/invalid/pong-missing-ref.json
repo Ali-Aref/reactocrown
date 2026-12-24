@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "control.pong",
+  "id": "pong-bad",
+  "timestamp": 1766544000000,
+  "payload": {
+    "nonce": "n-1"
+  }
+}

@@ -1,20 +1,6 @@
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { isMacPlatform } from "@/lib/platform";
-
-export function Kbd({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <kbd
-      className={cn(
-        "inline-flex h-5 min-w-5 items-center justify-center rounded-[3px] border border-border bg-surface-elevated px-1.5 font-mono text-[10px] font-medium leading-none text-muted",
-        className,
-      )}
-    >
-      {children}
-    </kbd>
-  );
-}
 
 interface IconButtonProps extends Omit<ComponentProps<"button">, "aria-label" | "children"> {
   label: string;
@@ -62,14 +48,5 @@ export function IconButton({
     >
       <Icon aria-hidden="true" className={cn("size-4", iconClassName)} />
     </button>
-  );
-}
-
-export function ModKeyHint({ suffix }: { suffix?: string }) {
-  return (
-    <span className="hidden items-center gap-1 sm:inline-flex">
-      <Kbd>{isMacPlatform() ? "⌘" : "Ctrl"}</Kbd>
-      {suffix ? <Kbd>{suffix}</Kbd> : null}
-    </span>
   );
 }

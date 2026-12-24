@@ -76,7 +76,6 @@ export const ROUTES: readonly RouteMeta[] = [
     group: "Workspace",
     icon: Globe,
     shortcut: "3",
-    upcomingSprint: 4,
     summary:
       "Request and response inspection with headers, payloads, available timing and sanitized export.",
   },

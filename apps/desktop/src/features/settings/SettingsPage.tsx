@@ -22,6 +22,10 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { PortField } from "@/features/connection/PortField";
+import { PairingCredentialCard } from "@/features/connection/PairingCredentialCard";
+import { useConnectionStore } from "@/features/connection/connection-store";
+import { serverStateLabel } from "@/features/connection/connection-view";
+import { isDesktopBackend } from "@/features/connection/connection-ipc";
 import {
   DEFAULT_INSPECTOR_HEIGHT,
   DEFAULT_INSPECTOR_WIDTH,
@@ -344,7 +348,13 @@ function AppearanceSettings() {
 
 function ConnectionSettings() {
   const port = usePreferencesStore((state) => state.preferences.port);
-  const address = websocketAddress(port);
+  const mode = useConnectionStore((state) => state.mode);
+  const status = useConnectionStore((state) => state.status);
+  const stopServer = useConnectionStore((state) => state.stopServer);
+  const restartServer = useConnectionStore((state) => state.restartServer);
+  const desktop = isDesktopBackend();
+  const effectivePort = status?.port ?? port;
+  const address = status?.address ?? websocketAddress(port);
 
   return (
     <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-3 pb-4">
@@ -353,22 +363,86 @@ function ConnectionSettings() {
           Connection
         </h2>
         <p className="text-[12px] leading-4 text-muted">
-          Local loopback endpoint preference. Server startup, pairing and authorization arrive in
-          Sprint 02.
+          Embedded loopback server, listening port and development pairing credential. Local-network
+          mode is not available.
         </p>
       </div>
 
       <div className="grid gap-3 lg:grid-cols-2">
         <SettingsCard
-          title="Listening port"
-          description="Loopback only. Saved locally; no port is bound until the connection server ships in Sprint 02."
+          title="Local server"
+          description="Binds 127.0.0.1 only. The desktop app starts and restarts the server automatically."
+          trailing={
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              disabled={!desktop || !status}
+              onClick={() => {
+                if (!status) {
+                  return;
+                }
+                if (status.state === "running") {
+                  void stopServer();
+                } else {
+                  void restartServer(status.port);
+                }
+              }}
+            >
+              {desktop && status?.state === "running" ? "Stop server" : "Start server"}
+            </Button>
+          }
         >
-          <PortField idPrefix="settings-port" />
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2 rounded-[4px] border border-border bg-background px-2.5 py-2">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-[6px] shrink-0 rounded-full",
+                  mode === "preview"
+                    ? "bg-muted"
+                    : status?.state === "running"
+                      ? "bg-success"
+                      : status?.state === "port_in_use" || status?.state === "error"
+                        ? "bg-error"
+                        : "bg-warning",
+                )}
+              />
+              <span className="text-[12px] font-medium text-foreground">
+                {mode === "preview" ? "Desktop app required" : serverStateLabel(status)}
+              </span>
+              <span className="ml-auto font-mono text-[10px] text-muted">
+                {mode === "preview" ? "No listener" : `Port ${effectivePort}`}
+              </span>
+            </div>
+            <p className="text-[11px] leading-4 text-muted">
+              {mode === "preview"
+                ? "Browser preview cannot bind the loopback listener. Run pnpm dev:desktop to start the real server."
+                : status?.state === "port_in_use"
+                  ? (status.error ??
+                    "Another process is listening on this port. Pick a different port.")
+                  : status?.state === "error"
+                    ? (status.error ?? "The server could not start on this port.")
+                    : status?.state === "running"
+                      ? `Listening on ${address} · protocol v${status.protocolVersion} · ${status.connectedDevices} connected device${status.connectedDevices === 1 ? "" : "s"}.`
+                      : "The loopback listener is stopped. Start the server to accept SDK connections."}
+            </p>
+          </div>
         </SettingsCard>
 
         <SettingsCard
+          title="Listening port"
+          description="Loopback only. Saving a new port restarts the embedded server in the desktop app."
+        >
+          <PortField idPrefix="settings-port" />
+        </SettingsCard>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <PairingCredentialCard />
+        <SettingsCard
           title="WebSocket address"
-          description="Clients will connect to this loopback address with a pairing credential generated by the desktop app."
+          description="SDK clients connect to this loopback address and authenticate with the pairing credential in the first handshake frame."
           trailing={
             <CopyButton
               text={address}
@@ -385,7 +459,7 @@ function ConnectionSettings() {
           </div>
           <p className="mt-2 text-[11px] leading-4 text-muted">
             Loopback only. Local-network connections require authenticated TLS and are not offered
-            yet.
+            yet. No credential belongs in a URL, log or export.
           </p>
         </SettingsCard>
       </div>
@@ -401,7 +475,7 @@ function AboutSettings() {
           About
         </h2>
         <p className="text-[12px] leading-4 text-muted">
-          Application information for this Sprint 01 foundation build.
+          Application information for the Sprint 03 persistent Logs build.
         </p>
       </div>
 
@@ -422,7 +496,11 @@ function AboutSettings() {
         <FieldList
           fields={[
             { label: "Version", value: `v${__APP_VERSION__}`, mono: true },
-            { label: "Build stage", value: "Sprint 01 — foundation and desktop shell" },
+            { label: "Build stage", value: "Sprint 03 — persistent SQLite Logs inspector" },
+            {
+              label: "Log storage",
+              value: "Sanitized bounded logs in SQLite under the OS app-data directory",
+            },
             { label: "Desktop runtime", value: "Tauri v2 · native OS WebView · Rust backend" },
             {
               label: "Interface",
@@ -431,7 +509,8 @@ function AboutSettings() {
             { label: "Data policy", value: "Local only. No telemetry, accounts or cloud sync." },
             {
               label: "Local preferences",
-              value: "JSON file in the OS app-data directory (no captured runtime data yet)",
+              value:
+                "JSON preferences in the OS app-data directory; pairing credential kept in memory only",
             },
             { label: "Fonts", value: "Chakra Petch · Inter · JetBrains Mono (SIL OFL 1.1)" },
             { label: "Icons", value: "Lucide (ISC License)" },
@@ -454,7 +533,7 @@ function PlannedSettings({ category }: { category: CategoryDefinition }) {
           {category.label}
         </h2>
         <p className="text-[12px] leading-4 text-muted">
-          These settings are not active in the Sprint 01 shell.
+          These settings are not active yet; later sprints wire them to real behavior.
         </p>
       </div>
       <div className="rounded-[6px] border border-border bg-surface">
@@ -533,7 +612,7 @@ export function SettingsPage() {
               </span>
             </div>
             <p className="mt-1 font-mono text-[10px] leading-[14px] text-muted">
-              Sprint 01 · local preview
+              Sprint 03 · loopback protocol v1 · SQLite logs
             </p>
           </div>
         </aside>

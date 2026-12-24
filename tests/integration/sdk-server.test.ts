@@ -1,0 +1,403 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ReactoCrownError, createReactoCrown } from "../../packages/react-native/src/index";
+
+interface ReadyInfo {
+  port: number;
+  address: string;
+  token: string;
+  expiresAtMs: number;
+}
+
+interface ServerHarness {
+  child: ChildProcessWithoutNullStreams;
+  ready: ReadyInfo;
+  logLines: string[];
+  deviceLines: string[];
+  networkLines: string[];
+  waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
+  waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
+  waitForNetwork(timeoutMs?: number): Promise<string>;
+  stop(): Promise<void>;
+}
+
+const devServerBinary = resolve(process.cwd(), "target/debug/examples/dev_server");
+
+function spawnHarness(options: { port?: number; token?: string } = {}): Promise<ServerHarness> {
+  return new Promise((resolvePromise, reject) => {
+    if (!existsSync(devServerBinary)) {
+      reject(
+        new Error(
+          `Missing ${devServerBinary}; run cargo build -p reactocrown-server --example dev_server first.`,
+        ),
+      );
+      return;
+    }
+    const args = ["--port", String(options.port ?? 0)];
+    if (options.token) {
+      args.push("--token", options.token);
+    }
+    const child = spawn(devServerBinary, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const logLines: string[] = [];
+    const deviceLines: string[] = [];
+    const networkLines: string[] = [];
+    const logWaiters: Array<{
+      predicate: (line: string) => boolean;
+      resolve: (line: string) => void;
+    }> = [];
+    const deviceWaiters: Array<{
+      predicate: (line: string) => boolean;
+      resolve: (line: string) => void;
+    }> = [];
+    const networkWaiters: Array<{ resolve: (line: string) => void }> = [];
+
+    const notifyWaiters = (
+      line: string,
+      waiters: Array<{ predicate: (line: string) => boolean; resolve: (line: string) => void }>,
+    ) => {
+      for (let index = waiters.length - 1; index >= 0; index -= 1) {
+        const waiter = waiters[index]!;
+        if (waiter.predicate(line)) {
+          waiters.splice(index, 1);
+          waiter.resolve(line);
+        }
+      }
+    };
+
+    let harness: ServerHarness | null = null;
+    const reader = createInterface({ input: child.stdout });
+    reader.on("line", (line) => {
+      if (line.startsWith("LOG ")) {
+        const payload = line.slice(4);
+        logLines.push(payload);
+        notifyWaiters(payload, logWaiters);
+      } else if (line.startsWith("DEVICE ")) {
+        const payload = line.slice(7);
+        deviceLines.push(payload);
+        notifyWaiters(payload, deviceWaiters);
+      } else if (line === "NETWORK") {
+        networkLines.push(line);
+        const waiter = networkWaiters.shift();
+        waiter?.resolve(line);
+      } else if (line.startsWith("READY ") && !harness) {
+        try {
+          const ready = JSON.parse(line.slice(6)) as ReadyInfo;
+          const wait = (
+            collection: string[],
+            waiters: typeof logWaiters,
+            predicate: (line: string) => boolean,
+            timeoutMs = 5000,
+          ) => {
+            const existing = collection.find(predicate);
+            if (existing) {
+              return Promise.resolve(existing);
+            }
+            return new Promise<string>((resolveLine, rejectLine) => {
+              const waiter = {
+                predicate,
+                resolve: (value: string) => {
+                  clearTimeout(timer);
+                  resolveLine(value);
+                },
+              };
+              const timer = setTimeout(() => {
+                const index = waiters.indexOf(waiter);
+                if (index >= 0) {
+                  waiters.splice(index, 1);
+                }
+                rejectLine(
+                  new Error(
+                    `Timed out waiting for dev server output. logs=${logLines.length} devices=${deviceLines.length} tail=${JSON.stringify((waiters === logWaiters ? logLines : deviceLines).slice(-3))}`,
+                  ),
+                );
+              }, timeoutMs);
+              waiters.push(waiter);
+            });
+          };
+          harness = {
+            child,
+            ready,
+            logLines,
+            deviceLines,
+            networkLines,
+            waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
+            waitForDevice: (predicate, timeoutMs) =>
+              wait(deviceLines, deviceWaiters, predicate, timeoutMs),
+            waitForNetwork: (timeoutMs = 5000) => {
+              if (networkLines.length > 0) {
+                return Promise.resolve(networkLines[networkLines.length - 1]!);
+              }
+              return new Promise<string>((resolveNetwork, rejectNetwork) => {
+                const waiter = {
+                  resolve: (line: string) => {
+                    clearTimeout(timer);
+                    resolveNetwork(line);
+                  },
+                };
+                const timer = setTimeout(() => {
+                  const index = networkWaiters.indexOf(waiter);
+                  if (index >= 0) {
+                    networkWaiters.splice(index, 1);
+                  }
+                  rejectNetwork(new Error("Timed out waiting for a network event line."));
+                }, timeoutMs);
+                networkWaiters.push(waiter);
+              });
+            },
+            stop: () =>
+              new Promise<void>((resolveStop) => {
+                if (child.exitCode !== null) {
+                  resolveStop();
+                  return;
+                }
+                const timer = setTimeout(() => {
+                  child.kill("SIGKILL");
+                }, 2000);
+                child.once("exit", () => {
+                  clearTimeout(timer);
+                  resolveStop();
+                });
+                child.kill("SIGINT");
+              }),
+          };
+          resolvePromise(harness);
+        } catch (error) {
+          reject(error);
+        }
+      }
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.once("exit", (code) => {
+      if (!harness) {
+        reject(new Error(`dev_server exited early (${code}): ${stderr}`));
+      }
+    });
+    child.once("error", reject);
+  });
+}
+
+describe("real TypeScript SDK to Rust loopback server", () => {
+  let server: ServerHarness;
+
+  beforeAll(async () => {
+    server = await spawnHarness();
+  });
+
+  afterAll(async () => {
+    await server.stop();
+  });
+
+  it("handshakes, sends a redacted live log and rejects a wrong credential", async () => {
+    expect(server.ready.token).toMatch(/^rc_/);
+    expect(server.ready.address).toBe(`ws://127.0.0.1:${server.ready.port}`);
+
+    const statuses: string[] = [];
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: {
+        deviceName: "Integration Pixel",
+        appName: "Integration Playground",
+        appVersion: "0.1.0",
+        platform: "android",
+        deviceId: "integration-device",
+        osVersion: "16",
+      },
+      capabilities: ["logs"],
+      reconnect: { enabled: false },
+      batching: { intervalMs: 30, maxEvents: 20 },
+    });
+    client.subscribe((status) => statuses.push(status.state));
+    await client.connect();
+    expect(client.status.state).toBe("connected");
+    expect(client.status.sessionId).toMatch(/^sess_/);
+    expect(client.status.server).toMatchObject({
+      name: "ReactoCrown",
+      version: "0.1.0",
+      maxBatchEvents: 100,
+    });
+    expect(statuses).toContain("authenticating");
+    expect(statuses).toContain("connected");
+
+    const sessionId = client.status.sessionId!;
+    client.info("hello from real SDK integration", {
+      authorization: "Bearer integration-secret-token",
+      password: "integration-password",
+      safe: "visible",
+    });
+    const logLine = await server.waitForLog((line) =>
+      line.includes("hello from real SDK integration"),
+    );
+    const log = JSON.parse(logLine) as {
+      sessionId: string;
+      deviceName: string;
+      level: string;
+      message: string;
+      appName: string;
+      source: string | null;
+    };
+    expect(log.sessionId).toBe(sessionId);
+    expect(log.deviceName).toBe("Integration Pixel");
+    expect(log.appName).toBe("Integration Playground");
+    expect(log.level).toBe("info");
+    expect(log.message).toBe("hello from real SDK integration");
+    expect(logLine).not.toContain("integration-secret-token");
+    expect(logLine).not.toContain("integration-password");
+
+    client.warn("warning from real SDK");
+    const warningLine = await server.waitForLog((line) => line.includes("warning from real SDK"));
+    expect(JSON.parse(warningLine).level).toBe("warning");
+    await client.flush();
+
+    const deviceLine = await server.waitForDevice(
+      (line) => JSON.parse(line).sessionId === sessionId,
+    );
+    expect(JSON.parse(deviceLine).capabilities).toEqual(["logs"]);
+    expect(JSON.parse(deviceLine).name).toBe("Integration Pixel");
+    client.disconnect();
+    await server.waitForDevice(
+      (line) =>
+        JSON.parse(line).sessionId === sessionId && JSON.parse(line).status === "disconnected",
+    );
+
+    const unauthorized = createReactoCrown({
+      url: server.ready.address,
+      token: "rc_wrong_credential",
+      reconnect: { enabled: false },
+    });
+    const rejection = await unauthorized.connect().catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(ReactoCrownError);
+    expect((rejection as ReactoCrownError).code).toBe("unauthorized");
+    expect(unauthorized.status.state).toBe("rejected");
+    expect(unauthorized.status.lastError).toContain("rejected");
+    expect(unauthorized.status.lastError).not.toContain("rc_wrong_credential");
+    expect(server.logLines.join("\n")).not.toContain(server.ready.token);
+    unauthorized.disconnect();
+  });
+
+  it("delivers a redacted network lifecycle batch over a real loopback socket", async () => {
+    const originalFetch = globalThis.fetch;
+    const fakeFetch = async () =>
+      new Response(JSON.stringify({ ok: true, token: "integration-response-secret" }), {
+        status: 200,
+        statusText: "OK",
+        headers: {
+          "content-type": "application/json",
+          "content-length": "46",
+          "set-cookie": "session=integration-cookie-secret",
+        },
+      });
+    globalThis.fetch = fakeFetch as unknown as typeof fetch;
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: { deviceName: "Network Integration Pixel", appName: "Network Integration App" },
+      capabilities: ["logs"],
+      networkCapture: {
+        enabled: true,
+        captureRequestBodies: true,
+        captureResponseBodies: true,
+      },
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) => JSON.parse(line).sessionId === sessionId,
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "network"]);
+
+      const response = await globalThis.fetch(
+        "http://127.0.0.1:7070/v1/tasks?token=integration-query-secret",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer integration-auth-secret",
+          },
+          body: JSON.stringify({
+            title: "Synthetic integration request",
+            password: "integration-body-secret",
+          }),
+        },
+      );
+      expect(await response.json()).toMatchObject({ ok: true });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await client.flush();
+      await server.waitForNetwork();
+      expect(server.logLines.join("\n")).not.toContain("integration-query-secret");
+      expect(server.logLines.join("\n")).not.toContain("integration-auth-secret");
+      expect(server.logLines.join("\n")).not.toContain("integration-body-secret");
+      expect(server.logLines.join("\n")).not.toContain("integration-response-secret");
+    } finally {
+      client.disconnect();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("reconnects automatically over a real socket after a server restart", async () => {
+    const first = await spawnHarness();
+    const port = first.ready.port;
+    const token = first.ready.token;
+    const client = createReactoCrown({
+      url: first.ready.address,
+      token,
+      client: { deviceName: "Reconnect Pixel", appName: "Reconnect Playground" },
+      reconnect: { enabled: true, minDelayMs: 150, maxDelayMs: 500, maxAttempts: 20, jitter: 0 },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    const statuses: string[] = [];
+    client.subscribe((status) => statuses.push(status.state));
+    await client.connect();
+    expect(client.status.state).toBe("connected");
+    const firstSession = client.status.sessionId;
+
+    // Restart the real server process on the same loopback port with the same
+    // harness credential. The SDK should back off, reconnect, negotiate a new
+    // server-authoritative session and flush the queued event.
+    await first.stop();
+    const second = await spawnHarness({ port, token });
+    try {
+      await new Promise<void>((resolveWait, rejectWait) => {
+        const startedAt = Date.now();
+        const check = () => {
+          if (client.status.state === "connected" && client.status.sessionId !== firstSession) {
+            resolveWait();
+            return;
+          }
+          if (Date.now() - startedAt > 5000) {
+            rejectWait(
+              new Error(
+                `client did not reconnect; state=${client.status.state} error=${client.status.lastError}`,
+              ),
+            );
+            return;
+          }
+          setTimeout(check, 25);
+        };
+        check();
+      });
+      expect(statuses).toContain("reconnecting");
+      expect(client.status.sessionId).not.toBe(firstSession);
+      const secondSession = client.status.sessionId!;
+      client.info("queued across restart");
+      const logLine = await second.waitForLog((line) => line.includes("queued across restart"));
+      expect(JSON.parse(logLine).sessionId).toBe(secondSession);
+      client.disconnect();
+    } finally {
+      client.disconnect();
+      await second.stop();
+    }
+  });
+});

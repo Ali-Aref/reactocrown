@@ -56,6 +56,7 @@ pub struct AppPreferences {
     pub inspector_height: u32,
     pub port: u16,
     pub workspace: WorkspacePreference,
+    pub preserve_network_requests: bool,
 }
 
 impl Default for AppPreferences {
@@ -69,6 +70,7 @@ impl Default for AppPreferences {
             inspector_height: DEFAULT_INSPECTOR_HEIGHT,
             port: DEFAULT_PORT,
             workspace: WorkspacePreference::Welcome,
+            preserve_network_requests: true,
         }
     }
 }
@@ -247,6 +249,7 @@ mod tests {
         assert_eq!(preferences.inspector_height, 300);
         assert_eq!(preferences.port, 9090);
         assert_eq!(preferences.workspace, WorkspacePreference::Welcome);
+        assert!(preferences.preserve_network_requests);
     }
 
     #[test]
@@ -269,6 +272,7 @@ mod tests {
             inspector_height: 360,
             port: 9123,
             workspace: WorkspacePreference::Demo,
+            preserve_network_requests: false,
         };
 
         save_to_path(&path, &preferences).expect("save preferences");
@@ -298,6 +302,7 @@ mod tests {
         assert_eq!(parsed.inspector_height, MIN_INSPECTOR_HEIGHT);
         assert_eq!(parsed.port, DEFAULT_PORT);
         assert!(!parsed.sidebar_collapsed);
+        assert!(parsed.preserve_network_requests);
     }
 
     #[test]
@@ -338,6 +343,17 @@ mod tests {
             load_from_path(&path).unwrap_err(),
             PreferencesError::InvalidFormat
         );
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_file_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_preferences_path("permissions");
+        save_to_path(&path, &AppPreferences::default()).expect("save preferences");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
