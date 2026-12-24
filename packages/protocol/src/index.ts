@@ -58,6 +58,18 @@ export const MAX_NETWORK_HEADER_VALUE_CHARS = 2048;
 export const MAX_NETWORK_BODY_STRING_CHARS = 32768;
 export const MAX_NETWORK_BODY_ITEMS = 50;
 export const MAX_NETWORK_TIMING_MS = 3_600_000;
+export const MAX_STATE_NAME_CHARS = 64;
+export const MAX_STATE_PATH_CHARS = 256;
+export const MAX_STATE_CHANGES = 50;
+export const MAX_STATE_ALLOWED_PATHS = 16;
+export const MAX_STATE_STRING_CHARS = 4096;
+export const MAX_STATE_ITEMS = 50;
+export const MAX_STATE_EDIT_ERROR_CHARS = 256;
+export const MAX_STATE_EDIT_TEXT_CHARS = 1024;
+export const MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
+
+export const STATE_CHANGE_KINDS = ["set", "delete"] as const;
+export type StateChangeKind = (typeof STATE_CHANGE_KINDS)[number];
 
 export const REJECTION_CODES = [
   "unauthorized",
@@ -173,6 +185,51 @@ export interface NetworkCancelPayload {
   reason?: string;
 }
 
+export interface StateSnapshotPayload {
+  storeId: string;
+  name: string;
+  revision: number;
+  snapshot: JsonValue;
+  editable?: boolean;
+  allowedPaths?: string[];
+  truncated?: boolean;
+}
+
+export interface StateChange {
+  path: string;
+  kind: StateChangeKind;
+  previous?: JsonValue;
+  value?: JsonValue;
+}
+
+export interface StateUpdatePayload {
+  storeId: string;
+  revision: number;
+  changes: StateChange[];
+}
+
+export interface StateEditPayload {
+  requestId: string;
+  storeId: string;
+  path: string;
+  value: JsonValue;
+  expectedRevision?: number;
+}
+
+export interface StateResyncPayload {
+  requestId: string;
+  storeId?: string;
+}
+
+export interface StateEditResultPayload {
+  requestId: string;
+  storeId: string;
+  path: string;
+  ok: boolean;
+  error?: string;
+  revision?: number;
+}
+
 export type Event =
   | {
       id: string;
@@ -209,6 +266,18 @@ export type Event =
       type: "network.cancel";
       timestamp: number;
       payload: NetworkCancelPayload;
+    }
+  | {
+      id: string;
+      type: "state.snapshot";
+      timestamp: number;
+      payload: StateSnapshotPayload;
+    }
+  | {
+      id: string;
+      type: "state.update";
+      timestamp: number;
+      payload: StateUpdatePayload;
     };
 
 export interface EventBatchPayload {
@@ -242,6 +311,13 @@ export type ClientMessage =
       id: string;
       timestamp: number;
       payload: PingPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.state_edit_result";
+      id: string;
+      timestamp: number;
+      payload: StateEditResultPayload;
     };
 
 export interface ServerInfo {
@@ -310,6 +386,20 @@ export type ServerMessage =
       id: string;
       timestamp: number;
       payload: RejectedPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.state_edit";
+      id: string;
+      timestamp: number;
+      payload: StateEditPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.state_resync";
+      id: string;
+      timestamp: number;
+      payload: StateResyncPayload;
     };
 
 type UnknownRecord = Record<string, unknown>;
@@ -548,6 +638,20 @@ function isSingleLine(value: string): boolean {
   return !/[\r\n]/.test(value);
 }
 
+function isControlChar(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return code <= 0x1f || code === 0x7f;
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (const char of value) {
+    if (isControlChar(char)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function validateBoundedInteger(value: unknown, min: number, max: number, context: string): void {
   if (!isIntegerInRange(value, min, max)) {
     malformed(`${context} is invalid.`);
@@ -762,6 +866,215 @@ function validateNetworkCancelPayload(value: unknown): asserts value is NetworkC
   }
 }
 
+function isStateChangeKind(value: unknown): value is StateChangeKind {
+  return typeof value === "string" && (STATE_CHANGE_KINDS as readonly string[]).includes(value);
+}
+
+function validateStatePath(value: unknown, context: string): asserts value is string {
+  if (!isBoundedString(value, 1, MAX_STATE_PATH_CHARS)) {
+    malformed(`${context} path is invalid.`);
+  }
+  if (hasControlCharacter(value)) {
+    malformed(`${context} path contains control characters.`);
+  }
+}
+
+function validateStateJsonValue(value: unknown, depth: number, context: string): void {
+  if (depth > MAX_JSON_DEPTH) {
+    malformed(`${context} exceeds the maximum nesting depth.`);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      malformed(`${context} number is invalid.`);
+    }
+    return;
+  }
+  if (typeof value === "string") {
+    if (charLength(value) > MAX_STATE_STRING_CHARS) {
+      malformed(`${context} text is too long.`);
+    }
+    return;
+  }
+  if (value === null || typeof value === "boolean") {
+    return;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > MAX_STATE_ITEMS) {
+      malformed(`${context} has too many items.`);
+    }
+    for (const item of value) {
+      validateStateJsonValue(item, depth + 1, context);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    const entries = Object.entries(value);
+    if (entries.length > MAX_STATE_ITEMS) {
+      malformed(`${context} has too many properties.`);
+    }
+    for (const [, item] of entries) {
+      validateStateJsonValue(item, depth + 1, context);
+    }
+    return;
+  }
+  malformed(`${context} contains an unsupported value.`);
+}
+
+function validateStateRevision(value: unknown, context: string): void {
+  if (!isIntegerInRange(value, 1, MAX_SAFE_INTEGER)) {
+    malformed(`${context} revision is invalid.`);
+  }
+}
+
+function validateStateEditValue(value: unknown, context: string): void {
+  if (value === null || typeof value === "boolean") {
+    return;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      malformed(`${context} value is invalid.`);
+    }
+    return;
+  }
+  if (typeof value === "string") {
+    if (charLength(value) > MAX_STATE_EDIT_TEXT_CHARS) {
+      malformed(`${context} value is too long.`);
+    }
+    return;
+  }
+  malformed(`${context} value must be a JSON primitive.`);
+}
+
+function validateStateSnapshotPayload(value: unknown): asserts value is StateSnapshotPayload {
+  const record = requireRecord(value, "state.snapshot payload");
+  assertExactKeys(
+    record,
+    ["storeId", "name", "revision", "snapshot"],
+    ["editable", "allowedPaths", "truncated"],
+    "state.snapshot payload",
+  );
+  if (!isId(record.storeId)) {
+    malformed("state.snapshot storeId is invalid.");
+  }
+  if (
+    !isBoundedString(record.name, 1, MAX_STATE_NAME_CHARS) ||
+    !isSingleLine(record.name) ||
+    hasControlCharacter(record.name)
+  ) {
+    malformed("state.snapshot name is invalid.");
+  }
+  validateStateRevision(record.revision, "state.snapshot");
+  validateStateJsonValue(record.snapshot, 0, "state.snapshot snapshot");
+  if (record.editable !== undefined && typeof record.editable !== "boolean") {
+    malformed("state.snapshot editable flag is invalid.");
+  }
+  if (record.allowedPaths !== undefined) {
+    if (
+      !Array.isArray(record.allowedPaths) ||
+      record.allowedPaths.length > MAX_STATE_ALLOWED_PATHS
+    ) {
+      malformed("state.snapshot allowedPaths is invalid.");
+    }
+    for (const path of record.allowedPaths) {
+      validateStatePath(path, "state.snapshot allowedPaths");
+    }
+  }
+  if (record.truncated !== undefined && typeof record.truncated !== "boolean") {
+    malformed("state.snapshot truncated flag is invalid.");
+  }
+}
+
+function validateStateUpdatePayload(value: unknown): asserts value is StateUpdatePayload {
+  const record = requireRecord(value, "state.update payload");
+  assertExactKeys(record, ["storeId", "revision", "changes"], [], "state.update payload");
+  if (!isId(record.storeId)) {
+    malformed("state.update storeId is invalid.");
+  }
+  validateStateRevision(record.revision, "state.update");
+  if (
+    !Array.isArray(record.changes) ||
+    record.changes.length === 0 ||
+    record.changes.length > MAX_STATE_CHANGES
+  ) {
+    malformed("state.update changes are invalid.");
+  }
+  for (const item of record.changes) {
+    const change = requireRecord(item, "state.update change");
+    assertExactKeys(change, ["path", "kind"], ["previous", "value"], "state.update change");
+    validateStatePath(change.path, "state.update change");
+    if (!isStateChangeKind(change.kind)) {
+      malformed("state.update change kind is invalid.");
+    }
+    if (change.kind === "set") {
+      if (!("value" in change)) {
+        malformed("state.update set change requires a value.");
+      }
+      validateStateJsonValue(change.value, 0, "state.update change value");
+    } else if ("value" in change) {
+      malformed("state.update delete change must not include a value.");
+    }
+    if (change.previous !== undefined) {
+      validateStateJsonValue(change.previous, 0, "state.update change previous");
+    }
+  }
+}
+
+function validateStateEditPayload(value: unknown): asserts value is StateEditPayload {
+  const record = requireRecord(value, "control.state_edit payload");
+  assertExactKeys(
+    record,
+    ["requestId", "storeId", "path", "value"],
+    ["expectedRevision"],
+    "control.state_edit payload",
+  );
+  if (!isId(record.requestId) || !isId(record.storeId)) {
+    malformed("control.state_edit identifiers are invalid.");
+  }
+  validateStatePath(record.path, "control.state_edit");
+  validateStateEditValue(record.value, "control.state_edit");
+  if (record.expectedRevision !== undefined) {
+    validateStateRevision(record.expectedRevision, "control.state_edit");
+  }
+}
+
+function validateStateResyncPayload(value: unknown): asserts value is StateResyncPayload {
+  const record = requireRecord(value, "control.state_resync payload");
+  assertExactKeys(record, ["requestId"], ["storeId"], "control.state_resync payload");
+  if (!isId(record.requestId) || (record.storeId !== undefined && !isId(record.storeId))) {
+    malformed("control.state_resync identifiers are invalid.");
+  }
+}
+
+function validateStateEditResultPayload(value: unknown): asserts value is StateEditResultPayload {
+  const record = requireRecord(value, "control.state_edit_result payload");
+  assertExactKeys(
+    record,
+    ["requestId", "storeId", "path", "ok"],
+    ["error", "revision"],
+    "control.state_edit_result payload",
+  );
+  if (!isId(record.requestId) || !isId(record.storeId)) {
+    malformed("control.state_edit_result identifiers are invalid.");
+  }
+  validateStatePath(record.path, "control.state_edit_result");
+  if (typeof record.ok !== "boolean") {
+    malformed("control.state_edit_result ok flag is invalid.");
+  }
+  if (record.ok) {
+    if (record.error !== undefined) {
+      malformed("control.state_edit_result must not include an error when ok.");
+    }
+  } else if (
+    !isBoundedString(record.error, 1, MAX_STATE_EDIT_ERROR_CHARS) ||
+    !isSingleLine(record.error)
+  ) {
+    malformed("control.state_edit_result error is invalid.");
+  }
+  if (record.revision !== undefined) {
+    validateStateRevision(record.revision, "control.state_edit_result");
+  }
+}
+
 function validateEvent(value: unknown): asserts value is Event {
   const record = requireRecord(value, "event");
   assertExactKeys(record, ["id", "type", "timestamp", "payload"], [], "event");
@@ -780,6 +1093,10 @@ function validateEvent(value: unknown): asserts value is Event {
     validateNetworkFailurePayload(record.payload);
   } else if (record.type === "network.cancel") {
     validateNetworkCancelPayload(record.payload);
+  } else if (record.type === "state.snapshot") {
+    validateStateSnapshotPayload(record.payload);
+  } else if (record.type === "state.update") {
+    validateStateUpdatePayload(record.payload);
   } else {
     malformed("Unknown event type.");
   }
@@ -904,6 +1221,16 @@ export function parseClientMessage(raw: string): ClientMessage {
       id: envelope.id as string,
       timestamp: envelope.timestamp as number,
       payload: ping.nonce === undefined ? {} : { nonce: ping.nonce },
+    };
+  }
+  if (envelope.type === "control.state_edit_result") {
+    validateStateEditResultPayload(payload);
+    return {
+      v: PROTOCOL_VERSION,
+      type: "control.state_edit_result",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: payload as StateEditResultPayload,
     };
   }
   malformed("Unknown message type.");
@@ -1039,6 +1366,28 @@ export function parseServerMessage(raw: string): ServerMessage {
         rejected.retryAfterMs === undefined
           ? { code: rejected.code, message: rejected.message }
           : { code: rejected.code, message: rejected.message, retryAfterMs: rejected.retryAfterMs },
+    };
+  }
+  if (envelope.type === "control.state_edit") {
+    validateStateEditPayload(payload);
+    return {
+      ...base,
+      type: "control.state_edit",
+      payload: payload as StateEditPayload,
+    };
+  }
+  if (envelope.type === "control.state_resync") {
+    validateStateResyncPayload(payload);
+    return {
+      ...base,
+      type: "control.state_resync",
+      payload:
+        (payload as StateResyncPayload).storeId === undefined
+          ? { requestId: (payload as StateResyncPayload).requestId }
+          : {
+              requestId: (payload as StateResyncPayload).requestId,
+              storeId: (payload as StateResyncPayload).storeId,
+            },
     };
   }
   malformed("Unknown message type.");

@@ -12,24 +12,42 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "control.hello" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.hello"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
               "required": ["protocolVersion", "client", "capabilities", "pairingToken"],
               "properties": {
-                "protocolVersion": { "const": 1 },
-                "client": { "$ref": "common.schema.json#/$defs/clientMetadata" },
+                "protocolVersion": {
+                  "const": 1
+                },
+                "client": {
+                  "$ref": "common.schema.json#/$defs/clientMetadata"
+                },
                 "capabilities": {
                   "type": "array",
                   "maxItems": 8,
                   "uniqueItems": true,
-                  "items": { "$ref": "common.schema.json#/$defs/capability" }
+                  "items": {
+                    "$ref": "common.schema.json#/$defs/capability"
+                  }
                 },
-                "pairingToken": { "type": "string", "minLength": 1, "maxLength": 128 }
+                "pairingToken": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
               }
             }
           }
@@ -39,22 +57,39 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "event.batch" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "event.batch"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
               "required": ["seq", "events"],
               "properties": {
-                "seq": { "type": "integer", "minimum": 1 },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 1
+                },
                 "events": {
                   "type": "array",
                   "maxItems": 100,
-                  "items": { "$ref": "common.schema.json#/$defs/event" }
+                  "items": {
+                    "$ref": "common.schema.json#/$defs/event"
+                  }
                 },
-                "dropped": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+                "dropped": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                }
               }
             }
           }
@@ -64,16 +99,50 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "control.ping" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.ping"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "nonce": { "type": "string", "minLength": 1, "maxLength": 64 }
+                "nonce": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
               }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.state_edit_result"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "common.schema.json#/$defs/stateEditResultPayload"
             }
           }
         }

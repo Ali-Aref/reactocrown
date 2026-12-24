@@ -3,20 +3,34 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 05 — Devices and Overview** of the
-approved MVP plan. It keeps the Sprint 02 loopback WebSocket server, canonical
-protocol v1, TypeScript core/React Native SDK and Expo playground, Sprint 03
-SQLite log storage/Logs inspector and Sprint 04 Network Requests inspector, and
-adds stable multi-device identity, local display aliases, reconnect
-visibility, the active-device switcher/dialog, SQLite-derived Overview metrics,
-lightweight activity/severity/status charts, recent error/failed-request
-navigation and synthetic multi-client test tooling.
+Expo. This repository is at **Sprint 06 — Zustand State inspector and
+first-party extension lifecycle** of the approved MVP plan. It keeps the
+Sprint 02 loopback WebSocket server, canonical protocol v1, TypeScript
+core/React Native SDK and Expo playground, Sprint 03 SQLite log
+storage/Logs inspector, Sprint 04 Network Requests inspector and Sprint 05
+multi-device switching/real Overview, and adds:
 
-Sprint 05 does **not** include state/storage/query/navigation/command
-inspectors (06–10), a full Sessions library/import (Sprint 11) or configurable
-settings/privacy controls (Sprint 12). Logs and network requests persist
+- the typed first-party extension lifecycle in `@reactocrown/core` (registration,
+  capabilities, start/stop/teardown, event publication and allowlisted actions);
+- the independent `@reactocrown/zustand` package (peer dependency
+  `zustand >=4.5 <6`) that registers named stores, publishes redacted bounded
+  snapshots/coalesced diffs with revisions, handles resync and explicit
+  allowlisted primitive edits, and unsubscribes on teardown;
+- additive protocol v1 state events (`state.snapshot`, `state.update`) and
+  correlated control messages (`control.state_edit`,
+  `control.state_edit_result`, `control.state_resync`);
+- SQLite migration 4 storing the current snapshot plus bounded change history,
+  with revision-gap detection/resync and second-pass redaction;
+- typed Tauri commands and the complete **State** inspector (searchable store
+  list, lazy typed tree, previous/current diffs, resync, confirmation-gated
+  allowlisted edits and honest demo/history/unsupported/error states);
+- real playground Zustand stores and State lab controls.
+
+Sprint 06 does **not** include storage/query/navigation/command inspectors
+(07–10), a full Sessions library/import (Sprint 11) or configurable
+settings/privacy/LAN controls (Sprint 12). State, logs and network data persist
 locally only; there is no Reactotron dependency, protocol or compatibility
-layer, and no request replay or unified timeline.
+layer, no Redux adapter, no request replay and no unified timeline.
 
 ## Quick start
 
@@ -129,8 +143,44 @@ that port; update the playground URL and `adb reverse` commands to match
   device. Clicking a recent error or failed request opens the correct stored
   session and selected row in Logs or Network Requests.
 
-## What works in Sprint 05
+### 5. Zustand State inspector (Sprint 06)
 
+1. In the playground press **Connect** (the state extension is registered
+   before connecting, so the device reports `logs, network, state`). Open
+   **State** in ReactoCrown.
+2. Select **Cart Store** (read-only by default) or **Profile Store** (only
+   `profile.displayName` is allowlisted). Expand nested objects, use
+   **Search state properties**, inspect previous/current diffs for changed
+   paths, and use **Copy state** / copy path / copy value.
+3. Use the playground **State lab · Sprint 06** buttons: update a nested item,
+   cycle the checkout step, burst 25 rapid updates (coalesced into one
+   revision), rotate fake secrets (masked before transmission), update the
+   profile name and toggle a flag. Historical sessions show **History** and are
+   read-only; refresh refetches local metadata.
+4. In a live session select `profile.displayName`, choose **Edit value**, enter
+   a new value (blank or `blocked-by-validator` is rejected by the store
+   validator), confirm the dialog, and verify the real playground store updates
+   and the State inspector refreshes. Disallowed paths, sensitive paths, wrong
+   types and edits on Cart Store are rejected without changing the app. Demo
+   fixtures are clearly labeled, fictional and read-only.
+
+## What works in Sprint 06
+
+- **Zustand State inspector and first-party extension lifecycle** (`packages/core`,
+  `packages/zustand`, `packages/protocol`, `crates/{protocol,core,storage,server}`,
+  `apps/desktop/src-tauri/src/server_manager.rs`, `apps/desktop/src/features/state/`,
+  `apps/playground/src/stores.ts`, `docs/architecture/state-inspector.md`):
+  typed extension registration/validation/teardown/actions, `@reactocrown/zustand`
+  bounded redacted snapshots + coalesced path diffs + replacement fallback +
+  revision tracking/resync + explicit allowlist/type/validator edits, additive
+  protocol state events/control messages with shared fixtures, SQLite migration
+  4 (`state_stores`, bounded `state_changes`, gap detection, retention cascade,
+  second-pass sensitive key/path/secret redaction), correlated 5 s edit actions
+  with no auto-retry, live count-only state triggers, complete State page
+  (store search, lazy typed tree, property search, expand/collapse, change
+  highlight, copy state/path/value, resizable detail inspector with diffs,
+  auto-resync, confirmation edit dialog, error/empty/unsupported/history/demo
+  states), playground Cart/Profile stores + State lab, and automated tests.
 - **Multi-device lifecycle and Overview** (`crates/core`, `crates/storage`
   migration 3, `apps/desktop/src-tauri/src/server_manager.rs`,
   `apps/desktop/src/features/devices/`, `features/overview/`,
@@ -304,7 +354,7 @@ apps/
   desktop/                 React + TypeScript frontend, Tauri v2 Rust backend
     src/app/               routing, providers, preferences store, toasts
     src/components/        shared UI primitives and approved shell pieces
-    src/features/          shell, welcome/connection setup, overview, logs, network, devices, settings, …
+    src/features/          shell, welcome/connection setup, overview, logs, network, state, devices, settings, …
     src-tauri/             Tauri backend, preferences and embedded server manager
   playground/              Real Expo SDK 58 development-build test app
 crates/
@@ -314,8 +364,9 @@ crates/
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
-  core/                    @reactocrown/core (framework-independent SDK + opt-in console hook)
+  core/                    @reactocrown/core (framework-independent SDK, extension lifecycle, opt-in console hook)
   react-native/            @reactocrown/react-native (RN/Expo SDK)
+  zustand/                 @reactocrown/zustand (first-party Zustand state inspection extension)
 schemas/
   v1/                      Canonical JSON Schema files (wire-contract source of truth)
   fixtures/                Shared valid/invalid client/server message fixtures
@@ -324,7 +375,7 @@ tools/
   synthetic-clients/       Deterministic 1–10 protocol client simulator (Sprint 05)
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, desktop-shell.md
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
   sprints/                 Sprint completion reports
@@ -342,7 +393,11 @@ environment no Figma plugin/MCP connection was available, so Sprint 05 could
 not read the Figma device-management/Overview frames directly; the
 implementation follows the approved design brief sections 7–8 and the existing
 Figma-derived token/component system, and visual acceptance is marked pending
-in [`docs/sprints/sprint-05.md`](docs/sprints/sprint-05.md). No redesign was
+in [`docs/sprints/sprint-05.md`](docs/sprints/sprint-05.md). In Sprint 06 no
+Figma connection/exports were available either; the State Inspector was built
+from the approved design brief section 11 and the existing token/component
+system, with visual acceptance marked blocked in
+[`docs/sprints/sprint-06.md`](docs/sprints/sprint-06.md). No redesign was
 invented beyond those documented states.
 
 ## Privacy and security posture
@@ -364,6 +419,15 @@ invented beyond those documented states.
   growth, and the UI exposes storage errors, dropped writes, SDK queue drops,
   coalesced preview updates, redaction, omission and truncation indicators
   instead of hiding them.
+- State inspection is opt-in via the `state` capability and redacts sensitive
+  keys/paths and literal secrets before state events enter the SDK queue and
+  again in storage; snapshots/diffs/history are bounded (24 KiB SDK snapshot,
+  48 KiB storage snapshot, 8 KiB values, 50 changes/update, 200 history rows/
+  store, 64 stores/session) and require explicit `editable` + allowlist
+  configuration for edits. Edits are live-session-only, primitive strict-type
+  values, validated again in the manager/adapter with 5 s timeout and explicit
+  confirmation; historical/demo data is read-only, and no raw SQL, generic
+  state-edit property command or arbitrary code execution is exposed.
 - The SQLite database and exports live inside the OS app-data directory, are
   restricted to `0600` on Unix, are never exposed as raw SQL/file commands to
   the webview, and the demo fixture remains fictional, clearly labeled and

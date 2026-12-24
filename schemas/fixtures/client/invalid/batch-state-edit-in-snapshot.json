@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-state-bad-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-state-snap-bad",
+        "type": "state.snapshot",
+        "timestamp": 1766500000000,
+        "payload": {
+          "storeId": "cart-store",
+          "name": "Cart Store",
+          "revision": 0,
+          "snapshot": {}
+        }
+      }
+    ]
+  }
+}

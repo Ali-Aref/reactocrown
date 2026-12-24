@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-state-bad-2",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-state-upd-bad",
+        "type": "state.update",
+        "timestamp": 1766500000000,
+        "payload": {
+          "storeId": "cart-store",
+          "revision": 2,
+          "changes": [{ "path": "checkout.coupon", "kind": "delete", "value": "nope" }]
+        }
+      }
+    ]
+  }
+}

@@ -326,6 +326,9 @@ importers:
       '@reactocrown/react-native':
         specifier: workspace:*
         version: link:../../packages/react-native
+      '@reactocrown/zustand':
+        specifier: workspace:*
+        version: link:../../packages/zustand
       axios:
         specifier: 1.7.9
         version: 1.7.9(debug@4.4.3(supports-color@7.2.0))
@@ -347,6 +350,9 @@ importers:
       react-native:
         specifier: 0.88.2
         version: 0.88.2(@babel/core@7.29.21(supports-color@7.2.0))(@types/react@19.3.4)(react@19.3.0)(supports-color@7.2.0)
+      zustand:
+        specifier: 5.1.1
+        version: 5.1.1(@types/react@19.3.4)(react@19.3.0)
     devDependencies:
       '@types/react':
         specifier: ~19.3.0
@@ -378,6 +384,19 @@ importers:
       react-native:
         specifier: 0.88.2
         version: 0.88.2(@babel/core@7.29.21(supports-color@7.2.0))(@types/react@19.3.4)(react@19.3.1)(supports-color@7.2.0)
+
+  packages/zustand:
+    dependencies:
+      '@reactocrown/core':
+        specifier: workspace:*
+        version: link:../core
+      '@reactocrown/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      zustand:
+        specifier: 5.1.1
+        version: 5.1.1(@types/react@19.3.4)(react@19.3.1)
 
 packages:
 
@@ -8944,6 +8963,11 @@ snapshots:
       zod: 4.6.7
 
   zod@4.6.7: {}
+
+  zustand@5.1.1(@types/react@19.3.4)(react@19.3.0):
+    optionalDependencies:
+      '@types/react': 19.3.4
+      react: 19.3.0
 
   zustand@5.1.1(@types/react@19.3.4)(react@19.3.1):
     optionalDependencies:

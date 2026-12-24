@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 mod network;
 mod overview;
 mod redaction;
+mod state;
 
 use network::{
     apply_network_events, clear_session_network, export_network_request, export_session_network,
@@ -45,6 +46,15 @@ pub use overview::{
     OVERVIEW_ACTIVITY_BUCKET_MS, OVERVIEW_RECENT_LIMIT,
 };
 pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use state::{apply_state_events, get_state_store_detail, list_state_stores};
+pub use state::{
+    sanitize_captured_state_event, sanitize_captured_state_snapshot,
+    sanitize_captured_state_update, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
+    CapturedStateUpdate, StateChangeRecord, StateStoreDetail, StateStoreSummary,
+    DEFAULT_MAX_STATE_CHANGES_PER_STORE, DEFAULT_MAX_STATE_STORES_PER_SESSION,
+    MAX_STATE_SNAPSHOT_BYTES, MAX_STATE_STRING_CHARS, MAX_STATE_VALUE_BYTES,
+    STATE_RECENT_CHANGES_LIMIT,
+};
 
 pub const MAX_MESSAGE_CHARS: usize = 8192;
 pub const MAX_STACK_CHARS: usize = 8192;
@@ -92,6 +102,10 @@ pub struct StorageConfig {
     pub max_total_requests: usize,
     pub max_export_requests: usize,
     pub channel_capacity: usize,
+    pub max_state_changes_per_store: usize,
+    pub max_state_stores_per_session: usize,
+    pub max_state_snapshot_bytes: usize,
+    pub max_state_value_bytes: usize,
 }
 
 impl Default for StorageConfig {
@@ -107,6 +121,10 @@ impl Default for StorageConfig {
             max_total_requests: DEFAULT_MAX_TOTAL_REQUESTS,
             max_export_requests: DEFAULT_MAX_EXPORT_REQUESTS,
             channel_capacity: DEFAULT_CHANNEL_CAPACITY,
+            max_state_changes_per_store: DEFAULT_MAX_STATE_CHANGES_PER_STORE,
+            max_state_stores_per_session: DEFAULT_MAX_STATE_STORES_PER_SESSION,
+            max_state_snapshot_bytes: MAX_STATE_SNAPSHOT_BYTES,
+            max_state_value_bytes: MAX_STATE_VALUE_BYTES,
         }
     }
 }
@@ -122,6 +140,12 @@ impl StorageConfig {
         self.max_export_logs = self.max_export_logs.max(1);
         self.max_export_requests = self.max_export_requests.max(1);
         self.channel_capacity = self.channel_capacity.clamp(16, 4096);
+        self.max_state_changes_per_store = self.max_state_changes_per_store.clamp(1, 1000);
+        self.max_state_stores_per_session = self.max_state_stores_per_session.clamp(1, 256);
+        self.max_state_snapshot_bytes = self
+            .max_state_snapshot_bytes
+            .clamp(1024, MAX_STATE_SNAPSHOT_BYTES);
+        self.max_state_value_bytes = self.max_state_value_bytes.clamp(512, MAX_STATE_VALUE_BYTES);
         self
     }
 }
@@ -375,6 +399,16 @@ enum Command {
     },
     InsertLogs(Vec<CapturedLog>),
     InsertNetworkEvents(Vec<CapturedNetworkEvent>),
+    InsertStateEvents(Vec<CapturedStateEvent>),
+    ListStateStores {
+        session_id: String,
+        reply: oneshot::Sender<Result<Vec<StateStoreSummary>, StorageError>>,
+    },
+    GetStateStoreDetail {
+        session_id: String,
+        store_id: String,
+        reply: oneshot::Sender<Result<Option<StateStoreDetail>, StorageError>>,
+    },
     QueryNetwork {
         query: NetworkQuery,
         reply: oneshot::Sender<Result<NetworkPage, StorageError>>,
@@ -715,6 +749,48 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 4 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE state_stores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                store_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0,
+                snapshot_json TEXT NOT NULL DEFAULT 'null',
+                snapshot_bytes INTEGER NOT NULL DEFAULT 0,
+                snapshot_truncated INTEGER NOT NULL DEFAULT 0,
+                editable INTEGER NOT NULL DEFAULT 0,
+                allowed_paths_json TEXT NOT NULL DEFAULT '[]',
+                update_count INTEGER NOT NULL DEFAULT 0,
+                resync_required INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                UNIQUE(session_id, store_id)
+            );
+            CREATE INDEX state_stores_session_idx ON state_stores(session_id, name COLLATE NOCASE);
+            CREATE TABLE state_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                previous_json TEXT,
+                current_json TEXT,
+                timestamp_ms INTEGER NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                FOREIGN KEY (session_id, store_id)
+                    REFERENCES state_stores(session_id, store_id) ON DELETE CASCADE
+            );
+            CREATE INDEX state_changes_store_idx ON state_changes(session_id, store_id, id DESC);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![4_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -889,6 +965,14 @@ impl Storage {
         self.enqueue(Command::InsertNetworkEvents(events), dropped);
     }
 
+    pub fn insert_state_events(&self, events: Vec<CapturedStateEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let dropped = events.len() as u64;
+        self.enqueue(Command::InsertStateEvents(events), dropped);
+    }
+
     async fn request<T>(
         &self,
         build: impl FnOnce(oneshot::Sender<Result<T, StorageError>>) -> Command,
@@ -1011,6 +1095,30 @@ impl Storage {
         self.request(|reply| Command::SetDeviceAlias {
             identity_key,
             alias,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn list_state_stores(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<StateStoreSummary>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ListStateStores { session_id, reply })
+            .await
+    }
+
+    pub async fn get_state_store_detail(
+        &self,
+        session_id: &str,
+        store_id: &str,
+    ) -> Result<Option<StateStoreDetail>, StorageError> {
+        let session_id = session_id.to_string();
+        let store_id = store_id.to_string();
+        self.request(|reply| Command::GetStateStoreDetail {
+            session_id,
+            store_id,
             reply,
         })
         .await
@@ -1212,6 +1320,46 @@ fn worker_loop(
                         );
                     }
                 }
+            }
+            Command::InsertStateEvents(events) => {
+                let mut extra: Vec<CapturedStateEvent> = Vec::new();
+                while events.len() + extra.len() < 256 {
+                    match receiver.try_recv() {
+                        Ok(Command::InsertStateEvents(more)) => extra.extend(more),
+                        Ok(other) => {
+                            pending.push_back(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let mut all = events;
+                all.extend(extra);
+                let event_count = all.len() as u64;
+                match apply_state_events(&mut connection, &config, all) {
+                    Ok(inserted) => {
+                        record_worker_success(&health, 1, 0);
+                        let _ = inserted;
+                    }
+                    Err(error) => {
+                        let _ = error;
+                        record_worker_error(
+                            &health,
+                            "Local state storage could not save a captured state update.",
+                            event_count,
+                        );
+                    }
+                }
+            }
+            Command::ListStateStores { session_id, reply } => {
+                let _ = reply.send(list_state_stores(&connection, &session_id));
+            }
+            Command::GetStateStoreDetail {
+                session_id,
+                store_id,
+                reply,
+            } => {
+                let _ = reply.send(get_state_store_detail(&connection, &session_id, &store_id));
             }
             Command::QueryNetwork { query, reply } => {
                 let _ = reply.send(query_network(&connection, query));
@@ -3660,8 +3808,408 @@ mod tests {
             .is_err());
     }
 
+    fn state_snapshot(
+        session_id: &str,
+        store_id: &str,
+        revision: u64,
+        timestamp_ms: u64,
+        snapshot: JsonValue,
+    ) -> CapturedStateEvent {
+        CapturedStateEvent::Snapshot(CapturedStateSnapshot {
+            event_id: format!("evt-state-{store_id}-{revision}"),
+            session_id: session_id.to_string(),
+            timestamp_ms,
+            received_at_ms: timestamp_ms + 5,
+            store_id: store_id.to_string(),
+            name: "Profile Store".to_string(),
+            revision,
+            snapshot,
+            truncated: false,
+            editable: true,
+            allowed_paths: vec!["profile.displayName".to_string()],
+        })
+    }
+
+    fn state_change(
+        path: &str,
+        kind: reactocrown_protocol::StateChangeKind,
+        previous: Option<JsonValue>,
+        value: Option<JsonValue>,
+    ) -> CapturedStateChange {
+        CapturedStateChange {
+            path: path.to_string(),
+            kind,
+            previous,
+            value,
+        }
+    }
+
+    fn state_update(
+        session_id: &str,
+        store_id: &str,
+        revision: u64,
+        timestamp_ms: u64,
+        changes: Vec<CapturedStateChange>,
+    ) -> CapturedStateEvent {
+        CapturedStateEvent::Update(CapturedStateUpdate {
+            event_id: format!("evt-state-update-{store_id}-{revision}"),
+            session_id: session_id.to_string(),
+            timestamp_ms,
+            received_at_ms: timestamp_ms + 5,
+            store_id: store_id.to_string(),
+            revision,
+            changes,
+        })
+    }
+
+    #[tokio::test]
+    async fn sanitizes_and_persists_state_snapshots_diffs_history_and_isolation() {
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        storage.upsert_session(metadata("sess-state"));
+        storage.upsert_session(metadata("sess-other"));
+        let config = StorageConfig::default();
+        let secrets = ["hidden-literal"];
+
+        let mut snapshot = state_snapshot(
+            "sess-state",
+            "profile-store",
+            1,
+            1_700_000_000_000,
+            json!({
+                "profile": {
+                    "displayName": "Old",
+                    "role": "developer",
+                    "password": "raw-password-secret"
+                },
+                "apiToken": "raw-token-secret",
+                "note": "contains hidden-literal here",
+                "items": [{ "qty": 1, "coupon": "DEMO" }]
+            }),
+        );
+        sanitize_captured_state_event(&mut snapshot, &config, &secrets);
+        let encoded_snapshot = serde_json::to_string(&snapshot).expect("serialize snapshot");
+        assert!(!encoded_snapshot.contains("raw-password-secret"));
+        assert!(!encoded_snapshot.contains("raw-token-secret"));
+        assert!(!encoded_snapshot.contains("hidden-literal"));
+        assert!(encoded_snapshot.contains("[redacted]"));
+
+        let mut update = state_update(
+            "sess-state",
+            "profile-store",
+            2,
+            1_700_000_001_000,
+            vec![
+                state_change(
+                    "profile.displayName",
+                    reactocrown_protocol::StateChangeKind::Set,
+                    Some(json!("Old")),
+                    Some(json!("New")),
+                ),
+                state_change(
+                    "items.0.qty",
+                    reactocrown_protocol::StateChangeKind::Set,
+                    Some(json!(1)),
+                    Some(json!(2)),
+                ),
+                state_change(
+                    "items.0.coupon",
+                    reactocrown_protocol::StateChangeKind::Delete,
+                    Some(json!("DEMO")),
+                    None,
+                ),
+                state_change(
+                    "password",
+                    reactocrown_protocol::StateChangeKind::Set,
+                    Some(json!("raw-password-secret")),
+                    Some(json!("raw-password-secret-2")),
+                ),
+            ],
+        );
+        sanitize_captured_state_event(&mut update, &config, &secrets);
+        let encoded_update = serde_json::to_string(&update).expect("serialize update");
+        assert!(!encoded_update.contains("raw-password-secret"));
+
+        storage.insert_state_events(vec![snapshot, update]);
+        storage.flush().await.expect("flush state");
+
+        let stores = storage
+            .list_state_stores("sess-state")
+            .await
+            .expect("list stores");
+        assert_eq!(stores.len(), 1);
+        assert_eq!(stores[0].store_id, "profile-store");
+        assert_eq!(stores[0].name, "Profile Store");
+        assert_eq!(stores[0].revision, 2);
+        assert!(stores[0].editable);
+        assert_eq!(stores[0].allowed_paths, vec!["profile.displayName"]);
+        assert_eq!(stores[0].update_count, 2);
+        assert!(stores[0].snapshot_bytes > 0);
+        assert!(!stores[0].snapshot_truncated);
+        assert!(!stores[0].resync_required);
+        assert_eq!(stores[0].change_count, 4);
+
+        let detail = storage
+            .get_state_store_detail("sess-state", "profile-store")
+            .await
+            .expect("detail")
+            .expect("store present");
+        assert_eq!(detail.store.revision, 2);
+        assert_eq!(detail.snapshot["profile"]["displayName"], "New");
+        assert_eq!(detail.snapshot["profile"]["password"], "[redacted]");
+        assert_eq!(detail.snapshot["apiToken"], "[redacted]");
+        assert_eq!(detail.snapshot["items"][0]["qty"], 2);
+        assert!(detail.snapshot["items"][0].get("coupon").is_none());
+        assert!(!serde_json::to_string(&detail)
+            .expect("serialize detail")
+            .contains("hidden-literal"));
+        assert_eq!(detail.changes.len(), 4);
+        let display_change = detail
+            .changes
+            .iter()
+            .find(|change| change.path == "profile.displayName")
+            .expect("display change");
+        assert_eq!(display_change.previous, Some(json!("Old")));
+        assert_eq!(display_change.current, Some(json!("New")));
+        let delete_change = detail
+            .changes
+            .iter()
+            .find(|change| change.path == "items.0.coupon")
+            .expect("delete change");
+        assert_eq!(
+            delete_change.kind,
+            reactocrown_protocol::StateChangeKind::Delete
+        );
+        assert_eq!(delete_change.previous, Some(json!("DEMO")));
+        assert_eq!(delete_change.current, None);
+
+        assert!(storage
+            .list_state_stores("sess-other")
+            .await
+            .expect("other stores")
+            .is_empty());
+        assert!(storage
+            .get_state_store_detail("sess-other", "profile-store")
+            .await
+            .expect("other detail")
+            .is_none());
+        assert!(storage.list_state_stores("missing").await.is_err());
+
+        // Duplicate/stale revisions are ignored without changing the snapshot.
+        let stale = state_update(
+            "sess-state",
+            "profile-store",
+            2,
+            1_700_000_001_500,
+            vec![state_change(
+                "profile.displayName",
+                reactocrown_protocol::StateChangeKind::Set,
+                Some(json!("New")),
+                Some(json!("ShouldNotApply")),
+            )],
+        );
+        storage.insert_state_events(vec![stale]);
+        storage.flush().await.expect("flush stale");
+        let unchanged = storage
+            .get_state_store_detail("sess-state", "profile-store")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert_eq!(unchanged.snapshot["profile"]["displayName"], "New");
+        assert_eq!(unchanged.store.change_count, 4);
+    }
+
+    #[tokio::test]
+    async fn state_revision_gap_resync_snapshot_bounds_and_history_pruning() {
+        let storage = Storage::open_in_memory(StorageConfig {
+            max_state_changes_per_store: 2,
+            max_state_snapshot_bytes: 1024,
+            ..StorageConfig::default()
+        })
+        .expect("storage");
+        storage.upsert_session(metadata("sess-gap"));
+        storage.insert_state_events(vec![state_snapshot(
+            "sess-gap",
+            "store",
+            1,
+            1000,
+            json!({ "step": "cart", "items": [] }),
+        )]);
+        for (revision, next) in [(2, "shipping"), (3, "payment"), (4, "review")] {
+            storage.insert_state_events(vec![state_update(
+                "sess-gap",
+                "store",
+                revision,
+                1000 + revision,
+                vec![state_change(
+                    "step",
+                    reactocrown_protocol::StateChangeKind::Set,
+                    Some(json!("previous")),
+                    Some(json!(next)),
+                )],
+            )]);
+        }
+        storage.flush().await.expect("flush applied");
+        let applied = storage
+            .get_state_store_detail("sess-gap", "store")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert_eq!(applied.store.revision, 4);
+        assert_eq!(applied.store.update_count, 4);
+        assert_eq!(applied.snapshot["step"], "review");
+        assert_eq!(applied.changes.len(), 2);
+        assert_eq!(applied.store.change_count, 2);
+
+        // Revision 6 arrives without 5: preserve current snapshot and flag gap.
+        storage.insert_state_events(vec![state_update(
+            "sess-gap",
+            "store",
+            6,
+            1010,
+            vec![state_change(
+                "step",
+                reactocrown_protocol::StateChangeKind::Set,
+                Some(json!("review")),
+                Some(json!("skipped")),
+            )],
+        )]);
+        storage.flush().await.expect("flush gap");
+        let gap = storage
+            .get_state_store_detail("sess-gap", "store")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert!(gap.store.resync_required);
+        assert_eq!(gap.store.revision, 4);
+        assert_eq!(gap.snapshot["step"], "review");
+
+        // A fresh snapshot clears the gap but is bounded to the configured limit.
+        let big_text = "x".repeat(4096);
+        storage.insert_state_events(vec![state_snapshot(
+            "sess-gap",
+            "store",
+            6,
+            1020,
+            json!({ "step": "fresh", "big": big_text }),
+        )]);
+        storage.flush().await.expect("flush resync snapshot");
+        let resynced = storage
+            .get_state_store_detail("sess-gap", "store")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert!(!resynced.store.resync_required);
+        assert!(resynced.store.snapshot_truncated);
+        assert_eq!(resynced.store.revision, 6);
+        assert!(resynced.store.snapshot_bytes <= 1024);
+        assert!(resynced
+            .snapshot
+            .as_str()
+            .is_some_and(|text| text.contains("truncated")));
+
+        // A small replacement snapshot restores structured updates and bounds history.
+        storage.insert_state_events(vec![state_snapshot(
+            "sess-gap",
+            "store",
+            7,
+            1030,
+            json!({ "step": "small" }),
+        )]);
+        for (revision, next) in [(8, "one"), (9, "two"), (10, "three")] {
+            storage.insert_state_events(vec![state_update(
+                "sess-gap",
+                "store",
+                revision,
+                1000 + revision * 10,
+                vec![state_change(
+                    "step",
+                    reactocrown_protocol::StateChangeKind::Set,
+                    Some(json!("small")),
+                    Some(json!(next)),
+                )],
+            )]);
+        }
+        storage.flush().await.expect("flush final updates");
+        let bounded = storage
+            .get_state_store_detail("sess-gap", "store")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert_eq!(bounded.store.revision, 10);
+        assert_eq!(bounded.snapshot["step"], "three");
+        assert_eq!(bounded.changes.len(), 2);
+        assert_eq!(bounded.store.change_count, 2);
+        assert_eq!(bounded.changes[0].current, Some(json!("three")));
+        assert_eq!(bounded.changes[1].current, Some(json!("two")));
+    }
+
+    #[tokio::test]
+    async fn state_persists_across_reopen_and_is_pruned_with_expired_sessions() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-state-reopen-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("state.sqlite3");
+        let old_started = now_ms().saturating_sub(3 * DAY_MS);
+        {
+            let storage = Storage::open(
+                &path,
+                StorageConfig {
+                    retention_days: 0,
+                    ..StorageConfig::default()
+                },
+            )
+            .expect("open");
+            storage.upsert_session(SessionMetadata {
+                started_at_ms: old_started,
+                ..metadata("sess-old-state")
+            });
+            storage.insert_state_events(vec![state_snapshot(
+                "sess-old-state",
+                "persisted",
+                1,
+                1_700_000_000_000,
+                json!({ "value": "still here" }),
+            )]);
+            storage.flush().await.expect("flush state");
+        }
+        {
+            let reopened = Storage::open(
+                &path,
+                StorageConfig {
+                    retention_days: 0,
+                    ..StorageConfig::default()
+                },
+            )
+            .expect("reopen");
+            let detail = reopened
+                .get_state_store_detail("sess-old-state", "persisted")
+                .await
+                .expect("detail")
+                .expect("persisted store");
+            assert_eq!(detail.snapshot["value"], "still here");
+        }
+        let pruned = Storage::open(
+            &path,
+            StorageConfig {
+                retention_days: 1,
+                ..StorageConfig::default()
+            },
+        )
+        .expect("reopen pruned");
+        assert!(pruned.list_sessions(10).await.expect("sessions").is_empty());
+        assert!(pruned
+            .get_state_store_detail("sess-old-state", "persisted")
+            .await
+            .expect("detail after prune")
+            .is_none());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     #[test]
-    fn migration_three_creates_device_aliases_table() {
+    fn migration_four_creates_device_aliases_and_state_tables() {
         let mut connection = Connection::open_in_memory().expect("open");
         run_migrations(&mut connection).expect("migrations");
         let version: i64 = connection
@@ -3669,16 +4217,18 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 3);
-        let table: Option<String> = connection
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'device_aliases'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .expect("table lookup");
-        assert_eq!(table.as_deref(), Some("device_aliases"));
+        assert_eq!(version, 4);
+        for expected in ["device_aliases", "state_stores", "state_changes"] {
+            let table: Option<String> = connection
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![expected],
+                    |row| row.get(0),
+                )
+                .optional()
+                .expect("table lookup");
+            assert_eq!(table.as_deref(), Some(expected));
+        }
     }
     #[tokio::test]
     async fn device_aliases_persist_across_reopen() {

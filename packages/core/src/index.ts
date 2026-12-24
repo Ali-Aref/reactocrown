@@ -25,10 +25,15 @@ export {
   type ConsoleListener,
   type ConsoleMethod,
 } from "./console";
+export { EXTENSION_ACTION_TYPES } from "./types";
 export type {
   BatchConfig,
   ConnectionState,
   ConsoleCaptureConfig,
+  ExtensionActionOutcome,
+  ExtensionActionPayloadMap,
+  ExtensionActionRequest,
+  ExtensionActionType,
   ExtensionContext,
   LogEntryInput,
   NetworkCaptureConfig,
@@ -41,6 +46,8 @@ export type {
   ReconnectConfig,
   RedactionConfig,
   ServerNegotiation,
+  StateEditActionPayload,
+  StateResyncActionPayload,
   Transport,
   TransportCloseEvent,
   TransportFactory,

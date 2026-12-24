@@ -56,6 +56,24 @@ pub const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 45_000;
 pub const DEFAULT_MAX_QUEUE_EVENTS: usize = 500;
 /// Maximum concurrent WebSocket connections accepted by one server.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Maximum characters for a state store display name.
+pub const MAX_STATE_NAME_CHARS: usize = 64;
+/// Maximum characters for an escaped state path or path pattern.
+pub const MAX_STATE_PATH_CHARS: usize = 256;
+/// Maximum state changes attached to one `state.update` event.
+pub const MAX_STATE_CHANGES: usize = 50;
+/// Maximum editable path allowlist entries advertised for one store.
+pub const MAX_STATE_ALLOWED_PATHS: usize = 16;
+/// Maximum characters for strings inside captured state values.
+pub const MAX_STATE_STRING_CHARS: usize = 4096;
+/// Maximum items or properties in captured state containers.
+pub const MAX_STATE_ITEMS: usize = 50;
+/// Maximum characters for a state edit rejection message.
+pub const MAX_STATE_EDIT_ERROR_CHARS: usize = 256;
+/// Maximum characters for a single scalar edit value.
+pub const MAX_STATE_EDIT_TEXT_CHARS: usize = 1024;
+/// Largest integer revision that stays exact in both Rust and JavaScript.
+pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -405,6 +423,96 @@ pub struct NetworkCancelPayload {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StateChangeKind {
+    Set,
+    Delete,
+}
+
+impl StateChangeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Delete => "delete",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "set" => Some(Self::Set),
+            "delete" => Some(Self::Delete),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateSnapshotPayload {
+    pub store_id: String,
+    pub name: String,
+    pub revision: u64,
+    pub snapshot: Value,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateChange {
+    pub path: String,
+    pub kind: StateChangeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateUpdatePayload {
+    pub store_id: String,
+    pub revision: u64,
+    pub changes: Vec<StateChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateEditPayload {
+    pub request_id: String,
+    pub store_id: String,
+    pub path: String,
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateResyncPayload {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StateEditResultPayload {
+    pub request_id: String,
+    pub store_id: String,
+    pub path: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -444,6 +552,18 @@ pub enum Event {
         timestamp: u64,
         payload: NetworkCancelPayload,
     },
+    #[serde(rename = "state.snapshot")]
+    StateSnapshot {
+        id: String,
+        timestamp: u64,
+        payload: StateSnapshotPayload,
+    },
+    #[serde(rename = "state.update")]
+    StateUpdate {
+        id: String,
+        timestamp: u64,
+        payload: StateUpdatePayload,
+    },
 }
 
 impl Event {
@@ -454,7 +574,9 @@ impl Event {
             | Self::NetworkStart { id, .. }
             | Self::NetworkComplete { id, .. }
             | Self::NetworkFailure { id, .. }
-            | Self::NetworkCancel { id, .. } => id,
+            | Self::NetworkCancel { id, .. }
+            | Self::StateSnapshot { id, .. }
+            | Self::StateUpdate { id, .. } => id,
         }
     }
 
@@ -465,7 +587,9 @@ impl Event {
             | Self::NetworkStart { timestamp, .. }
             | Self::NetworkComplete { timestamp, .. }
             | Self::NetworkFailure { timestamp, .. }
-            | Self::NetworkCancel { timestamp, .. } => *timestamp,
+            | Self::NetworkCancel { timestamp, .. }
+            | Self::StateSnapshot { timestamp, .. }
+            | Self::StateUpdate { timestamp, .. } => *timestamp,
         }
     }
 
@@ -477,6 +601,8 @@ impl Event {
             Self::NetworkComplete { .. } => "network.complete",
             Self::NetworkFailure { .. } => "network.failure",
             Self::NetworkCancel { .. } => "network.cancel",
+            Self::StateSnapshot { .. } => "state.snapshot",
+            Self::StateUpdate { .. } => "state.update",
         }
     }
 }
@@ -521,12 +647,22 @@ pub enum ClientMessage {
         timestamp: u64,
         payload: PingPayload,
     },
+    #[serde(rename = "control.state_edit_result")]
+    StateEditResult {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: StateEditResultPayload,
+    },
 }
 
 impl ClientMessage {
     pub fn id(&self) -> &str {
         match self {
-            Self::Hello { id, .. } | Self::EventBatch { id, .. } | Self::Ping { id, .. } => id,
+            Self::Hello { id, .. }
+            | Self::EventBatch { id, .. }
+            | Self::Ping { id, .. }
+            | Self::StateEditResult { id, .. } => id,
         }
     }
 
@@ -535,6 +671,7 @@ impl ClientMessage {
             Self::Hello { .. } => "control.hello",
             Self::EventBatch { .. } => "event.batch",
             Self::Ping { .. } => "control.ping",
+            Self::StateEditResult { .. } => "control.state_edit_result",
         }
     }
 }
@@ -604,7 +741,7 @@ pub struct RejectedPayload {
     pub retry_after_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type")]
 pub enum ServerMessage {
     #[serde(rename = "control.welcome")]
@@ -634,6 +771,20 @@ pub enum ServerMessage {
         id: String,
         timestamp: u64,
         payload: RejectedPayload,
+    },
+    #[serde(rename = "control.state_edit")]
+    StateEdit {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: StateEditPayload,
+    },
+    #[serde(rename = "control.state_resync")]
+    StateResync {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: StateResyncPayload,
     },
 }
 
@@ -692,12 +843,36 @@ impl ServerMessage {
         }
     }
 
+    pub fn state_edit(id: impl Into<String>, timestamp: u64, payload: StateEditPayload) -> Self {
+        Self::StateEdit {
+            v: PROTOCOL_VERSION,
+            id: id.into(),
+            timestamp,
+            payload,
+        }
+    }
+
+    pub fn state_resync(
+        id: impl Into<String>,
+        timestamp: u64,
+        payload: StateResyncPayload,
+    ) -> Self {
+        Self::StateResync {
+            v: PROTOCOL_VERSION,
+            id: id.into(),
+            timestamp,
+            payload,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Welcome { id, .. }
             | Self::Ack { id, .. }
             | Self::Pong { id, .. }
-            | Self::Rejected { id, .. } => id,
+            | Self::Rejected { id, .. }
+            | Self::StateEdit { id, .. }
+            | Self::StateResync { id, .. } => id,
         }
     }
 }
@@ -887,6 +1062,170 @@ fn validate_timing(
     Ok(())
 }
 
+fn validate_state_path(path: &str) -> bool {
+    check_chars(path, 1, MAX_STATE_PATH_CHARS) && !path.chars().any(char::is_control)
+}
+
+fn validate_state_json_value(value: &Value) -> Result<(), ProtocolError> {
+    if json_depth(value) > MAX_JSON_DEPTH {
+        return Err(ProtocolError::NestedTooDeep);
+    }
+    match value {
+        Value::String(text) => {
+            if text.chars().count() > MAX_STATE_STRING_CHARS {
+                return Err(ProtocolError::InvalidPayload("state string"));
+            }
+        }
+        Value::Array(items) => {
+            if items.len() > MAX_STATE_ITEMS {
+                return Err(ProtocolError::InvalidPayload("state array"));
+            }
+            for item in items {
+                validate_state_json_value(item)?;
+            }
+        }
+        Value::Object(map) => {
+            if map.len() > MAX_STATE_ITEMS {
+                return Err(ProtocolError::InvalidPayload("state object"));
+            }
+            for item in map.values() {
+                validate_state_json_value(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_state_edit_value(value: &Value) -> Result<(), ProtocolError> {
+    match value {
+        Value::Null | Value::Bool(_) => Ok(()),
+        Value::Number(number) => {
+            if number.as_f64().is_some_and(|value| value.is_finite()) {
+                Ok(())
+            } else {
+                Err(ProtocolError::InvalidPayload("state edit value"))
+            }
+        }
+        Value::String(text) => {
+            if text.chars().count() <= MAX_STATE_EDIT_TEXT_CHARS {
+                Ok(())
+            } else {
+                Err(ProtocolError::InvalidPayload("state edit value"))
+            }
+        }
+        _ => Err(ProtocolError::InvalidPayload("state edit value")),
+    }
+}
+
+fn validate_state_snapshot(payload: &StateSnapshotPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.store_id)
+        || !check_chars(&payload.name, 1, MAX_STATE_NAME_CHARS)
+        || !is_single_line(&payload.name)
+        || payload.name.chars().any(char::is_control)
+        || !(1..=MAX_SAFE_INTEGER).contains(&payload.revision)
+    {
+        return Err(ProtocolError::InvalidPayload("state.snapshot"));
+    }
+    validate_state_json_value(&payload.snapshot)?;
+    if let Some(paths) = &payload.allowed_paths {
+        if paths.len() > MAX_STATE_ALLOWED_PATHS
+            || paths.iter().any(|path| !validate_state_path(path))
+        {
+            return Err(ProtocolError::InvalidPayload("state.snapshot"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_state_update(payload: &StateUpdatePayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.store_id)
+        || !(1..=MAX_SAFE_INTEGER).contains(&payload.revision)
+        || payload.changes.is_empty()
+        || payload.changes.len() > MAX_STATE_CHANGES
+    {
+        return Err(ProtocolError::InvalidPayload("state.update"));
+    }
+    for change in &payload.changes {
+        if !validate_state_path(&change.path) {
+            return Err(ProtocolError::InvalidPayload("state.update"));
+        }
+        match change.kind {
+            StateChangeKind::Set => {
+                let Some(value) = &change.value else {
+                    return Err(ProtocolError::InvalidPayload("state.update"));
+                };
+                validate_state_json_value(value)?;
+            }
+            StateChangeKind::Delete => {
+                if change.value.is_some() {
+                    return Err(ProtocolError::InvalidPayload("state.update"));
+                }
+            }
+        }
+        if let Some(previous) = &change.previous {
+            validate_state_json_value(previous)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_state_edit(payload: &StateEditPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id)
+        || !is_valid_id(&payload.store_id)
+        || !validate_state_path(&payload.path)
+    {
+        return Err(ProtocolError::InvalidPayload("control.state_edit"));
+    }
+    validate_state_edit_value(&payload.value)?;
+    if let Some(revision) = payload.expected_revision {
+        if !(1..=MAX_SAFE_INTEGER).contains(&revision) {
+            return Err(ProtocolError::InvalidPayload("control.state_edit"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_state_resync(payload: &StateResyncPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id) {
+        return Err(ProtocolError::InvalidPayload("control.state_resync"));
+    }
+    if let Some(store_id) = &payload.store_id {
+        if !is_valid_id(store_id) {
+            return Err(ProtocolError::InvalidPayload("control.state_resync"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_state_edit_result(payload: &StateEditResultPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id)
+        || !is_valid_id(&payload.store_id)
+        || !validate_state_path(&payload.path)
+    {
+        return Err(ProtocolError::InvalidPayload("control.state_edit_result"));
+    }
+    if payload.ok {
+        if payload.error.is_some() {
+            return Err(ProtocolError::InvalidPayload("control.state_edit_result"));
+        }
+    } else {
+        let error = payload
+            .error
+            .as_deref()
+            .ok_or(ProtocolError::InvalidPayload("control.state_edit_result"))?;
+        if !check_chars(error, 1, MAX_STATE_EDIT_ERROR_CHARS) || !is_single_line(error) {
+            return Err(ProtocolError::InvalidPayload("control.state_edit_result"));
+        }
+    }
+    if let Some(revision) = payload.revision {
+        if !(1..=MAX_SAFE_INTEGER).contains(&revision) {
+            return Err(ProtocolError::InvalidPayload("control.state_edit_result"));
+        }
+    }
+    Ok(())
+}
+
 /// Validates one event after deserialization, including bounds not expressible
 /// in JSON Schema (nesting depth and serialized event size).
 fn validate_event(event: &Event) -> Result<(), ProtocolError> {
@@ -976,6 +1315,8 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
             validate_optional_millis(payload.duration_ms, "network.cancel")?;
             validate_optional_single_line(payload.reason.as_ref(), 256, "network.cancel")?;
         }
+        Event::StateSnapshot { payload, .. } => validate_state_snapshot(payload)?,
+        Event::StateUpdate { payload, .. } => validate_state_update(payload)?,
     }
     let encoded = serde_json::to_vec(event).map_err(|_| ProtocolError::InvalidPayload("event"))?;
     if encoded.len() > MAX_EVENT_BYTES {
@@ -1095,6 +1436,17 @@ pub fn parse_client_message(raw: &str) -> Result<ClientMessage, ProtocolError> {
                 payload,
             })
         }
+        "control.state_edit_result" => {
+            let payload: StateEditResultPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.state_edit_result"))?;
+            validate_state_edit_result(&payload)?;
+            Ok(ClientMessage::StateEditResult {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
         _ => Err(ProtocolError::UnknownMessageType),
     }
 }
@@ -1195,6 +1547,28 @@ pub fn parse_server_message(raw: &str) -> Result<ServerMessage, ProtocolError> {
                 .map_err(|_| ProtocolError::InvalidPayload("control.rejected"))?;
             validate_rejected(&payload)?;
             Ok(ServerMessage::Rejected {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
+        "control.state_edit" => {
+            let payload: StateEditPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.state_edit"))?;
+            validate_state_edit(&payload)?;
+            Ok(ServerMessage::StateEdit {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
+        "control.state_resync" => {
+            let payload: StateResyncPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.state_resync"))?;
+            validate_state_resync(&payload)?;
+            Ok(ServerMessage::StateResync {
                 v: PROTOCOL_VERSION,
                 id: envelope.id,
                 timestamp: envelope.timestamp,

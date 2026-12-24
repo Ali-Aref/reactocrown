@@ -17,6 +17,7 @@ and Sprint 03's SQLite logs/Logs inspector remain. Further inspectors and the
 Sessions library arrive in later sprints; see the
 [MVP plan](../../docs/plans/project-plan.md),
 [protocol contract](../../docs/architecture/protocol.md),
+[state inspector architecture](../../docs/architecture/state-inspector.md),
 [multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
 and [log storage architecture](../../docs/architecture/log-storage.md).
 
@@ -36,8 +37,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
 - `src/components/` — shared UI primitives in `ui/` plus reusable presentation
   components.
 - `src/features/` — feature modules such as shell, welcome, overview, logs,
-  network, settings, connection, devices, palette, demo fixtures and upcoming
-  screens.
+  network, state, settings, connection, devices, palette, demo fixtures and
+  upcoming screens.
 - `src/lib/` — formatting, theme, preferences schema, platform helpers and
   clipboard utilities.
 - `src/styles/index.css` — approved dark/light semantic design tokens and the
@@ -54,7 +55,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
   `clear_session_logs`, `export_session_logs`, `query_network`,
   `get_network_request_detail`, `clear_session_network`,
   `export_session_network`, `export_network_request`,
-  `set_network_preservation`.
+  `set_network_preservation`, `list_state_stores`,
+  `get_state_store_detail`, `request_state_resync`, `edit_state`.
 - `public/` — static frontend assets.
 
 ## Development
@@ -88,8 +90,9 @@ pnpm check                                    # Formatting, lint, types and Rust
 - The webview has no filesystem, shell, HTTP, opener or remote-content
   capabilities; its capabilities remain limited to the custom title bar and
   window events. Typed commands expose preferences, server status/actions, the
-  bounded live channel and typed log/network queries/clear/export only — no raw
-  SQL, arbitrary file paths or shell. Exports (logs, sessions, requests) are
+  bounded live channel and typed log/network/state queries, clear/export and
+  allowlisted confirmed state edits only — no raw SQL, arbitrary file paths,
+  generic property mutation or shell. Exports (logs, sessions, requests) are
   written by the backend into `app-data/exports/` with mode `0600`.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never

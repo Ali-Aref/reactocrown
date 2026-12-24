@@ -12,10 +12,18 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "control.welcome" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.welcome"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
@@ -36,27 +44,61 @@
                   "type": "string",
                   "pattern": "^[A-Za-z0-9._:-]{1,64}$"
                 },
-                "protocolVersion": { "const": 1 },
+                "protocolVersion": {
+                  "const": 1
+                },
                 "server": {
                   "type": "object",
                   "additionalProperties": false,
                   "required": ["name", "version"],
                   "properties": {
-                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-                    "version": { "type": "string", "minLength": 1, "maxLength": 32 }
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32
+                    }
                   }
                 },
-                "heartbeatIntervalMs": { "type": "integer", "minimum": 1000, "maximum": 120000 },
-                "heartbeatTimeoutMs": { "type": "integer", "minimum": 2000, "maximum": 300000 },
-                "maxFrameBytes": { "type": "integer", "minimum": 1024, "maximum": 1048576 },
-                "maxBatchEvents": { "type": "integer", "minimum": 1, "maximum": 200 },
-                "maxQueueEvents": { "type": "integer", "minimum": 1, "maximum": 10000 },
-                "resume": { "const": false },
+                "heartbeatIntervalMs": {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 120000
+                },
+                "heartbeatTimeoutMs": {
+                  "type": "integer",
+                  "minimum": 2000,
+                  "maximum": 300000
+                },
+                "maxFrameBytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 1048576
+                },
+                "maxBatchEvents": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 200
+                },
+                "maxQueueEvents": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 10000
+                },
+                "resume": {
+                  "const": false
+                },
                 "capabilities": {
                   "type": "array",
                   "maxItems": 8,
                   "uniqueItems": true,
-                  "items": { "$ref": "common.schema.json#/$defs/capability" }
+                  "items": {
+                    "$ref": "common.schema.json#/$defs/capability"
+                  }
                 }
               }
             }
@@ -67,21 +109,50 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "control.ack" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.ack"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
               "required": ["ref", "seq", "accepted", "rejected", "duplicates", "dropped"],
               "properties": {
-                "ref": { "$ref": "common.schema.json#/$defs/id" },
-                "seq": { "type": "integer", "minimum": 1 },
-                "accepted": { "type": "integer", "minimum": 0, "maximum": 100 },
-                "rejected": { "type": "integer", "minimum": 0, "maximum": 100 },
-                "duplicates": { "type": "integer", "minimum": 0, "maximum": 100 },
-                "dropped": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+                "ref": {
+                  "$ref": "common.schema.json#/$defs/id"
+                },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "accepted": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "rejected": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "duplicates": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100
+                },
+                "dropped": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000
+                }
               }
             }
           }
@@ -91,17 +162,31 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "control.pong" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.pong"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
               "required": ["ref"],
               "properties": {
-                "ref": { "$ref": "common.schema.json#/$defs/id" },
-                "nonce": { "type": "string", "minLength": 1, "maxLength": 64 }
+                "ref": {
+                  "$ref": "common.schema.json#/$defs/id"
+                },
+                "nonce": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
               }
             }
           }
@@ -111,19 +196,81 @@
           "additionalProperties": false,
           "required": ["v", "type", "id", "timestamp", "payload"],
           "properties": {
-            "v": { "const": 1 },
-            "type": { "const": "control.rejected" },
-            "id": { "$ref": "common.schema.json#/$defs/id" },
-            "timestamp": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.rejected"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
             "payload": {
               "type": "object",
               "additionalProperties": false,
               "required": ["code", "message"],
               "properties": {
-                "code": { "$ref": "common.schema.json#/$defs/rejectionCode" },
-                "message": { "type": "string", "minLength": 1, "maxLength": 512 },
-                "retryAfterMs": { "type": "integer", "minimum": 0, "maximum": 3600000 }
+                "code": {
+                  "$ref": "common.schema.json#/$defs/rejectionCode"
+                },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "retryAfterMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3600000
+                }
               }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.state_edit"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "common.schema.json#/$defs/stateEditPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.state_resync"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "common.schema.json#/$defs/stateResyncPayload"
             }
           }
         }

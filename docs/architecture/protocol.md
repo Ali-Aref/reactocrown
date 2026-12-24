@@ -1,8 +1,9 @@
 # ReactoCrown protocol v1 and connection security
 
 Status: implemented in Sprint 02, extended additively for network lifecycle
-events in Sprint 04. This document is the contract for the first-party Rust
-server and TypeScript SDK packages.
+events in Sprint 04 and for Zustand state snapshots/diffs plus correlated state
+edit/resync control messages in Sprint 06. This document is the contract for
+the first-party Rust server and TypeScript SDK packages.
 
 ## Source of truth and drift control
 
@@ -101,9 +102,11 @@ SDK client                                   ReactoCrown embedded server
 - The server sends `capabilities: ["logs"]` in v1. Client-declared capabilities
   are validated against the known list (`logs`, `network`, `state`, `storage`,
   `queries`, `navigation`, `commands`) and bounded to 8 unique entries. v1
-  defines log, device and network lifecycle events; other families are
-  reserved. The SDK adds `network` to its handshake capabilities when
-  `networkCapture` is enabled.
+  defines log, device, network lifecycle and state snapshot/update events;
+  other families are reserved. The SDK adds `network` when `networkCapture`
+  is enabled, adds extension capabilities such as `state` when the extension
+  declares them, and the server rejects state events from sessions that did
+  not declare `state`.
 
 ### Envelope fields
 
@@ -117,20 +120,23 @@ Every message is `{ "v": 1, "type": string, "id": id, "timestamp": integer, "pay
 
 ### Client messages
 
-| `type`          | Payload                                                                                                                                                                                                                                            |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `control.hello` | `protocolVersion:1`, `client` metadata (`name`, `version` required; optional bounded `platform`, `deviceName`, `deviceId`, `appName`, `appVersion`, `osVersion`, `runtimeVersion`), `capabilities` (≤8 unique known), `pairingToken` (1–128 chars) |
-| `event.batch`   | `seq` (integer ≥1, monotonic per connection, starts at 1), `events` (≤100), optional `dropped` (integer 0–1,000,000)                                                                                                                               |
-| `control.ping`  | optional `nonce` (1–64 chars)                                                                                                                                                                                                                      |
+| `type`                      | Payload                                                                                                                                                                                                                                            |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control.hello`             | `protocolVersion:1`, `client` metadata (`name`, `version` required; optional bounded `platform`, `deviceName`, `deviceId`, `appName`, `appVersion`, `osVersion`, `runtimeVersion`), `capabilities` (≤8 unique known), `pairingToken` (1–128 chars) |
+| `event.batch`               | `seq` (integer ≥1, monotonic per connection, starts at 1), `events` (≤100), optional `dropped` (integer 0–1,000,000)                                                                                                                               |
+| `control.ping`              | optional `nonce` (1–64 chars)                                                                                                                                                                                                                      |
+| `control.state_edit_result` | correlated response to `control.state_edit`: `requestId`, `storeId`, `path`, `ok`, optional `error` (required when `!ok`, ≤256 single-line chars, forbidden when `ok`), optional `revision`                                                        |
 
 ### Server messages
 
-| `type`             | Payload                                                                                                                                                                                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `control.welcome`  | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities` |
-| `control.ack`      | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                   |
-| `control.pong`     | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                 |
-| `control.rejected` | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                   |
+| `type`                 | Payload                                                                                                                                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `control.welcome`      | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                              |
+| `control.ack`          | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                |
+| `control.pong`         | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                              |
+| `control.rejected`     | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                |
+| `control.state_edit`   | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically. |
+| `control.state_resync` | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                 |
 
 ### Events (v1)
 
@@ -153,6 +159,18 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
 - `network.failure`: `requestId`, optional `durationMs`, sanitized
   `errorMessage` (≤512 chars) and optional `timedOut`.
 - `network.cancel`: `requestId`, optional `durationMs` and `reason`.
+- `state.snapshot`: `storeId`, `name` (1–64 printable single-line chars),
+  `revision` (safe integer ≥1), bounded JSON `snapshot` (strings ≤4096 chars,
+  arrays/objects ≤50 entries, depth ≤8), optional `editable` (default false),
+  optional `allowedPaths` (≤16 escaped dot-paths) and optional `truncated`.
+- `state.update`: `storeId`, `revision`, 1–50 `changes`
+  `{ path, kind: "set" | "delete", previous?, value? }`; `set` requires
+  `value`, `delete` must omit it; values/previous obey the state JSON bounds.
+  Escaped dot-path syntax uses `\.` `\\` `\*` escapes; `*` matches one
+  segment in adapter allowlists/sensitive paths. State events require the
+  session's `state` capability. See
+  [state-inspector.md](state-inspector.md) for revision/resync, redaction,
+  storage and edit validation semantics.
 
 Network bodies are `{ "value": <bounded JSON/text>, "bytes"?: integer,
 "truncated"?: boolean }`; omitted reasons are `capture_disabled`, `empty`,

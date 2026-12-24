@@ -13,13 +13,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reactocrown_protocol::{
     Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel, RejectionCode,
-    MAX_CONNECTIONS,
+    StateChangeKind, MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
     sanitize_captured_log, sanitize_captured_network_cancel, sanitize_captured_network_complete,
-    sanitize_captured_network_failure, sanitize_captured_network_start, CapturedLog,
-    CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
-    CapturedNetworkStart, SessionMetadata, Storage, StorageConfig, StorageHealth,
+    sanitize_captured_network_failure, sanitize_captured_network_start,
+    sanitize_captured_state_event, CapturedLog, CapturedNetworkCancel, CapturedNetworkComplete,
+    CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart, CapturedStateChange,
+    CapturedStateEvent, CapturedStateSnapshot, CapturedStateUpdate, SessionMetadata, Storage,
+    StorageConfig, StorageHealth,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -149,6 +151,7 @@ pub struct CoreSnapshot {
 pub enum CoreEvent {
     Log(LogPreview),
     Network,
+    State,
     DeviceUpdated(DeviceSnapshot),
     StatusChanged,
 }
@@ -525,6 +528,22 @@ impl Core {
         Ok((session_id, device, started_at_ms))
     }
 
+    pub fn is_session_connected(&self, session_id: &str) -> bool {
+        let state = self.inner.lock().expect("core state lock");
+        state.devices.iter().any(|device| {
+            device.session_id == session_id && device.status == DeviceStatus::Connected
+        })
+    }
+
+    pub fn session_has_capability(&self, session_id: &str, capability: Capability) -> bool {
+        let state = self.inner.lock().expect("core state lock");
+        state.devices.iter().any(|device| {
+            device.session_id == session_id
+                && device.status == DeviceStatus::Connected
+                && device.capabilities.contains(&capability)
+        })
+    }
+
     pub fn touch_session(&self, session_id: &str) {
         let mut state = self.inner.lock().expect("core state lock");
         if let Some(device) = state
@@ -623,6 +642,7 @@ impl Core {
         let mut previews: Vec<LogPreview> = Vec::new();
         let mut captured_logs: Vec<CapturedLog> = Vec::new();
         let mut captured_network: Vec<CapturedNetworkEvent> = Vec::new();
+        let mut captured_state: Vec<CapturedStateEvent> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -799,6 +819,83 @@ impl Core {
                     sanitize_captured_network_cancel(&mut captured, &[&pairing_token]);
                     captured_network.push(CapturedNetworkEvent::Cancel(captured));
                 }
+                Event::StateSnapshot {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::State)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let captured = CapturedStateSnapshot {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        store_id: payload.store_id,
+                        name: payload.name,
+                        revision: payload.revision,
+                        snapshot: payload.snapshot,
+                        truncated: payload.truncated.unwrap_or(false),
+                        editable: payload.editable,
+                        allowed_paths: payload.allowed_paths.unwrap_or_default(),
+                    };
+                    let config = StorageConfig::default();
+                    let mut event = CapturedStateEvent::Snapshot(captured);
+                    sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
+                    captured_state.push(event);
+                }
+                Event::StateUpdate {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::State)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let changes: Vec<CapturedStateChange> = payload
+                        .changes
+                        .into_iter()
+                        .map(|change| CapturedStateChange {
+                            path: change.path,
+                            kind: match change.kind {
+                                StateChangeKind::Set => StateChangeKind::Set,
+                                StateChangeKind::Delete => StateChangeKind::Delete,
+                            },
+                            previous: change.previous,
+                            value: change.value,
+                        })
+                        .collect();
+                    let captured = CapturedStateUpdate {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        store_id: payload.store_id,
+                        revision: payload.revision,
+                        changes,
+                    };
+                    let config = StorageConfig::default();
+                    let mut event = CapturedStateEvent::Update(captured);
+                    sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
+                    captured_state.push(event);
+                }
             }
         }
 
@@ -819,7 +916,8 @@ impl Core {
             state.recent_logs.push_back(preview.clone());
         }
         let has_network = !captured_network.is_empty();
-        if !previews.is_empty() || has_network {
+        let has_state = !captured_state.is_empty();
+        if !previews.is_empty() || has_network || has_state {
             state.last_event_at_ms = Some(now);
         }
         let updated_device = if device_updated {
@@ -839,6 +937,9 @@ impl Core {
             if has_network {
                 storage.insert_network_events(captured_network);
             }
+            if has_state {
+                storage.insert_state_events(captured_state);
+            }
             if dropped > 0 {
                 storage.record_dropped(session_id, dropped);
             }
@@ -849,6 +950,9 @@ impl Core {
         }
         if has_network {
             let _ = self.events.send(CoreEvent::Network);
+        }
+        if has_state {
+            let _ = self.events.send(CoreEvent::State);
         }
         if let Some(device) = updated_device {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device));
@@ -984,7 +1088,10 @@ impl ClientMetadataLabel for ClientMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reactocrown_protocol::{DeviceInfoPayload, LogLevel};
+    use reactocrown_protocol::{
+        DeviceInfoPayload, LogLevel, StateChange, StateChangeKind, StateSnapshotPayload,
+        StateUpdatePayload,
+    };
 
     fn metadata() -> ClientMetadata {
         ClientMetadata {
@@ -1628,5 +1735,137 @@ mod tests {
         let connecting = core.snapshot().connecting.expect("connecting state");
         assert_eq!(connecting.client_name, "@reactocrown/react-native");
         assert_eq!(connecting.identity_key.as_deref(), Some("emulator-5554"));
+    }
+
+    #[tokio::test]
+    async fn persists_state_events_with_capability_check_and_redaction() {
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage(storage.clone());
+        let token = core.pairing_info().token;
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::State])
+            .expect("register state session");
+        assert!(core.is_session_connected(&session_id));
+        assert!(core.session_has_capability(&session_id, Capability::State));
+
+        let mut core_events = core.subscribe();
+        let snapshot_event = Event::StateSnapshot {
+            id: "evt-state-snap".to_string(),
+            timestamp: now_ms(),
+            payload: StateSnapshotPayload {
+                store_id: "profile-store".to_string(),
+                name: "Profile Store".to_string(),
+                revision: 1,
+                snapshot: serde_json::json!({
+                    "profile": {
+                        "displayName": "Old",
+                        "password": "raw-password-secret"
+                    },
+                    "note": format!("paired with {token}")
+                }),
+                editable: true,
+                allowed_paths: Some(vec!["profile.displayName".to_string()]),
+                truncated: None,
+            },
+        };
+        let update_event = Event::StateUpdate {
+            id: "evt-state-update".to_string(),
+            timestamp: now_ms(),
+            payload: StateUpdatePayload {
+                store_id: "profile-store".to_string(),
+                revision: 2,
+                changes: vec![
+                    StateChange {
+                        path: "profile.displayName".to_string(),
+                        kind: StateChangeKind::Set,
+                        previous: Some(serde_json::json!("Old")),
+                        value: Some(serde_json::json!("New")),
+                    },
+                    StateChange {
+                        path: "profile.password".to_string(),
+                        kind: StateChangeKind::Set,
+                        previous: Some(serde_json::json!("raw-password-secret")),
+                        value: Some(serde_json::json!("raw-password-secret-2")),
+                    },
+                ],
+            },
+        };
+        let outcome = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![snapshot_event, update_event],
+                },
+            )
+            .expect("state batch accepted");
+        assert_eq!(outcome.accepted, 2);
+        assert_eq!(outcome.rejected, 0);
+        assert_eq!(
+            core_events.try_recv().expect("state event"),
+            CoreEvent::State
+        );
+        storage.flush().await.expect("flush state");
+
+        let detail = storage
+            .get_state_store_detail(&session_id, "profile-store")
+            .await
+            .expect("detail")
+            .expect("stored store");
+        assert_eq!(detail.store.revision, 2);
+        assert!(detail.store.editable);
+        assert_eq!(detail.snapshot["profile"]["displayName"], "New");
+        assert_eq!(detail.snapshot["profile"]["password"], "[redacted]");
+        let encoded = serde_json::to_string(&detail).expect("serialize detail");
+        assert!(!encoded.contains("raw-password-secret"));
+        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("New"));
+
+        // State events from a session that did not declare the capability are rejected.
+        let (logs_only_session, _, _) = core
+            .register_session(
+                ClientMetadata {
+                    device_id: Some("logs-only-device".to_string()),
+                    ..metadata()
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only session");
+        assert!(!core.session_has_capability(&logs_only_session, Capability::State));
+        let rejected = core
+            .handle_batch(
+                &logs_only_session,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::StateSnapshot {
+                        id: "evt-state-rejected".to_string(),
+                        timestamp: now_ms(),
+                        payload: StateSnapshotPayload {
+                            store_id: "denied-store".to_string(),
+                            name: "Denied".to_string(),
+                            revision: 1,
+                            snapshot: serde_json::json!({ "value": 1 }),
+                            editable: false,
+                            allowed_paths: None,
+                            truncated: None,
+                        },
+                    }],
+                },
+            )
+            .expect("batch handled");
+        assert_eq!(rejected.accepted, 0);
+        assert_eq!(rejected.rejected, 1);
+        storage.flush().await.expect("flush rejected");
+        assert!(storage
+            .list_state_stores(&logs_only_session)
+            .await
+            .expect("stores")
+            .is_empty());
+
+        core.disconnect_session(&session_id).expect("disconnect");
+        assert!(!core.is_session_connected(&session_id));
+        assert!(!core.session_has_capability(&session_id, Capability::State));
     }
 }

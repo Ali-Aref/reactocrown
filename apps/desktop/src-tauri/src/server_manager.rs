@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use reactocrown_core::Core;
 use reactocrown_core::{now_ms, ConnectingClient, DeviceSnapshot, HandshakeFailure, LogPreview};
-use reactocrown_protocol::PROTOCOL_VERSION;
+use reactocrown_protocol::{
+    Capability, StateEditResultPayload, MAX_STATE_EDIT_TEXT_CHARS, PROTOCOL_VERSION,
+};
 use reactocrown_server::{
     start_server as start_loopback_server, ServerConfig, ServerControl, ServerHandle,
     ServerStartError,
@@ -20,7 +22,8 @@ use reactocrown_server::{
 use reactocrown_storage::{
     ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
     LogSessionSummary, NetworkDetail, NetworkExportDocument, NetworkPage, NetworkQuery,
-    NetworkRequestExportDocument, SessionOverview, Storage, StorageHealth,
+    NetworkRequestExportDocument, SessionOverview, StateStoreDetail, StateStoreSummary, Storage,
+    StorageHealth,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -119,6 +122,9 @@ pub enum LiveUpdate {
     Network {
         events: u64,
     },
+    State {
+        events: u64,
+    },
 }
 
 struct RunningServer {
@@ -167,6 +173,59 @@ async fn find_suggested_port(current: u16) -> Option<u16> {
         }
     }
     None
+}
+
+fn validate_identifier(value: &str, context: &str) -> Result<(), String> {
+    if !(1..=64).contains(&value.chars().count())
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
+    {
+        return Err(format!("Invalid {context} identifier."));
+    }
+    Ok(())
+}
+
+fn validate_session_id(session_id: &str) -> Result<(), String> {
+    validate_identifier(session_id, "session")
+}
+
+fn validate_state_store_id(store_id: &str) -> Result<(), String> {
+    validate_identifier(store_id, "state store")
+}
+
+fn validate_state_path(path: &str) -> Result<(), String> {
+    let count = path.chars().count();
+    if !(1..=256).contains(&count) || path.chars().any(char::is_control) {
+        return Err("State path is invalid.".to_string());
+    }
+    Ok(())
+}
+
+fn validate_state_edit_value(value: &serde_json::Value) -> Result<(), String> {
+    let valid = match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => true,
+        serde_json::Value::Number(number) => number.as_f64().is_some_and(f64::is_finite),
+        serde_json::Value::String(text) => text.chars().count() <= MAX_STATE_EDIT_TEXT_CHARS,
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("State edit value must be a bounded JSON primitive.".to_string())
+    }
+}
+
+fn require_state_capability(core: &Core, session_id: &str) -> Result<(), String> {
+    if !core.is_session_connected(session_id) {
+        return Err("The selected device is not connected.".to_string());
+    }
+    if !core.session_has_capability(session_id, Capability::State) {
+        return Err(
+            "The connected application did not report state inspection capability.".to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn sanitize_device_alias(alias: Option<String>) -> Option<String> {
@@ -413,6 +472,97 @@ impl ServerManager {
         self.notify_status();
     }
 
+    pub async fn list_state_stores(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<StateStoreSummary>, String> {
+        let storage = self.require_storage()?;
+        storage
+            .list_state_stores(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn get_state_store_detail(
+        &self,
+        session_id: &str,
+        store_id: &str,
+    ) -> Result<Option<StateStoreDetail>, String> {
+        validate_state_store_id(store_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_state_store_detail(session_id, store_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn request_state_resync(
+        &self,
+        session_id: &str,
+        store_id: Option<String>,
+    ) -> Result<(), String> {
+        validate_session_id(session_id)?;
+        if let Some(store_id) = &store_id {
+            validate_state_store_id(store_id)?;
+        }
+        require_state_capability(&self.core, session_id)?;
+        let runtime = self.runtime.lock().await;
+        let control = runtime
+            .running
+            .as_ref()
+            .map(|running| running.control.clone())
+            .ok_or_else(|| "The local server is not running.".to_string())?;
+        drop(runtime);
+        control
+            .request_state_resync(session_id, store_id)
+            .map_err(|error| error.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn edit_state(
+        &self,
+        session_id: &str,
+        store_id: &str,
+        path: &str,
+        value: serde_json::Value,
+        expected_revision: Option<u64>,
+    ) -> Result<StateEditResultPayload, String> {
+        validate_session_id(session_id)?;
+        validate_state_store_id(store_id)?;
+        validate_state_path(path)?;
+        validate_state_edit_value(&value)?;
+        if let Some(revision) = expected_revision {
+            if !(1..=reactocrown_protocol::MAX_SAFE_INTEGER).contains(&revision) {
+                return Err("State revision is invalid.".to_string());
+            }
+        }
+        require_state_capability(&self.core, session_id)?;
+        let runtime = self.runtime.lock().await;
+        let control = runtime
+            .running
+            .as_ref()
+            .map(|running| running.control.clone())
+            .ok_or_else(|| "The local server is not running.".to_string())?;
+        drop(runtime);
+        let result = control
+            .request_state_edit(
+                session_id,
+                store_id.to_string(),
+                path.to_string(),
+                value,
+                expected_revision,
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if result.ok {
+            if let Some(storage) = &self.storage {
+                let _ = storage.flush().await;
+            }
+        }
+        Ok(result)
+    }
+
     pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
         let storage = self.require_storage()?;
         storage
@@ -590,6 +740,7 @@ impl ServerManager {
             let mut pending_logs: Vec<LogPreview> = Vec::new();
             let mut lost_logs: u64 = 0;
             let mut pending_network_events: u64 = 0;
+            let mut pending_state_events: u64 = 0;
             let mut status_dirty = false;
             let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
@@ -610,6 +761,11 @@ impl ServerManager {
                             Ok(reactocrown_core::CoreEvent::Network) => {
                                 pending_network_events =
                                     pending_network_events.saturating_add(1).min(1_000_000);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::State) => {
+                                pending_state_events =
+                                    pending_state_events.saturating_add(1).min(1_000_000);
                                 status_dirty = true;
                             }
                             Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
@@ -649,6 +805,13 @@ impl ServerManager {
                             let events = pending_network_events;
                             pending_network_events = 0;
                             if channel.send(LiveUpdate::Network { events }).is_err() {
+                                break;
+                            }
+                        }
+                        if pending_state_events > 0 {
+                            let events = pending_state_events;
+                            pending_state_events = 0;
+                            if channel.send(LiveUpdate::State { events }).is_err() {
                                 break;
                             }
                         }
@@ -726,6 +889,46 @@ pub async fn rename_device(
     manager: tauri::State<'_, Arc<ServerManager>>,
 ) -> Result<ServerStatus, String> {
     manager.set_device_alias(&identity_key, alias).await
+}
+
+#[tauri::command]
+pub async fn list_state_stores(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<StateStoreSummary>, String> {
+    manager.list_state_stores(&session_id).await
+}
+
+#[tauri::command]
+pub async fn get_state_store_detail(
+    session_id: String,
+    store_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<StateStoreDetail>, String> {
+    manager.get_state_store_detail(&session_id, &store_id).await
+}
+
+#[tauri::command]
+pub async fn request_state_resync(
+    session_id: String,
+    store_id: Option<String>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<(), String> {
+    manager.request_state_resync(&session_id, store_id).await
+}
+
+#[tauri::command]
+pub async fn edit_state(
+    session_id: String,
+    store_id: String,
+    path: String,
+    value: serde_json::Value,
+    expected_revision: Option<u64>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<StateEditResultPayload, String> {
+    manager
+        .edit_state(&session_id, &store_id, &path, value, expected_revision)
+        .await
 }
 
 #[tauri::command]
@@ -1471,5 +1674,133 @@ mod tests {
             .set_device_alias("", Some("Invalid".to_string()))
             .await
             .is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exposes_state_commands_and_rejects_edits_for_non_live_sessions() {
+        use reactocrown_protocol::{
+            ClientMetadata, Event, EventBatchPayload, StateSnapshotPayload,
+        };
+        use reactocrown_storage::StorageConfig;
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let manager = ServerManager::with_storage(Some(storage.clone()), None);
+        let (session_id, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("State Pixel".to_string()),
+                    device_id: Some("state-device".to_string()),
+                    app_name: Some("State Playground".to_string()),
+                    app_version: Some("0.1.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs, Capability::State],
+            )
+            .expect("register state session");
+        manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::StateSnapshot {
+                        id: "evt-manager-state-1".to_string(),
+                        timestamp: now_ms(),
+                        payload: StateSnapshotPayload {
+                            store_id: "manager-store".to_string(),
+                            name: "Manager Store".to_string(),
+                            revision: 1,
+                            snapshot: serde_json::json!({
+                                "profile": { "displayName": "Manager", "password": "secret" }
+                            }),
+                            editable: true,
+                            allowed_paths: Some(vec!["profile.displayName".to_string()]),
+                            truncated: None,
+                        },
+                    }],
+                },
+            )
+            .expect("ingest state snapshot");
+        storage.flush().await.expect("flush state");
+
+        let stores = manager
+            .list_state_stores(&session_id)
+            .await
+            .expect("list state stores");
+        assert_eq!(stores.len(), 1);
+        assert_eq!(stores[0].store_id, "manager-store");
+        let detail = manager
+            .get_state_store_detail(&session_id, "manager-store")
+            .await
+            .expect("detail")
+            .expect("stored state");
+        assert_eq!(detail.snapshot["profile"]["password"], "[redacted]");
+
+        // Validation failures are safe errors, never raw SQL/file access.
+        assert!(manager
+            .edit_state(
+                &session_id,
+                "manager-store",
+                "profile.displayName",
+                serde_json::json!({ "bad": true }),
+                Some(1)
+            )
+            .await
+            .is_err());
+        assert!(manager
+            .edit_state(
+                &session_id,
+                "manager-store",
+                "bad
+path",
+                serde_json::json!("x"),
+                Some(1)
+            )
+            .await
+            .is_err());
+        // No embedded server is running here, so live-only actions fail visibly.
+        assert!(manager
+            .request_state_resync(&session_id, Some("manager-store".to_string()))
+            .await
+            .is_err());
+        assert!(manager
+            .edit_state(
+                &session_id,
+                "manager-store",
+                "profile.displayName",
+                serde_json::json!("New"),
+                Some(1)
+            )
+            .await
+            .is_err());
+
+        let (logs_only, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Logs Pixel".to_string()),
+                    device_id: Some("state-device-logs-only".to_string()),
+                    app_name: Some("Logs Playground".to_string()),
+                    app_version: Some("0.1.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only session");
+        let error = manager
+            .request_state_resync(&logs_only, None)
+            .await
+            .expect_err("capability check");
+        assert!(error.contains("state inspection capability"));
     }
 }

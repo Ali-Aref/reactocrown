@@ -2,9 +2,12 @@ import type {
   Capability,
   ClientMetadata,
   DeviceInfoPayload,
+  JsonValue,
   LogEntryPayload,
   LogLevel,
   RejectionCode,
+  StateSnapshotPayload,
+  StateUpdatePayload,
 } from "@reactocrown/protocol";
 
 export type ConnectionState =
@@ -140,6 +143,33 @@ export interface LogEntryInput {
   stack?: string;
 }
 
+export const EXTENSION_ACTION_TYPES = ["state.edit", "state.resync"] as const;
+export type ExtensionActionType = (typeof EXTENSION_ACTION_TYPES)[number];
+
+export interface StateEditActionPayload {
+  requestId: string;
+  storeId: string;
+  path: string;
+  value: JsonValue;
+  expectedRevision?: number;
+}
+
+export interface StateResyncActionPayload {
+  requestId: string;
+  storeId?: string;
+}
+
+export interface ExtensionActionPayloadMap {
+  "state.edit": StateEditActionPayload;
+  "state.resync": StateResyncActionPayload;
+}
+
+export type ExtensionActionRequest =
+  | { type: "state.edit"; payload: StateEditActionPayload }
+  | { type: "state.resync"; payload: StateResyncActionPayload };
+
+export type ExtensionActionOutcome = { ok: true; revision?: number } | { ok: false; error: string };
+
 export interface ExtensionContext {
   readonly clientInfo: ClientMetadata;
   readonly capabilities: readonly Capability[];
@@ -151,17 +181,31 @@ export interface ExtensionContext {
 
 export type PublishableEvent =
   | { type: "log.entry"; payload: LogEntryPayload }
-  | { type: "device.info"; payload: DeviceInfoPayload };
+  | { type: "device.info"; payload: DeviceInfoPayload }
+  | { type: "state.snapshot"; payload: StateSnapshotPayload }
+  | { type: "state.update"; payload: StateUpdatePayload };
 
 export interface ReactoCrownExtension {
   /** Unique extension name used to prevent duplicate registration. */
   name: string;
   /** Capabilities this extension contributes to the handshake. */
   capabilities?: Capability[];
+  /**
+   * Allowlisted server-initiated action types handled by this extension.
+   * Unknown action types or duplicate action ownership are rejected.
+   */
+  actions?: ExtensionActionType[];
   /** Starts publishing/subscribing. May return a teardown function. */
   start?(context: ExtensionContext): void | (() => void) | Promise<void | (() => void)>;
   /** Alternative teardown hook used when start() does not return one. */
   stop?(): void | Promise<void>;
+  /** Called when a connection is established (including reconnects). */
+  onConnect?(context: ExtensionContext): void;
+  /** Handles allowlisted server actions without arbitrary code execution. */
+  handleAction?(
+    action: ExtensionActionRequest,
+    context: ExtensionContext,
+  ): ExtensionActionOutcome | Promise<ExtensionActionOutcome>;
 }
 
 export interface ReactoCrownClient {

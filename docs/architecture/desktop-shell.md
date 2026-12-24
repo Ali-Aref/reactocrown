@@ -1,4 +1,4 @@
-# Desktop shell architecture (through Sprint 05)
+# Desktop shell architecture (through Sprint 06)
 
 ## Runtime shape
 
@@ -13,6 +13,8 @@ Tauri window (native OS WebView)
               ├── get_server_status / start_server / stop_server /
               │   rotate_pairing_token / disconnect_device / rename_device /
               │   subscribe_live / get_session_overview
+              ├── list_state_stores / get_state_store_detail /
+              │   request_state_resync / edit_state
               └── list_log_sessions / query_logs / get_log_detail /
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
@@ -147,6 +149,64 @@ preferences store). It supports:
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
 
+## Sprint 06 State inspector and extension boundaries
+
+- **Core extension contract (`packages/core`):** typed registration validates
+  unique name/capabilities/actions, requires `handleAction` for declared
+  actions and prevents two active extensions owning the same action. Start
+  teardown is idempotent, isolated, Fast Refresh safe (late async start
+  teardown still runs) and an old unregister cannot remove a newer
+  registration with the same name. `onConnect` runs on each welcome; actions
+  are dispatched only to an owning extension; state publication is sanitized
+  and bounded before enqueue. Disabled mode remains inert.
+- **`@reactocrown/zustand` (`packages/zustand`):** Zustand is a compatible
+  peer dependency (`>=4.5 <6`, workspace tests 5.1.1). Registers named stores
+  with public `getState`/`subscribe`/optional `setState`; captures bounded
+  redacted snapshots, masks configured sensitive paths, coalesces rapid
+  updates into path diffs (falling back to replacement snapshots when bounds
+  are exceeded), tracks revisions, publishes fresh snapshots on connect/resync,
+  and applies only explicitly enabled+allowlisted primitive edits that pass
+  type/sensitive-path/revision/custom validation. Teardown unsubscribes all
+  stores.
+- **Protocol v1 additive state messages/events:** `state.snapshot`,
+  `state.update`, `control.state_resync`, `control.state_edit` and
+  `control.state_edit_result`; schemas/fixtures and Rust/TS validators updated
+  in lockstep. Server correlates pending edits (cap 32, 5 s timeout, no retry,
+  dropped on disconnect) and state events require the `state` capability. See
+  [state-inspector.md](state-inspector.md) and
+  [protocol.md](protocol.md).
+- **Storage migration 4 (`crates/storage/src/state.rs`):**
+  `state_stores` holds the current bounded snapshot/allowlist/revision/resync
+  flag per session+store; `state_changes` holds bounded previous/current diff
+  history (default 200 changes/store, latest 100 returned). Snapshots ≤48 KiB
+  default, values ≤8 KiB, stores ≤64/session. Second-pass redaction includes
+  sensitive keys, sensitive path segments and literal secrets; duplicate/stale
+  revisions are ignored, gaps set `resync_required` without corrupting the
+  current snapshot, snapshots clear gaps. Existing v1–v3 databases migrate in
+  place and retention cascades delete state rows.
+- **Tauri IPC and live bridge (`server_manager.rs`):** typed
+  `list_state_stores`, `get_state_store_detail`, `request_state_resync`,
+  `edit_state`; live-only actions validate identifiers/path/primitive value and
+  require a connected session with the `state` capability. Successful edits
+  flush the SQLite worker before returning. `LiveUpdate` adds coalesced
+  `{ kind: "state", events }` count triggers only (never snapshot payloads);
+  `connection-store.ts` tracks `receivedStateEvents`/`liveStateRevision`.
+- **State UI (`features/state/`):** `/state` is a complete separate route with
+  searchable store list, lazy typed tree, search by property name, expand/
+  collapse all, change highlighting, copy state/path/value, resizable right/
+  bottom detail inspector with previous/current diffs, automatic one-shot
+  resync on detected revision gaps, confirmed allowlisted edits, and honest
+  loading/error/empty/unsupported/history/demo states. Demo fixtures are
+  fictional and isolated under `features/demo/demo-state.ts`. Device/session
+  switches reset local selection and release session-scoped state caches.
+- **Playground:** `apps/playground/src/stores.ts` registers Cart Store
+  (read-only) and Profile Store (edits enabled only for `profile.displayName`)
+  with synthetic secrets, nested objects, rapid-update/coalescing and
+  sensitive-rotation controls; teardown runs on client replacement/unmount.
+- **Still later sprint scope:** storage/queries/navigation/commands inspectors
+  (07–10), Sessions library/import (11), configurable settings/privacy/LAN
+  controls (12) and packaging/benchmarks (13).
+
 ## Sprint 05 multi-device and Overview boundaries
 
 - **Core identity:** each registered session carries a bounded stable
@@ -182,9 +242,10 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   provides 1–10 deterministic protocol clients with distinct identities/logs/
   network events; playground has Instance A/B profile metadata for two device
   instances. See [devices-overview.md](devices-overview.md).
-- Still later sprint scope: state/storage/queries/navigation/commands
-  inspectors (06–10), full Sessions library/import/rename (11), settings/
-  privacy/LAN controls (12), packaging/benchmarks (13).
+- Still later sprint scope after Sprint 05: state/storage/queries/navigation/
+  commands inspectors (06–10), full Sessions library/import/rename (11),
+  settings/privacy/LAN controls (12), packaging/benchmarks (13). Sprint 06 now
+  implements the State inspector and extension lifecycle above.
 
 ## Sprint 04 network capture boundaries
 
@@ -220,9 +281,10 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   loopback `127.0.0.1:7070` endpoints and fictional data for manual/playground
   testing. The playground adds an explicit body-capture opt-in toggle and a
   Network lab using real fetch/XHR/Axios requests.
-- Still later sprint scope: multi-device switching/Overview, state/storage/
-  queries/navigation/commands, full Sessions library/import, settings/privacy/
-  LAN controls and packaging/benchmarks.
+- Still later sprint scope after Sprint 04: multi-device switching/Overview
+  (delivered in Sprint 05), state/storage/queries/navigation/commands (state
+  delivered in Sprint 06), full Sessions library/import, settings/privacy/LAN
+  controls and packaging/benchmarks.
 
 ## Sprint 03 persistent logs boundaries
 

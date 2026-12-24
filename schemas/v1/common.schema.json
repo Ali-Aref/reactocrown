@@ -26,12 +26,27 @@
     "jsonValue": {
       "description": "Bounded JSON value; depth (max 8) and serialized size are enforced by the validators.",
       "oneOf": [
-        { "type": "null" },
-        { "type": "boolean" },
-        { "type": "number" },
-        { "type": "string", "maxLength": 8192 },
-        { "type": "array", "maxItems": 50 },
-        { "type": "object", "maxProperties": 50 }
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 8192
+        },
+        {
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "type": "object",
+          "maxProperties": 50
+        }
       ]
     },
     "rejectionCode": {
@@ -52,15 +67,51 @@
       "additionalProperties": false,
       "required": ["name", "version"],
       "properties": {
-        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "version": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "platform": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "deviceName": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "appName": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "appVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "osVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "osVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "runtimeVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       }
     },
     "logEntryPayload": {
@@ -68,23 +119,67 @@
       "additionalProperties": false,
       "required": ["level", "message"],
       "properties": {
-        "level": { "$ref": "#/$defs/logLevel" },
-        "message": { "type": "string", "minLength": 1, "maxLength": 8192 },
-        "source": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "args": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/jsonValue" } },
-        "stack": { "type": "string", "minLength": 1, "maxLength": 8192 }
+        "level": {
+          "$ref": "#/$defs/logLevel"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/jsonValue"
+          }
+        },
+        "stack": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
       }
     },
     "deviceInfoPayload": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "appName": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "appVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "platform": { "type": "string", "minLength": 1, "maxLength": 32 },
-        "deviceName": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "osVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "appVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "osVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "runtimeVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       }
     },
     "httpMethod": {
@@ -102,7 +197,10 @@
     "headerMap": {
       "type": "object",
       "maxProperties": 64,
-      "additionalProperties": { "type": "string", "maxLength": 2048 }
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 2048
+      }
     },
     "networkBody": {
       "type": "object",
@@ -112,27 +210,68 @@
         "value": {
           "description": "Bounded JSON/string body; depth (max 8) and serialized event size are enforced by validators.",
           "oneOf": [
-            { "type": "null" },
-            { "type": "boolean" },
-            { "type": "number" },
-            { "type": "string", "maxLength": 32768 },
-            { "type": "array", "maxItems": 50 },
-            { "type": "object", "maxProperties": 50 }
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "maxLength": 32768
+            },
+            {
+              "type": "array",
+              "maxItems": 50
+            },
+            {
+              "type": "object",
+              "maxProperties": 50
+            }
           ]
         },
-        "bytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
-        "truncated": { "type": "boolean" }
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "truncated": {
+          "type": "boolean"
+        }
       }
     },
     "networkTiming": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "dnsMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "connectMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "tlsMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "waitingMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "downloadMs": { "type": "integer", "minimum": 0, "maximum": 3600000 }
+        "dnsMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "connectMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "tlsMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "waitingMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "downloadMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        }
       }
     },
     "networkStartPayload": {
@@ -140,14 +279,34 @@
       "additionalProperties": false,
       "required": ["requestId", "method", "url", "transport"],
       "properties": {
-        "requestId": { "$ref": "#/$defs/id" },
-        "method": { "$ref": "#/$defs/httpMethod" },
-        "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "transport": { "$ref": "#/$defs/networkTransport" },
-        "requestHeaders": { "$ref": "#/$defs/headerMap" },
-        "requestBody": { "$ref": "#/$defs/networkBody" },
-        "requestBodyOmitted": { "$ref": "#/$defs/networkBodyOmittedReason" },
-        "requestSizeBytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 }
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "$ref": "#/$defs/httpMethod"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "transport": {
+          "$ref": "#/$defs/networkTransport"
+        },
+        "requestHeaders": {
+          "$ref": "#/$defs/headerMap"
+        },
+        "requestBody": {
+          "$ref": "#/$defs/networkBody"
+        },
+        "requestBodyOmitted": {
+          "$ref": "#/$defs/networkBodyOmittedReason"
+        },
+        "requestSizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        }
       }
     },
     "networkCompletePayload": {
@@ -155,16 +314,46 @@
       "additionalProperties": false,
       "required": ["requestId", "status", "durationMs"],
       "properties": {
-        "requestId": { "$ref": "#/$defs/id" },
-        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
-        "statusText": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "durationMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "responseHeaders": { "$ref": "#/$defs/headerMap" },
-        "responseBody": { "$ref": "#/$defs/networkBody" },
-        "responseBodyOmitted": { "$ref": "#/$defs/networkBodyOmittedReason" },
-        "requestSizeBytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
-        "responseSizeBytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
-        "timing": { "$ref": "#/$defs/networkTiming" }
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "statusText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "responseHeaders": {
+          "$ref": "#/$defs/headerMap"
+        },
+        "responseBody": {
+          "$ref": "#/$defs/networkBody"
+        },
+        "responseBodyOmitted": {
+          "$ref": "#/$defs/networkBodyOmittedReason"
+        },
+        "requestSizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "responseSizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "timing": {
+          "$ref": "#/$defs/networkTiming"
+        }
       }
     },
     "networkFailurePayload": {
@@ -172,10 +361,22 @@
       "additionalProperties": false,
       "required": ["requestId", "errorMessage"],
       "properties": {
-        "requestId": { "$ref": "#/$defs/id" },
-        "durationMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "errorMessage": { "type": "string", "minLength": 1, "maxLength": 512 },
-        "timedOut": { "type": "boolean" }
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "errorMessage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "timedOut": {
+          "type": "boolean"
+        }
       }
     },
     "networkCancelPayload": {
@@ -183,23 +384,41 @@
       "additionalProperties": false,
       "required": ["requestId"],
       "properties": {
-        "requestId": { "$ref": "#/$defs/id" },
-        "durationMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
-        "reason": { "type": "string", "minLength": 1, "maxLength": 256 }
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
       }
     },
     "event": {
-      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry, device.info and network lifecycle events. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
+      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry, device.info, network lifecycle and state snapshot/update events. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
       "oneOf": [
         {
           "type": "object",
           "additionalProperties": false,
           "required": ["id", "type", "timestamp", "payload"],
           "properties": {
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "const": "log.entry" },
-            "timestamp": { "$ref": "#/$defs/timestamp" },
-            "payload": { "$ref": "#/$defs/logEntryPayload" }
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "log.entry"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/logEntryPayload"
+            }
           }
         },
         {
@@ -207,10 +426,18 @@
           "additionalProperties": false,
           "required": ["id", "type", "timestamp", "payload"],
           "properties": {
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "const": "device.info" },
-            "timestamp": { "$ref": "#/$defs/timestamp" },
-            "payload": { "$ref": "#/$defs/deviceInfoPayload" }
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "device.info"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/deviceInfoPayload"
+            }
           }
         },
         {
@@ -218,10 +445,18 @@
           "additionalProperties": false,
           "required": ["id", "type", "timestamp", "payload"],
           "properties": {
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "const": "network.start" },
-            "timestamp": { "$ref": "#/$defs/timestamp" },
-            "payload": { "$ref": "#/$defs/networkStartPayload" }
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.start"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkStartPayload"
+            }
           }
         },
         {
@@ -229,10 +464,18 @@
           "additionalProperties": false,
           "required": ["id", "type", "timestamp", "payload"],
           "properties": {
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "const": "network.complete" },
-            "timestamp": { "$ref": "#/$defs/timestamp" },
-            "payload": { "$ref": "#/$defs/networkCompletePayload" }
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.complete"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkCompletePayload"
+            }
           }
         },
         {
@@ -240,10 +483,18 @@
           "additionalProperties": false,
           "required": ["id", "type", "timestamp", "payload"],
           "properties": {
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "const": "network.failure" },
-            "timestamp": { "$ref": "#/$defs/timestamp" },
-            "payload": { "$ref": "#/$defs/networkFailurePayload" }
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.failure"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkFailurePayload"
+            }
           }
         },
         {
@@ -251,13 +502,249 @@
           "additionalProperties": false,
           "required": ["id", "type", "timestamp", "payload"],
           "properties": {
-            "id": { "$ref": "#/$defs/id" },
-            "type": { "const": "network.cancel" },
-            "timestamp": { "$ref": "#/$defs/timestamp" },
-            "payload": { "$ref": "#/$defs/networkCancelPayload" }
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.cancel"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkCancelPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "state.snapshot"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/stateSnapshotPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "state.update"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/stateUpdatePayload"
+            }
           }
         }
       ]
+    },
+    "stateJsonValue": {
+      "description": "Bounded JSON value captured from application state; strings max 4096 chars, containers max 50 items, depth max 8 enforced by validators.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 4096
+        },
+        {
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "type": "object",
+          "maxProperties": 50
+        }
+      ]
+    },
+    "statePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "stateChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/statePath"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["set", "delete"]
+        },
+        "previous": {
+          "$ref": "#/$defs/stateJsonValue"
+        },
+        "value": {
+          "$ref": "#/$defs/stateJsonValue"
+        }
+      }
+    },
+    "stateSnapshotPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["storeId", "name", "revision", "snapshot"],
+      "properties": {
+        "storeId": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "snapshot": {
+          "$ref": "#/$defs/stateJsonValue"
+        },
+        "editable": {
+          "type": "boolean"
+        },
+        "allowedPaths": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/statePath"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "stateUpdatePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["storeId", "revision", "changes"],
+      "properties": {
+        "storeId": {
+          "$ref": "#/$defs/id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/stateChange"
+          }
+        }
+      }
+    },
+    "stateEditPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "storeId", "path", "value"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "storeId": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "$ref": "#/$defs/statePath"
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "maxLength": 1024
+            }
+          ]
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "stateResyncPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "storeId": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "stateEditResultPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "storeId", "path", "ok"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "storeId": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "$ref": "#/$defs/statePath"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
     }
   }
 }

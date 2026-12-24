@@ -16,13 +16,15 @@
     "@reactocrown/core": "workspace:*",
     "@reactocrown/protocol": "workspace:*",
     "@reactocrown/react-native": "workspace:*",
+    "@reactocrown/zustand": "workspace:*",
     "axios": "1.7.9",
     "expo": "~58.1.5",
     "expo-dev-client": "~58.0.23",
     "expo-device": "~58.0.5",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
-    "react-native": "0.88.2"
+    "react-native": "0.88.2",
+    "zustand": "5.1.1"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",

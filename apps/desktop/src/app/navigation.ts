@@ -84,7 +84,6 @@ export const ROUTES: readonly RouteMeta[] = [
     label: "State",
     group: "Inspectors",
     icon: Braces,
-    upcomingSprint: 6,
     summary:
       "Inspect registered Zustand stores, changed values and diffs, with explicitly enabled edits.",
   },

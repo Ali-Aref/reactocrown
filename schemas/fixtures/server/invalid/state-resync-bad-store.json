@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "control.state_resync",
+  "id": "resync-bad-1",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "resync-bad-1",
+    "storeId": "bad store id!"
+  }
+}

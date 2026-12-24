@@ -107,6 +107,21 @@ describe("ReactoCrown app integration", () => {
     expect(screen.queryByTestId("network-table")).not.toBeInTheDocument();
   });
 
+  it("opens the complete State inspector route with the fictional demo fixture", async () => {
+    const user = userEvent.setup();
+    await renderDemoApp();
+    const sidebar = screen.getByRole("complementary", { name: "Primary navigation" });
+    await user.click(within(sidebar).getByRole("link", { name: /^State/ }));
+    await screen.findByRole("heading", { name: "State", level: 1 });
+    expect(screen.getByTestId("state-inspector")).toBeInTheDocument();
+    expect(screen.getAllByText(/Demo fixture/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/not-yet-implemented/i)).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: /^State/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   it("opens the device dialog and switches workspaces without losing the persisted workspace", async () => {
     const user = userEvent.setup();
     await renderDemoApp();

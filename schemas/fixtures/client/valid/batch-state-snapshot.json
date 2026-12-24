@@ -1,0 +1,30 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-state-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-state-snap-1",
+        "type": "state.snapshot",
+        "timestamp": 1766500000000,
+        "payload": {
+          "storeId": "cart-store",
+          "name": "Cart Store",
+          "revision": 1,
+          "snapshot": {
+            "items": [{ "sku": "demo-1", "quantity": 2 }],
+            "total": 24.5,
+            "password": "[redacted]",
+            "checkout": { "step": "cart", "coupon": null }
+          },
+          "editable": true,
+          "allowedPaths": ["items.0.quantity", "checkout.step"],
+          "truncated": false
+        }
+      }
+    ]
+  }
+}

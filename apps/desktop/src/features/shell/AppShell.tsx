@@ -8,6 +8,7 @@ import { NetworkPage } from "@/features/network/NetworkPage";
 import { OverviewPage } from "@/features/overview/OverviewPage";
 import { CommandPalette } from "@/features/palette/CommandPalette";
 import { SettingsPage } from "@/features/settings/SettingsPage";
+import { StatePage } from "@/features/state/StatePage";
 import { Sidebar } from "@/features/shell/Sidebar";
 import { StatusBar } from "@/features/shell/StatusBar";
 import { TitleBar } from "@/features/shell/TitleBar";
@@ -15,14 +16,7 @@ import { useKeyboardShortcuts } from "@/features/shell/use-keyboard-shortcuts";
 import { UpcomingPage } from "@/features/upcoming/UpcomingPage";
 import { WelcomePage } from "@/features/welcome/WelcomePage";
 
-const UPCOMING_ROUTE_IDS = new Set([
-  "state",
-  "storage",
-  "queries",
-  "navigation",
-  "commands",
-  "sessions",
-]);
+const UPCOMING_ROUTE_IDS = new Set(["storage", "queries", "navigation", "commands", "sessions"]);
 
 function RouteContent() {
   const route = useRouteStore((state) => state.route);
@@ -38,6 +32,9 @@ function RouteContent() {
   }
   if (route === "network-requests") {
     return <NetworkPage />;
+  }
+  if (route === "state") {
+    return <StatePage />;
   }
   if (route === "settings") {
     return <SettingsPage />;

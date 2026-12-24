@@ -22,6 +22,12 @@ import {
   isEntryGuarded,
   type PlaygroundDeviceProfile,
 } from "./src/crown";
+import {
+  burstCartSequence,
+  createPlaygroundStateExtension,
+  useCartStore,
+  useProfileStore,
+} from "./src/stores";
 
 const C = {
   bg: "#0C1219",
@@ -122,9 +128,11 @@ export default function App() {
   const [deviceProfile, setDeviceProfile] = useState<PlaygroundDeviceProfile>("a");
   const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
   const [networkMessage, setNetworkMessage] = useState<string | null>(null);
+  const [stateMessage, setStateMessage] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const clientRef = useRef<ReactoCrownClient | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
+  const stateTeardownRef = useRef<(() => void) | null>(null);
   const burstCancelRef = useRef(false);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const labSequenceRef = useRef(0);
@@ -140,6 +148,12 @@ export default function App() {
       }
       unsubscribeRef.current?.();
       unsubscribeRef.current = null;
+      try {
+        stateTeardownRef.current?.();
+      } catch {
+        // Extension teardown already isolates failures; keep unmount safe.
+      }
+      stateTeardownRef.current = null;
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
@@ -163,12 +177,22 @@ export default function App() {
       return;
     }
     try {
+      try {
+        stateTeardownRef.current?.();
+      } catch {
+        // Isolated teardown of the previous client's extension.
+      }
+      stateTeardownRef.current = null;
       const client = configureClient({
         url: serverUrl,
         token: trimmedToken,
         captureNetworkBodies: captureBodies,
         deviceProfile,
       });
+      // Register the first-party Zustand state extension before connecting so
+      // the handshake advertises the `state` capability and initial snapshots
+      // are queued immediately.
+      stateTeardownRef.current = client.use(createPlaygroundStateExtension());
       unsubscribeRef.current?.();
       clientRef.current = client;
       setConfigured(true);
@@ -353,6 +377,16 @@ export default function App() {
       burstTimerRef.current = null;
     }
     setBurst(null);
+  };
+
+  const mutatePlaygroundState = (mutate: () => void, detail: string) => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    mutate();
+    setStateMessage(detail);
+    void client.flush();
   };
 
   const reportNetwork = (label: string, detail: string) => {
@@ -815,6 +849,147 @@ export default function App() {
 
         <View style={styles.card}>
           <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>State lab · Sprint 06</Text>
+            <Badge label="ZUSTAND" color={C.primary} background={C.primaryMuted} />
+          </View>
+          <Text style={styles.bodyText}>
+            Two real Zustand stores register through{" "}
+            <Text style={styles.inlineCode}>@reactocrown/zustand</Text> when the client is created.
+            Cart Store is read-only by default. Profile Store explicitly allows edits only to{" "}
+            <Text style={styles.inlineCode}>profile.displayName</Text>. Fake password, session and
+            token fields are masked before transmission and storage.
+          </Text>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="state-cart-item-button"
+              accessibilityRole="button"
+              onPress={() =>
+                mutatePlaygroundState(
+                  () => useCartStore.getState().incrementFirstItem(),
+                  "Cart Store · increment nested item quantity and total",
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Update nested item</Text>
+            </Pressable>
+            <Pressable
+              testID="state-cart-step-button"
+              accessibilityRole="button"
+              onPress={() =>
+                mutatePlaygroundState(
+                  () => useCartStore.getState().cycleStep(),
+                  "Cart Store · cycle checkout step",
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Cycle step</Text>
+            </Pressable>
+            <Pressable
+              testID="state-sequence-button"
+              accessibilityRole="button"
+              onPress={() =>
+                mutatePlaygroundState(
+                  () => burstCartSequence(25),
+                  "Cart Store · 25 rapid synchronous updates coalesced into one revision",
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Burst 25 updates</Text>
+            </Pressable>
+            <Pressable
+              testID="state-sensitive-button"
+              accessibilityRole="button"
+              onPress={() =>
+                mutatePlaygroundState(() => {
+                  useCartStore.getState().rotateSensitive();
+                  useProfileStore.getState().rotateToken();
+                }, "Rotated fake sensitive fields (must remain masked in ReactoCrown)")
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Rotate fake secrets</Text>
+            </Pressable>
+            <Pressable
+              testID="state-profile-name-button"
+              accessibilityRole="button"
+              onPress={() =>
+                mutatePlaygroundState(
+                  () => useProfileStore.getState().rotateDisplayName(),
+                  "Profile Store · update profile.displayName",
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Update profile name</Text>
+            </Pressable>
+            <Pressable
+              testID="state-profile-flag-button"
+              accessibilityRole="button"
+              onPress={() =>
+                mutatePlaygroundState(
+                  () => useProfileStore.getState().toggleExperimentalSync(),
+                  "Profile Store · toggle flags.experimentalSync",
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Toggle flag</Text>
+            </Pressable>
+          </View>
+          {stateMessage ? (
+            <Text testID="state-status" style={styles.helperText}>
+              {stateMessage}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              Open State in ReactoCrown to inspect structured values, changed paths and
+              previous/current diffs. Enable edits only on Profile Store&apos;s allowlisted path and
+              confirm the dialog; blank or blocked values fail safely.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Network lab · Sprint 04</Text>
             <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
           </View>
@@ -1045,7 +1220,8 @@ export default function App() {
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
-            <Row label="Capabilities" value="logs, network" />
+            <Row label="Capabilities" value="logs, network, state" />
+            <Row label="Zustand stores" value="playground-cart · playground-profile" />
             <Row
               label="Instance"
               value={`Instance ${deviceProfile.toUpperCase()} · playground-instance-${deviceProfile}`}
@@ -1072,7 +1248,9 @@ export default function App() {
             {"\n"}
             5. For Network Requests: run pnpm dev:fixtures, adb reverse tcp:7070 tcp:7070, then use
             the Network lab. Requests are captured while connected; disconnect restores fetch and
-            XMLHttpRequest.
+            XMLHttpRequest.{"\n"}
+            6. For State: open State in ReactoCrown to inspect Cart Store and Profile Store, then
+            use the State lab controls below. Confirm profile.displayName is validated before edit.
           </Text>
         </View>
 

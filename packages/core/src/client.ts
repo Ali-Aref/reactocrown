@@ -1,8 +1,14 @@
 import {
   CAPABILITIES,
   MAX_BATCH_BYTES,
+  MAX_EVENT_BYTES,
   MAX_EVENTS_PER_BATCH,
   MAX_FRAME_BYTES,
+  MAX_STATE_ALLOWED_PATHS,
+  MAX_STATE_CHANGES,
+  MAX_STATE_NAME_CHARS,
+  MAX_STATE_PATH_CHARS,
+  MAX_STATE_STRING_CHARS,
   PROTOCOL_VERSION,
   parseServerMessage,
   serializeClientMessage,
@@ -12,10 +18,15 @@ import {
   type ClientMetadata,
   type DeviceInfoPayload,
   type Event,
+  type JsonValue,
   type LogEntryPayload,
   type LogLevel,
   type RejectionCode,
   type ServerMessage,
+  type StateChange,
+  type StateEditResultPayload,
+  type StateSnapshotPayload,
+  type StateUpdatePayload,
 } from "@reactocrown/protocol";
 import {
   consoleArgsToLog,
@@ -31,18 +42,21 @@ import {
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
 import { defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
-import type {
-  BatchConfig,
-  ExtensionContext,
-  LogEntryInput,
-  QueueConfig,
-  ReactoCrownClient,
-  ReactoCrownConfig,
-  ReactoCrownExtension,
-  ReactoCrownStatus,
-  ReconnectConfig,
-  ServerNegotiation,
-  Transport,
+import {
+  EXTENSION_ACTION_TYPES,
+  type BatchConfig,
+  type ExtensionActionOutcome,
+  type ExtensionActionRequest,
+  type ExtensionContext,
+  type LogEntryInput,
+  type QueueConfig,
+  type ReactoCrownClient,
+  type ReactoCrownConfig,
+  type ReactoCrownExtension,
+  type ReactoCrownStatus,
+  type ReconnectConfig,
+  type ServerNegotiation,
+  type Transport,
 } from "./types";
 
 const CORE_VERSION = "0.1.0";
@@ -81,8 +95,58 @@ interface Deferred<T> {
 
 interface ExtensionRecord {
   extension: ReactoCrownExtension;
+  context: ExtensionContext;
   teardown?: (() => void) | void;
   stopped: boolean;
+}
+
+const STATE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
+const MAX_STATE_SNAPSHOT_BYTES = 24 * 1024;
+const MAX_STATE_VALUE_BYTES = 8 * 1024;
+const TRUNCATION_MARKER_CHARS = Array.from("…[truncated]").length;
+
+function boundedStateText(value: string, maxChars: number): string {
+  const limit = Math.max(1, maxChars - TRUNCATION_MARKER_CHARS);
+  return truncateChars(value, limit);
+}
+
+function isValidStateId(value: unknown): value is string {
+  return typeof value === "string" && STATE_ID_PATTERN.test(value);
+}
+
+function isValidStateRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+function isControlChar(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return code <= 0x1f || code === 0x7f;
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (const char of value) {
+    if (isControlChar(char)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeSingleLine(value: string): string {
+  return Array.from(value, (char) => (isControlChar(char) ? " " : char)).join("");
+}
+
+function isValidStatePath(value: string): boolean {
+  const length = Array.from(value).length;
+  return length >= 1 && length <= MAX_STATE_PATH_CHARS && !hasControlCharacter(value);
+}
+
+function isThenable<T>(value: unknown): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
 }
 
 function deferred<T>(): Deferred<T> {
@@ -442,23 +506,128 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   function buildEvent(type: "log.entry", payload: LogEntryPayload): Event;
   function buildEvent(type: "device.info", payload: DeviceInfoPayload): Event;
+  function buildEvent(type: "state.snapshot", payload: StateSnapshotPayload): Event;
+  function buildEvent(type: "state.update", payload: StateUpdatePayload): Event;
   function buildEvent(
-    type: "log.entry" | "device.info",
-    payload: LogEntryPayload | DeviceInfoPayload,
+    type: "log.entry" | "device.info" | "state.snapshot" | "state.update",
+    payload: LogEntryPayload | DeviceInfoPayload | StateSnapshotPayload | StateUpdatePayload,
   ): Event {
-    if (type === "log.entry") {
-      return {
-        id: nextId("evt"),
-        type: "log.entry",
-        timestamp: now(),
-        payload: payload as LogEntryPayload,
-      };
-    }
     return {
       id: nextId("evt"),
-      type: "device.info",
+      type,
       timestamp: now(),
-      payload: payload as DeviceInfoPayload,
+      payload,
+    } as Event;
+  }
+
+  function sanitizeStateValue(
+    value: unknown,
+    maxBytes: number,
+  ): { value: JsonValue; truncated: boolean } {
+    const serialized = safeSerialize(value, {
+      redactor: resolved.redactor,
+      maxDepth: 7,
+      maxStringChars: Math.max(16, MAX_STATE_STRING_CHARS - TRUNCATION_MARKER_CHARS),
+      maxArrayItems: 49,
+      maxObjectKeys: 49,
+      maxBytes,
+    });
+    const truncated = typeof serialized === "string" && serialized.startsWith("[Object truncated");
+    return { value: serialized, truncated };
+  }
+
+  function sanitizeStateSnapshotPayload(input: StateSnapshotPayload): StateSnapshotPayload | null {
+    if (!isValidStateId(input.storeId) || !isValidStateRevision(input.revision)) {
+      return null;
+    }
+    const rawName = typeof input.name === "string" ? input.name : "";
+    const cleanedName = boundedStateText(
+      normalizeSingleLine(resolved.redactor.redactString(rawName)).trim(),
+      MAX_STATE_NAME_CHARS,
+    );
+    if (cleanedName.length === 0) {
+      return null;
+    }
+    const sanitizedSnapshot = sanitizeStateValue(input.snapshot, MAX_STATE_SNAPSHOT_BYTES);
+    const allowedPaths: string[] = [];
+    if (Array.isArray(input.allowedPaths)) {
+      for (const candidate of input.allowedPaths) {
+        if (typeof candidate !== "string") {
+          continue;
+        }
+        const cleanPath = boundedStateText(
+          resolved.redactor.redactString(candidate),
+          MAX_STATE_PATH_CHARS,
+        );
+        if (
+          isValidStatePath(cleanPath) &&
+          !allowedPaths.includes(cleanPath) &&
+          allowedPaths.length < MAX_STATE_ALLOWED_PATHS
+        ) {
+          allowedPaths.push(cleanPath);
+        }
+      }
+    }
+    const editable = Boolean(input.editable);
+    return {
+      storeId: input.storeId,
+      name: cleanedName,
+      revision: input.revision,
+      snapshot: sanitizedSnapshot.value,
+      editable,
+      ...(allowedPaths.length > 0 ? { allowedPaths } : {}),
+      truncated: Boolean(input.truncated) || sanitizedSnapshot.truncated,
+    };
+  }
+
+  function sanitizeStateUpdatePayload(input: StateUpdatePayload): StateUpdatePayload | null {
+    if (
+      !isValidStateId(input.storeId) ||
+      !isValidStateRevision(input.revision) ||
+      !Array.isArray(input.changes)
+    ) {
+      return null;
+    }
+    const changes: StateChange[] = [];
+    for (const candidate of input.changes.slice(0, MAX_STATE_CHANGES)) {
+      if (!candidate || (candidate.kind !== "set" && candidate.kind !== "delete")) {
+        continue;
+      }
+      if (typeof candidate.path !== "string") {
+        continue;
+      }
+      const path = boundedStateText(
+        resolved.redactor.redactString(candidate.path),
+        MAX_STATE_PATH_CHARS,
+      );
+      if (!isValidStatePath(path)) {
+        continue;
+      }
+      if (candidate.kind === "set") {
+        if (!("value" in candidate) || candidate.value === undefined) {
+          continue;
+        }
+        const sanitizedValue = sanitizeStateValue(candidate.value, MAX_STATE_VALUE_BYTES);
+        const change: StateChange = { path, kind: "set", value: sanitizedValue.value };
+        if (candidate.previous !== undefined) {
+          change.previous = sanitizeStateValue(candidate.previous, MAX_STATE_VALUE_BYTES).value;
+        }
+        changes.push(change);
+      } else {
+        const change: StateChange = { path, kind: "delete" };
+        if (candidate.previous !== undefined) {
+          change.previous = sanitizeStateValue(candidate.previous, MAX_STATE_VALUE_BYTES).value;
+        }
+        changes.push(change);
+      }
+    }
+    if (changes.length === 0) {
+      return null;
+    }
+    return {
+      storeId: input.storeId,
+      revision: input.revision,
+      changes,
     };
   }
 
@@ -948,6 +1117,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           reconnectDelayMs: null,
           server: negotiation,
         });
+        notifyExtensionsConnected();
         resolvePendingConnect();
         flushAvailableBatches();
         scheduleHeartbeat();
@@ -955,6 +1125,12 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       }
       case "control.ack":
       case "control.pong":
+        break;
+      case "control.state_edit":
+        dispatchExtensionAction({ type: "state.edit", payload: message.payload });
+        break;
+      case "control.state_resync":
+        dispatchExtensionAction({ type: "state.resync", payload: message.payload });
         break;
       case "control.rejected": {
         const payload = message.payload;
@@ -1221,6 +1397,125 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     };
   }
 
+  function safeActionError(error: unknown, fallback: string): string {
+    const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    const normalized = normalizeSingleLine(raw).trim();
+    const redacted = resolved.redactor.redactString(normalized);
+    return boundedStateText(redacted.length > 0 ? redacted : fallback, 256);
+  }
+
+  function sendStateEditResult(payload: StateEditResultPayload): void {
+    if (!enabled || currentStatus.state !== "connected" || !transport) {
+      return;
+    }
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: "control.state_edit_result",
+      id: nextId("result"),
+      timestamp: now(),
+      payload,
+    };
+    try {
+      transport.send(serializeClientMessage(message));
+    } catch (error) {
+      handleTransportFailure(error);
+    }
+  }
+
+  function dispatchExtensionAction(action: ExtensionActionRequest): void {
+    const record = Array.from(extensions.values()).find(
+      (candidate) =>
+        !candidate.stopped &&
+        candidate.extension.actions?.includes(action.type) === true &&
+        typeof candidate.extension.handleAction === "function",
+    );
+    if (!record) {
+      if (action.type === "state.edit") {
+        sendStateEditResult({
+          requestId: action.payload.requestId,
+          storeId: action.payload.storeId,
+          path: action.payload.path,
+          ok: false,
+          error: "State editing is not supported by this application.",
+        });
+      }
+      return;
+    }
+    let settled = false;
+    const finish = (outcome: ExtensionActionOutcome | undefined): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (action.type !== "state.edit") {
+        return;
+      }
+      // Send the state.update event produced by the handler before the result
+      // so storage ordering stays coherent for an immediate UI refetch.
+      if (currentStatus.state === "connected") {
+        flushAvailableBatches();
+      }
+      const request = action.payload;
+      if (outcome && outcome.ok === true) {
+        const revision =
+          typeof outcome.revision === "number" &&
+          Number.isSafeInteger(outcome.revision) &&
+          outcome.revision >= 1
+            ? outcome.revision
+            : undefined;
+        sendStateEditResult({
+          requestId: request.requestId,
+          storeId: request.storeId,
+          path: request.path,
+          ok: true,
+          ...(revision !== undefined ? { revision } : {}),
+        });
+      } else {
+        const rawError =
+          outcome && outcome.ok === false && typeof outcome.error === "string"
+            ? outcome.error
+            : undefined;
+        sendStateEditResult({
+          requestId: request.requestId,
+          storeId: request.storeId,
+          path: request.path,
+          ok: false,
+          error: safeActionError(rawError, "State edit was rejected."),
+        });
+      }
+    };
+    try {
+      const handler = record.extension.handleAction;
+      const result = handler
+        ? handler.call(record.extension, action, record.context)
+        : { ok: false, error: "Action handler missing." };
+      if (isThenable<ExtensionActionOutcome>(result)) {
+        void Promise.resolve(result)
+          .then((outcome) => finish(outcome))
+          .catch((error) =>
+            finish({ ok: false, error: safeActionError(error, "State action failed.") }),
+          );
+      } else {
+        finish(result);
+      }
+    } catch (error) {
+      finish({ ok: false, error: safeActionError(error, "State action failed.") });
+    }
+  }
+
+  function notifyExtensionsConnected(): void {
+    for (const record of extensions.values()) {
+      if (record.stopped) {
+        continue;
+      }
+      try {
+        record.extension.onConnect?.(record.context);
+      } catch {
+        // Extension connection hooks are isolated from the SDK.
+      }
+    }
+  }
+
   function createExtensionContext(): ExtensionContext {
     return {
       clientInfo: { ...resolved.clientInfo },
@@ -1236,19 +1531,42 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           const payload = sanitizeLogPayload(event.payload);
           return enqueueEvent(buildEvent("log.entry", payload));
         }
-        const payload = sanitizeDeviceInfo(event.payload);
-        return enqueueEvent(buildEvent("device.info", payload));
+        if (event.type === "device.info") {
+          const payload = sanitizeDeviceInfo(event.payload);
+          return enqueueEvent(buildEvent("device.info", payload));
+        }
+        if (event.type === "state.snapshot") {
+          const payload = sanitizeStateSnapshotPayload(event.payload);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("state.snapshot", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        const payload = sanitizeStateUpdatePayload(event.payload);
+        if (!payload) {
+          return null;
+        }
+        const built = buildEvent("state.update", payload);
+        if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+          return null;
+        }
+        return enqueueEvent(built);
       },
       info: (message, ...args) => log("info", message, ...args),
     };
   }
 
-  function teardownExtension(name: string): void {
-    const record = extensions.get(name);
-    if (!record) {
+  function teardownRecord(name: string, record: ExtensionRecord): void {
+    if (record.stopped) {
       return;
     }
-    extensions.delete(name);
+    if (extensions.get(name) === record) {
+      extensions.delete(name);
+    }
     record.stopped = true;
     try {
       if (typeof record.teardown === "function") {
@@ -1268,16 +1586,52 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     if (!extension || typeof extension.name !== "string" || extension.name.trim().length === 0) {
       throw new Error("A ReactoCrown extension requires a non-empty name.");
     }
-    if (extensions.has(extension.name)) {
-      throw new Error(`Extension "${extension.name}" is already registered.`);
+    const name = extension.name;
+    if (extensions.has(name)) {
+      throw new Error(`Extension "${name}" is already registered.`);
     }
-    const record: ExtensionRecord = { extension, stopped: false };
-    extensions.set(extension.name, record);
+    const capabilities = extension.capabilities ?? [];
+    if (capabilities.length > 8) {
+      throw new Error(`Extension "${name}" declares too many capabilities.`);
+    }
+    const seenCapabilities = new Set<string>();
+    for (const capability of capabilities) {
+      if (!(CAPABILITIES as readonly string[]).includes(capability)) {
+        throw new Error(`Extension "${name}" declares an unknown capability.`);
+      }
+      if (seenCapabilities.has(capability)) {
+        throw new Error(`Extension "${name}" declares a duplicate capability.`);
+      }
+      seenCapabilities.add(capability);
+    }
+    const actions = extension.actions ?? [];
+    const seenActions = new Set<string>();
+    for (const action of actions) {
+      if (!(EXTENSION_ACTION_TYPES as readonly string[]).includes(action)) {
+        throw new Error(`Extension "${name}" declares an unknown action.`);
+      }
+      if (seenActions.has(action)) {
+        throw new Error(`Extension "${name}" declares a duplicate action.`);
+      }
+      seenActions.add(action);
+      for (const existing of extensions.values()) {
+        if (!existing.stopped && existing.extension.actions?.includes(action)) {
+          throw new Error(
+            `Action "${action}" is already registered by extension "${existing.extension.name}".`,
+          );
+        }
+      }
+    }
+    if (actions.length > 0 && typeof extension.handleAction !== "function") {
+      throw new Error(`Extension "${name}" declares actions without handleAction.`);
+    }
     const context = createExtensionContext();
+    const record: ExtensionRecord = { extension, context, stopped: false };
+    extensions.set(name, record);
     try {
       const result = extension.start?.(context);
-      if (result && typeof (result as Promise<unknown>).then === "function") {
-        void (result as Promise<void | (() => void)>)
+      if (isThenable<void | (() => void)>(result)) {
+        void result
           .then((teardown) => {
             if (record.stopped) {
               if (typeof teardown === "function") {
@@ -1291,16 +1645,31 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
               record.teardown = teardown;
             }
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (!record.stopped && extensions.get(name) === record) {
+              extensions.delete(name);
+              record.stopped = true;
+            }
+          });
       } else if (typeof result === "function") {
         record.teardown = result;
       }
     } catch {
-      extensions.delete(extension.name);
+      if (extensions.get(name) === record) {
+        extensions.delete(name);
+      }
+      record.stopped = true;
       return () => undefined;
     }
+    if (currentStatus.state === "connected") {
+      try {
+        extension.onConnect?.(context);
+      } catch {
+        // Extension connection hooks are isolated from the SDK.
+      }
+    }
     return () => {
-      teardownExtension(extension.name);
+      teardownRecord(name, record);
     };
   }
 

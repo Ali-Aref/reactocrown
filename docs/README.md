@@ -19,6 +19,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Multi-device lifecycle and Overview](architecture/devices-overview.md) —
   device identity/reconnect rules, local aliases, active-device switching,
   Overview aggregates/charts and synthetic client tooling.
+- [Zustand State inspector and extension lifecycle](architecture/state-inspector.md) —
+  typed extension contract, `@reactocrown/zustand`, state protocol events and
+  edit control messages, SQLite migration 4, Tauri commands and State UI.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -41,6 +44,8 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   inspector.
 - [Sprint 05](sprints/sprint-05.md) — multi-device lifecycle, local aliases and
   real Overview.
+- [Sprint 06](sprints/sprint-06.md) — Zustand State inspector, first-party
+  extension lifecycle and state persistence.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

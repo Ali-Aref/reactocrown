@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ReactoCrownError, createReactoCrown } from "../../packages/react-native/src/index";
+import { createZustandStateExtension } from "../../packages/zustand/src/index";
 
 interface ReadyInfo {
   port: number;
@@ -18,9 +19,11 @@ interface ServerHarness {
   logLines: string[];
   deviceLines: string[];
   networkLines: string[];
+  stateLines: string[];
   waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForNetwork(timeoutMs?: number): Promise<string>;
+  waitForStateCount(count: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -46,6 +49,23 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     const logLines: string[] = [];
     const deviceLines: string[] = [];
     const networkLines: string[] = [];
+    const stateLines: string[] = [];
+    const stateWaiters: Array<{
+      count: number;
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    const notifyStateWaiters = () => {
+      for (let index = stateWaiters.length - 1; index >= 0; index -= 1) {
+        const waiter = stateWaiters[index]!;
+        if (stateLines.length >= waiter.count) {
+          clearTimeout(waiter.timer);
+          stateWaiters.splice(index, 1);
+          waiter.resolve();
+        }
+      }
+    };
     const logWaiters: Array<{
       predicate: (line: string) => boolean;
       resolve: (line: string) => void;
@@ -84,6 +104,9 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
         networkLines.push(line);
         const waiter = networkWaiters.shift();
         waiter?.resolve(line);
+      } else if (line === "STATE") {
+        stateLines.push(line);
+        notifyStateWaiters();
       } else if (line.startsWith("READY ") && !harness) {
         try {
           const ready = JSON.parse(line.slice(6)) as ReadyInfo;
@@ -125,6 +148,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
             logLines,
             deviceLines,
             networkLines,
+            stateLines,
             waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
             waitForDevice: (predicate, timeoutMs) =>
               wait(deviceLines, deviceWaiters, predicate, timeoutMs),
@@ -147,6 +171,30 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
                   rejectNetwork(new Error("Timed out waiting for a network event line."));
                 }, timeoutMs);
                 networkWaiters.push(waiter);
+              });
+            },
+            waitForStateCount: (count, timeoutMs = 5000) => {
+              if (stateLines.length >= count) {
+                return Promise.resolve();
+              }
+              return new Promise<void>((resolveState, rejectState) => {
+                const waiter = {
+                  count,
+                  resolve: resolveState,
+                  reject: rejectState,
+                  timer: setTimeout(() => {
+                    const index = stateWaiters.indexOf(waiter);
+                    if (index >= 0) {
+                      stateWaiters.splice(index, 1);
+                    }
+                    rejectState(
+                      new Error(
+                        `Timed out waiting for ${count} state event line(s); saw ${stateLines.length}.`,
+                      ),
+                    );
+                  }, timeoutMs),
+                };
+                stateWaiters.push(waiter);
               });
             },
             stop: () =>
@@ -343,6 +391,101 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     } finally {
       client.disconnect();
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("publishes redacted Zustand state snapshots and updates over a real socket", async () => {
+    interface IntegrationState {
+      profile: { displayName: string; password: string };
+      token: string;
+      sequence: number;
+    }
+    const createStore = (initial: IntegrationState) => {
+      let state = initial;
+      const listeners = new Set<(state: unknown, previous: unknown) => void>();
+      return {
+        getState: () => state,
+        subscribe: (listener: (state: unknown, previous: unknown) => void) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        setState: (next: unknown, replace?: boolean) => {
+          const previous = state;
+          state = replace
+            ? (next as IntegrationState)
+            : { ...state, ...(next as Partial<IntegrationState>) };
+          for (const listener of listeners) {
+            listener(state, previous);
+          }
+        },
+      };
+    };
+    const stateStore = createStore({
+      profile: { displayName: "Before", password: "integration-state-password" },
+      token: "integration-state-token",
+      sequence: 0,
+    });
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: {
+        deviceName: "State Integration Pixel",
+        appName: "State Integration App",
+        platform: "android",
+      },
+      capabilities: ["logs"],
+      consoleCapture: false,
+      networkCapture: false,
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    const baseline = server.stateLines.length;
+    const unregister = client.use(
+      createZustandStateExtension({
+        stores: [
+          {
+            storeId: "integration-store",
+            name: "Integration Store",
+            store: stateStore,
+            sensitivePaths: ["token"],
+            edits: { enabled: true, allowedPaths: ["profile.displayName"] },
+          },
+        ],
+      }),
+    );
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId &&
+          JSON.parse(line).capabilities.includes("state"),
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "state"]);
+      await server.waitForStateCount(baseline + 1);
+
+      stateStore.setState({
+        profile: { displayName: "After", password: "integration-state-password" },
+        sequence: 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await client.flush();
+      await server.waitForStateCount(baseline + 2);
+
+      unregister();
+      client.disconnect();
+      await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId && JSON.parse(line).status === "disconnected",
+      );
+      expect(server.logLines.join("\n")).not.toContain("integration-state-password");
+      expect(server.logLines.join("\n")).not.toContain("integration-state-token");
+    } finally {
+      unregister();
+      client.disconnect();
     }
   });
 

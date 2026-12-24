@@ -7,9 +7,11 @@ use reactocrown_core::{Core, CoreEvent, DeviceStatus};
 use reactocrown_protocol::{
     parse_server_message, AckPayload, Capability, ClientMessage, ClientMetadata, Event,
     EventBatchPayload, HelloPayload, LogEntryPayload, LogLevel, PingPayload, RejectionCode,
-    ServerMessage, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    ServerMessage, StateEditResultPayload, StateResyncPayload, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
-use reactocrown_server::{start_server, ServerConfig, ServerHandle, ServerStartError};
+use reactocrown_server::{
+    start_server, ServerActionError, ServerConfig, ServerHandle, ServerStartError,
+};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
@@ -791,5 +793,157 @@ async fn ten_concurrent_clients_can_handshake_send_and_disconnect_independently(
         ));
     }
     assert_eq!(core.snapshot().connected_devices, 9);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn state_edit_and_resync_actions_round_trip_with_correlation_and_timeouts() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut hello = hello_message(&token);
+    if let ClientMessage::Hello { payload, .. } = &mut hello {
+        payload.capabilities.push(Capability::State);
+    }
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello).await;
+    let session_id = match recv_server(&mut client).await {
+        ServerMessage::Welcome { payload, .. } => payload.session_id,
+        other => panic!("expected welcome, got {other:?}"),
+    };
+    assert!(core.session_has_capability(&session_id, Capability::State));
+    let control = handle.control();
+
+    // Correlated state edit request -> client result round trip.
+    let request_control = control.clone();
+    let request_session = session_id.clone();
+    let request = tokio::spawn(async move {
+        request_control
+            .request_state_edit(
+                &request_session,
+                "profile-store".to_string(),
+                "profile.displayName".to_string(),
+                serde_json::json!("Edited Name"),
+                Some(4),
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    let (message_id, request_id) = match recv_server(&mut client).await {
+        ServerMessage::StateEdit { id, payload, .. } => {
+            assert_eq!(payload.store_id, "profile-store");
+            assert_eq!(payload.path, "profile.displayName");
+            assert_eq!(payload.value, serde_json::json!("Edited Name"));
+            assert_eq!(payload.expected_revision, Some(4));
+            assert_eq!(payload.request_id, id);
+            (id, payload.request_id)
+        }
+        other => panic!("expected state edit request, got {other:?}"),
+    };
+    let _ = message_id;
+    send_json(
+        &mut client,
+        &ClientMessage::StateEditResult {
+            v: PROTOCOL_VERSION,
+            id: "result-frame-1".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: StateEditResultPayload {
+                request_id,
+                store_id: "profile-store".to_string(),
+                path: "profile.displayName".to_string(),
+                ok: true,
+                error: None,
+                revision: Some(5),
+            },
+        },
+    )
+    .await;
+    let outcome = request.await.expect("task joined").expect("edit result");
+    assert!(outcome.ok);
+    assert_eq!(outcome.revision, Some(5));
+    assert_eq!(outcome.store_id, "profile-store");
+
+    // Resync is fire-and-forget with a bounded request payload.
+    control
+        .request_state_resync(&session_id, Some("profile-store".to_string()))
+        .expect("resync sent");
+    match recv_server(&mut client).await {
+        ServerMessage::StateResync { id, payload, .. } => {
+            assert_eq!(
+                payload,
+                StateResyncPayload {
+                    request_id: id,
+                    store_id: Some("profile-store".to_string()),
+                }
+            );
+        }
+        other => panic!("expected state resync, got {other:?}"),
+    }
+
+    // Disconnected/unknown sessions never receive requests.
+    assert_eq!(
+        control
+            .request_state_resync("sess_missing", None)
+            .unwrap_err(),
+        ServerActionError::NotConnected
+    );
+    assert_eq!(
+        control
+            .request_state_edit(
+                "sess_missing",
+                "store".to_string(),
+                "path".to_string(),
+                serde_json::json!("x"),
+                None,
+                Duration::from_millis(50),
+            )
+            .await
+            .unwrap_err(),
+        ServerActionError::NotConnected
+    );
+
+    // A silent client times out cleanly and the connection stays usable.
+    let timeout_control = control.clone();
+    let timeout_session = session_id.clone();
+    let timeout_request = tokio::spawn(async move {
+        timeout_control
+            .request_state_edit(
+                &timeout_session,
+                "profile-store".to_string(),
+                "profile.displayName".to_string(),
+                serde_json::json!("Ignored"),
+                None,
+                Duration::from_millis(80),
+            )
+            .await
+    });
+    match recv_server(&mut client).await {
+        ServerMessage::StateEdit { payload, .. } => {
+            assert_eq!(payload.value, serde_json::json!("Ignored"));
+        }
+        other => panic!("expected state edit request, got {other:?}"),
+    }
+    assert_eq!(
+        timeout_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::Timeout
+    );
+    send_json(
+        &mut client,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-after-timeout".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload { nonce: None },
+        },
+    )
+    .await;
+    match recv_server(&mut client).await {
+        ServerMessage::Pong { payload, .. } => {
+            assert_eq!(payload.reference, "ping-after-timeout");
+        }
+        other => panic!("expected pong, got {other:?}"),
+    }
+
+    client.close(None).await.expect("close client");
+    wait_for(|| core.snapshot().connected_devices == 0).await;
     handle.shutdown().await;
 }

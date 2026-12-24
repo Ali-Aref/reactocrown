@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "control.state_edit_result",
+  "id": "result-bad-1",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "edit-1",
+    "storeId": "cart-store",
+    "path": "items.0.quantity",
+    "ok": true,
+    "error": "should not be present"
+  }
+}

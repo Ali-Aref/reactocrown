@@ -75,6 +75,9 @@ async fn main() {
                 Ok(CoreEvent::Network) => {
                     println!("NETWORK");
                 }
+                Ok(CoreEvent::State) => {
+                    println!("STATE");
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     println!("LAGGED {skipped}");
                 }

@@ -23,11 +23,13 @@ use futures_util::{SinkExt, StreamExt};
 use reactocrown_core::{now_ms, Core};
 use reactocrown_protocol::{
     parse_client_message, AckPayload, Capability, ClientMessage, RejectionCode, ServerInfo,
-    ServerMessage, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS,
-    DEFAULT_MAX_QUEUE_EVENTS, MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    ServerMessage, StateEditResultPayload, StateResyncPayload, WelcomePayload,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS,
+    MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 pub const LOOPBACK_BIND_ADDRESS: &str = "127.0.0.1";
@@ -179,17 +181,33 @@ impl MessageRate {
     }
 }
 
+struct ConnectionEntry {
+    cancel: CancellationToken,
+    outbound: mpsc::Sender<ServerMessage>,
+}
+
 #[derive(Default)]
 struct ConnectionRegistry {
-    connections: Mutex<HashMap<String, CancellationToken>>,
+    connections: Mutex<HashMap<String, ConnectionEntry>>,
 }
 
 impl ConnectionRegistry {
-    fn insert(&self, session_id: String, token: CancellationToken) {
+    fn insert(
+        &self,
+        session_id: String,
+        token: CancellationToken,
+        outbound: mpsc::Sender<ServerMessage>,
+    ) {
         self.connections
             .lock()
             .expect("connection registry lock")
-            .insert(session_id, token);
+            .insert(
+                session_id,
+                ConnectionEntry {
+                    cancel: token,
+                    outbound,
+                },
+            );
     }
 
     fn remove(&self, session_id: &str) {
@@ -199,13 +217,32 @@ impl ConnectionRegistry {
             .remove(session_id);
     }
 
+    fn contains(&self, session_id: &str) -> bool {
+        self.connections
+            .lock()
+            .expect("connection registry lock")
+            .contains_key(session_id)
+    }
+
+    fn send(&self, session_id: &str, message: ServerMessage) -> bool {
+        let sender = self
+            .connections
+            .lock()
+            .expect("connection registry lock")
+            .get(session_id)
+            .map(|entry| entry.outbound.clone());
+        sender
+            .map(|sender| sender.try_send(message).is_ok())
+            .unwrap_or(false)
+    }
+
     fn disconnect(&self, session_id: &str) -> bool {
         let token = self
             .connections
             .lock()
             .expect("connection registry lock")
             .get(session_id)
-            .cloned();
+            .map(|entry| entry.cancel.clone());
         if let Some(token) = token {
             token.cancel();
             true
@@ -215,14 +252,62 @@ impl ConnectionRegistry {
     }
 
     fn cancel_all(&self) {
-        for token in self
+        for entry in self
             .connections
             .lock()
             .expect("connection registry lock")
             .values()
         {
-            token.cancel();
+            entry.cancel.cancel();
         }
+    }
+}
+
+const MAX_PENDING_STATE_ACTIONS: usize = 32;
+
+struct PendingStateAction {
+    session_id: String,
+    reply: oneshot::Sender<StateEditResultPayload>,
+}
+
+#[derive(Default)]
+struct PendingStateActions {
+    actions: Mutex<HashMap<String, PendingStateAction>>,
+}
+
+impl PendingStateActions {
+    fn insert(
+        &self,
+        request_id: String,
+        session_id: String,
+        reply: oneshot::Sender<StateEditResultPayload>,
+    ) -> bool {
+        let mut actions = self.actions.lock().expect("pending actions lock");
+        if actions.len() >= MAX_PENDING_STATE_ACTIONS {
+            return false;
+        }
+        actions.insert(request_id, PendingStateAction { session_id, reply });
+        true
+    }
+
+    fn remove(&self, request_id: &str) -> Option<oneshot::Sender<StateEditResultPayload>> {
+        self.actions
+            .lock()
+            .expect("pending actions lock")
+            .remove(request_id)
+            .map(|entry| entry.reply)
+    }
+
+    fn resolve(&self, payload: StateEditResultPayload) -> bool {
+        let Some(reply) = self.remove(&payload.request_id) else {
+            return false;
+        };
+        reply.send(payload).is_ok()
+    }
+
+    fn fail_session(&self, session_id: &str) {
+        let mut actions = self.actions.lock().expect("pending actions lock");
+        actions.retain(|_, entry| entry.session_id != session_id);
     }
 }
 
@@ -232,7 +317,20 @@ struct AppState {
     connection_count: Arc<AtomicUsize>,
     rate_limiter: Arc<Mutex<HandshakeRateLimiter>>,
     registry: Arc<ConnectionRegistry>,
+    pending_actions: Arc<PendingStateActions>,
     cancel: CancellationToken,
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum ServerActionError {
+    #[error("Device is not connected.")]
+    NotConnected,
+    #[error("The request could not be sent to the device.")]
+    SendFailed,
+    #[error("The device did not answer in time.")]
+    Timeout,
+    #[error("The device response was lost.")]
+    ResponseLost,
 }
 
 /// Control surface retained by the desktop runtime to disconnect one device
@@ -240,6 +338,7 @@ struct AppState {
 #[derive(Clone)]
 pub struct ServerControl {
     registry: Arc<ConnectionRegistry>,
+    pending_actions: Arc<PendingStateActions>,
     cancel: CancellationToken,
 }
 
@@ -251,6 +350,83 @@ impl ServerControl {
     pub fn cancel(&self) {
         self.registry.cancel_all();
         self.cancel.cancel();
+    }
+
+    /// Sends an allowlisted server-to-client state resync request. This is only
+    /// a trigger; the SDK responds with a fresh bounded snapshot event.
+    pub fn request_state_resync(
+        &self,
+        session_id: &str,
+        store_id: Option<String>,
+    ) -> Result<(), ServerActionError> {
+        if !self.registry.contains(session_id) {
+            return Err(ServerActionError::NotConnected);
+        }
+        let request_id = new_message_id("resync");
+        let message = ServerMessage::state_resync(
+            request_id.clone(),
+            now_ms(),
+            StateResyncPayload {
+                request_id,
+                store_id,
+            },
+        );
+        if self.registry.send(session_id, message) {
+            Ok(())
+        } else {
+            Err(ServerActionError::SendFailed)
+        }
+    }
+
+    /// Sends a bounded state edit request to one connected session and waits
+    /// for the SDK's correlated result. Never retries automatically.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_state_edit(
+        &self,
+        session_id: &str,
+        store_id: String,
+        path: String,
+        value: serde_json::Value,
+        expected_revision: Option<u64>,
+        timeout: Duration,
+    ) -> Result<StateEditResultPayload, ServerActionError> {
+        if !self.registry.contains(session_id) {
+            return Err(ServerActionError::NotConnected);
+        }
+        let request_id = new_message_id("edit");
+        let (reply, receiver) = oneshot::channel();
+        if !self
+            .pending_actions
+            .insert(request_id.clone(), session_id.to_string(), reply)
+        {
+            return Err(ServerActionError::SendFailed);
+        }
+        let message = ServerMessage::state_edit(
+            request_id.clone(),
+            now_ms(),
+            reactocrown_protocol::StateEditPayload {
+                request_id: request_id.clone(),
+                store_id,
+                path,
+                value,
+                expected_revision,
+            },
+        );
+        if !self.registry.send(session_id, message) {
+            let _ = self.pending_actions.remove(&request_id);
+            return Err(ServerActionError::NotConnected);
+        }
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => {
+                let _ = self.pending_actions.remove(&request_id);
+                Err(ServerActionError::ResponseLost)
+            }
+            Err(_) => {
+                let _ = self.pending_actions.remove(&request_id);
+                Err(ServerActionError::Timeout)
+            }
+        }
     }
 }
 
@@ -303,6 +479,7 @@ pub async fn start_server(
     let actual_port = local_addr.port();
     let cancel = CancellationToken::new();
     let registry = Arc::new(ConnectionRegistry::default());
+    let pending_actions = Arc::new(PendingStateActions::default());
     let config = Arc::new(config);
     let state = Arc::new(AppState {
         core,
@@ -313,6 +490,7 @@ pub async fn start_server(
         config,
         connection_count: Arc::new(AtomicUsize::new(0)),
         registry: registry.clone(),
+        pending_actions: pending_actions.clone(),
         cancel: cancel.clone(),
     });
 
@@ -335,6 +513,7 @@ pub async fn start_server(
 
     let control = ServerControl {
         registry,
+        pending_actions,
         cancel: cancel.clone(),
     };
     Ok(ServerHandle {
@@ -364,12 +543,14 @@ struct SessionGuard {
     connection_count: Arc<AtomicUsize>,
     session_id: Option<String>,
     registry: Arc<ConnectionRegistry>,
+    pending_actions: Arc<PendingStateActions>,
 }
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         if let Some(session_id) = &self.session_id {
             self.registry.remove(session_id);
+            self.pending_actions.fail_session(session_id);
             self.core.disconnect_session(session_id);
         }
         self.connection_count.fetch_sub(1, Ordering::SeqCst);
@@ -437,6 +618,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         connection_count: state.connection_count.clone(),
         session_id: None,
         registry: state.registry.clone(),
+        pending_actions: state.pending_actions.clone(),
     };
     let ip = addr.ip();
 
@@ -631,9 +813,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         .record_success(ip);
 
     let connection_cancel = CancellationToken::new();
+    let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerMessage>(32);
     state
         .registry
-        .insert(session_id.clone(), connection_cancel.clone());
+        .insert(session_id.clone(), connection_cancel.clone(), outbound_tx);
     guard.session_id = Some(session_id.clone());
 
     let welcome = ServerMessage::welcome(
@@ -690,6 +873,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
                 )
                 .await;
                 break;
+            }
+            outbound = outbound_rx.recv() => {
+                match outbound {
+                    Some(message) => {
+                        if !send_server_message(&mut sender, timeout, &message).await {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
             }
             incoming = tokio::time::timeout_at(deadline, receiver.next()) => {
                 match incoming {
@@ -767,6 +960,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
                                                 break;
                                             }
                                         }
+                                    }
+                                    Ok(ClientMessage::StateEditResult { payload, .. }) => {
+                                        state.pending_actions.resolve(payload);
                                     }
                                     Ok(ClientMessage::Hello { .. }) => {
                                         let message = "Duplicate handshake rejected.";

@@ -7,11 +7,12 @@ use reactocrown_storage::{Storage, StorageConfig};
 use tauri::Manager;
 
 use server_manager::{
-    clear_session_logs, clear_session_network, disconnect_device, export_network_request,
-    export_session_logs, export_session_network, get_log_detail, get_network_request_detail,
-    get_server_status, get_session_overview, get_storage_health, list_log_sessions, query_logs,
-    query_network, rename_device, rotate_pairing_token, set_network_preservation, start_server,
-    stop_server, subscribe_live, ServerManager,
+    clear_session_logs, clear_session_network, disconnect_device, edit_state,
+    export_network_request, export_session_logs, export_session_network, get_log_detail,
+    get_network_request_detail, get_server_status, get_session_overview, get_state_store_detail,
+    get_storage_health, list_log_sessions, list_state_stores, query_logs, query_network,
+    rename_device, request_state_resync, rotate_pairing_token, set_network_preservation,
+    start_server, stop_server, subscribe_live, ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -56,6 +57,10 @@ pub fn run() {
             disconnect_device,
             rename_device,
             get_session_overview,
+            list_state_stores,
+            get_state_store_detail,
+            request_state_resync,
+            edit_state,
             subscribe_live,
             get_storage_health,
             list_log_sessions,
