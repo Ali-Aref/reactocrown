@@ -33,41 +33,6 @@ pnpm dev:web
 # then open http://127.0.0.1:1420
 ```
 
-## What works in Sprint 01
-
-- Native Tauri v2 desktop window (1440 × 900 default, minimum 1024 × 700) with a
-  custom title bar, window controls and drag region.
-- Semantic design tokens from the approved Figma file (`ReactoCrown`, pages
-  00–03 and 16), mapped to CSS variables in
-  `apps/desktop/src/styles/index.css`.
-- Dark, Light and System appearance modes. System mode follows live OS changes.
-- First-launch screen (`#/welcome`) with loopback endpoint, port preference,
-  planned SDK setup preview, demo workspace action and troubleshooting. Excluded
-  Reactotron compatibility copy and insecure LAN instructions have been removed.
-- Demo workspace (`#/logs`, `#/network-requests`) using fictional, source-controlled
-  fixture data only. Both routes are separate primary navigation entries with
-  their own tables, search/filter controls, resizable detail inspectors and a
-  combined dock/close/drag/keyboard resize model.
-- Sidebar with approved navigation groups, fixture counts, collapse toggle
-  (button or `Ctrl/Cmd+B`) and honest server status.
-- Status bar showing server, port, live device count, session, capture state,
-  fixture event count and version.
-- Settings (`#/settings`): Appearance (theme, sidebar, inspector position/size),
-  Connection (saved port and derived WebSocket address), About, and clear
-  planned states for settings that arrive in Sprint 12.
-- Command palette (`Ctrl/Cmd+K`) for navigation, workspace actions, layout reset
-  and theme switching; `Ctrl/Cmd+F` focuses screen search where available and
-  opens the palette elsewhere; `Ctrl/Cmd+1/2/3` navigates primary screens;
-  `Escape` closes the detail inspector.
-- Preferences stored as validated JSON in the OS app-data directory by the Rust
-  backend (`load_preferences` / `save_preferences`), with a localStorage mirror
-  for fast theme paint and browser previews.
-- Minimal Tauri capabilities and a strict production CSP: no filesystem, shell,
-  HTTP, opener or remote-content permissions are granted to the webview.
-
-Every fixture row is fictional and is marked **Demo fixture** in the UI. There is
-no telemetry, account, cloud sync or network access in this build.
-
 ## Commands
 
 | Command                                    | Status        | Purpose                                                        |
