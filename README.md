@@ -144,6 +144,14 @@ listed in [`docs/sprints/sprint-01.md`](docs/sprints/sprint-01.md).
 - Sprint 01 captures no runtime data from any application. Demo rows live in
   source under `apps/desktop/src/features/demo/demo-data.ts`.
 
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before
+opening a pull request, follow the [Code of Conduct](CODE_OF_CONDUCT.md), and
+report security issues privately as described in the
+[Security Policy](SECURITY.md). The full documentation index is in
+[docs/README.md](docs/README.md).
+
 ## License
 
 ReactoCrown is licensed under the [MIT License](LICENSE).
