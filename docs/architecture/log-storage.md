@@ -1,6 +1,8 @@
 # Persistent log storage and Logs inspector (Sprint 03)
 
-Status: implemented in Sprint 03. Covers `crates/storage`, log ingestion in
+Status: implemented in Sprint 03; Sprint 04 adds network tables in migration 2
+(see [network-capture.md](network-capture.md) for the network storage
+schema/queries). Covers `crates/storage`, log ingestion in
 `crates/core`, the Tauri log commands in
 `apps/desktop/src-tauri/src/server_manager.rs`, the React Logs inspector in
 `apps/desktop/src/features/logs/` and the opt-in console hook in

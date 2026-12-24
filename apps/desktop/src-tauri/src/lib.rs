@@ -7,9 +7,11 @@ use reactocrown_storage::{Storage, StorageConfig};
 use tauri::Manager;
 
 use server_manager::{
-    clear_session_logs, disconnect_device, export_session_logs, get_log_detail, get_server_status,
-    get_storage_health, list_log_sessions, query_logs, rotate_pairing_token, start_server,
-    stop_server, subscribe_live, ServerManager,
+    clear_session_logs, clear_session_network, disconnect_device, export_network_request,
+    export_session_logs, export_session_network, get_log_detail, get_network_request_detail,
+    get_server_status, get_storage_health, list_log_sessions, query_logs, query_network,
+    rotate_pairing_token, set_network_preservation, start_server, stop_server, subscribe_live,
+    ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,9 +35,10 @@ pub fn run() {
                 None
             };
             let manager = Arc::new(ServerManager::with_storage(storage, storage_error));
-            let startup_port = preferences::load_preferences(app.handle().clone())
-                .map(|loaded| loaded.port)
-                .unwrap_or(preferences::DEFAULT_PORT);
+            let loaded_preferences = preferences::load_preferences(app.handle().clone())
+                .unwrap_or_else(|_| preferences::AppPreferences::default());
+            let startup_port = loaded_preferences.port;
+            manager.set_network_preservation(loaded_preferences.preserve_network_requests);
             let startup_manager = Arc::clone(&manager);
             app.manage(manager);
             tauri::async_runtime::spawn(async move {
@@ -57,7 +60,13 @@ pub fn run() {
             query_logs,
             get_log_detail,
             clear_session_logs,
-            export_session_logs
+            export_session_logs,
+            query_network,
+            get_network_request_detail,
+            clear_session_network,
+            export_session_network,
+            export_network_request,
+            set_network_preservation
         ])
         .build(tauri::generate_context!())
         .expect("error while building ReactoCrown");

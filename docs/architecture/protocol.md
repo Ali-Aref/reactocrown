@@ -1,7 +1,8 @@
 # ReactoCrown protocol v1 and connection security
 
-Status: implemented in Sprint 02. This document is the contract for the
-first-party Rust server and TypeScript SDK packages.
+Status: implemented in Sprint 02, extended additively for network lifecycle
+events in Sprint 04. This document is the contract for the first-party Rust
+server and TypeScript SDK packages.
 
 ## Source of truth and drift control
 
@@ -99,8 +100,10 @@ SDK client                                   ReactoCrown embedded server
   that connection.
 - The server sends `capabilities: ["logs"]` in v1. Client-declared capabilities
   are validated against the known list (`logs`, `network`, `state`, `storage`,
-  `queries`, `navigation`, `commands`) and bounded to 8 unique entries. Only
-  `logs` events are defined in v1; future families are reserved.
+  `queries`, `navigation`, `commands`) and bounded to 8 unique entries. v1
+  defines log, device and network lifecycle events; other families are
+  reserved. The SDK adds `network` to its handshake capabilities when
+  `networkCapture` is enabled.
 
 ### Envelope fields
 
@@ -140,6 +143,22 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
 - `device.info`: optional bounded metadata fields `appName`, `appVersion`,
   `platform`, `deviceName`, `osVersion`, `runtimeVersion`. Accepted updates are
   merged into the server-side device snapshot.
+- `network.start`: `requestId` correlation ID, bounded `method`, redacted `url`
+  (≤2048 chars), `transport` (`fetch|xhr`), optional sanitized `requestHeaders`
+  (≤64 entries, no CR/LF), optional `requestBody`/`requestBodyOmitted` and
+  `requestSizeBytes`.
+- `network.complete`: `requestId`, HTTP `status` (100–599), optional
+  `statusText`, `durationMs`, optional sanitized `responseHeaders`,
+  `responseBody`/`responseBodyOmitted`, sizes and optional `timing` phases.
+- `network.failure`: `requestId`, optional `durationMs`, sanitized
+  `errorMessage` (≤512 chars) and optional `timedOut`.
+- `network.cancel`: `requestId`, optional `durationMs` and `reason`.
+
+Network bodies are `{ "value": <bounded JSON/text>, "bytes"?: integer,
+"truncated"?: boolean }`; omitted reasons are `capture_disabled`, `empty`,
+`too_large`, `streaming`, `unsupported` or `read_error`. Network event
+correlation, out-of-order/duplicate handling and storage bounds are documented
+in [network-capture.md](network-capture.md).
 
 ## Ordering, acknowledgement, duplicates and loss
 
@@ -205,10 +224,10 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   credential patterns and query parameters for the configured/sensitive query
   names.
 - This is a documented best-effort key/pattern policy, not a claim to catch
-  every secret. Sprint 02 transmits only explicit logs and device metadata;
-  network body/state/storage capture with capture-time redaction arrives with
-  those inspectors. Capture metadata by default; no body/state/storage content
-  is captured by this sprint.
+  every secret. Network capture follows the same rule: metadata and sanitized
+  headers by default, bodies only with explicit opt-in and bounded/redacted
+  before queueing; pairing credentials are removed as literal secrets. State,
+  storage, query and navigation capture arrive with later inspectors.
 - The desktop preferences file still contains only local UI preferences. The
   pairing token is never persisted. Safe serialization bounds depth, object
   keys, array items, string lengths, total bytes, circular references, getters,
@@ -237,14 +256,15 @@ extension lifecycle is finalized in Sprint 06; no marketplace or remote code
 loading exists. `registerCommand` and correlated command messages are reserved
 for Sprint 10 and are not part of the v1 wire catalogue yet.
 
-## Public SDK surface (Sprint 02)
+## Public SDK surface (Sprint 02, extended in Sprint 03/04)
 
 - `createReactoCrown(config)` from `@reactocrown/react-native` (RN/Expo
   metadata defaults) or `@reactocrown/core` (framework-independent). Config:
   loopback `url`, `token`, `enabled`, optional `client` metadata,
-  `capabilities`, `redaction`, `queue`, `batching`, `reconnect`,
-  `handshakeTimeoutMs`, test-only `random`/`transportFactory`. Invalid
-  non-loopback URLs throw synchronously when enabled.
+  `capabilities`, `redaction`, `consoleCapture`, `networkCapture`, `queue`,
+  `batching`, `reconnect`, `handshakeTimeoutMs`, test-only
+  `random`/`transportFactory`. Invalid non-loopback URLs throw synchronously
+  when enabled.
 - Returned client: `status` snapshot, `connect()`, `disconnect()`,
   `subscribe(listener)`, `use(extension)`, `flush()`, `log(level, message,
 ...args)`, `logEntry({level, message, source, args, stack})`, and

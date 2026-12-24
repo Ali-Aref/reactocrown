@@ -143,6 +143,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
       ? `Stored log session · ${storedContext.sessionId}`
       : "Devices & connection · Demo fixture";
   const logsCount = logsContext?.logCount ?? DEMO_LOGS.length;
+  const networkCount = logsContext?.networkCount ?? DEMO_REQUESTS.length;
 
   const handleNavClick = (event: MouseEvent<HTMLAnchorElement>, routeId: RouteId) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -300,7 +301,12 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
             {group.routes.map((route) => {
               const Icon = route.icon;
               const isActive = route.id === activeRoute;
-              const count = route.id === "logs" ? logsCount : NAV_COUNTS[route.id];
+              const count =
+                route.id === "logs"
+                  ? logsCount
+                  : route.id === "network-requests"
+                    ? networkCount
+                    : NAV_COUNTS[route.id];
               return (
                 <a
                   key={route.id}

@@ -23,6 +23,11 @@ import {
   registerConsoleCapture,
   type ConsoleMethod,
 } from "./console";
+import {
+  normalizeNetworkCaptureConfig,
+  registerNetworkCapture,
+  type ResolvedNetworkCaptureConfig,
+} from "./network";
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
 import { defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
@@ -57,6 +62,7 @@ interface ResolvedConfig {
   reconnect: ReconnectConfig;
   handshakeTimeoutMs: number;
   consoleCapture: { enabled: boolean; levels: Set<ConsoleMethod> };
+  networkCapture: { enabled: boolean; config: ResolvedNetworkCaptureConfig };
   random: () => number;
   transportFactory: (url: string) => Transport;
 }
@@ -164,9 +170,13 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
     }
   }
 
+  const networkCapture = normalizeNetworkCaptureConfig(config.networkCapture);
   const requestedCapabilities = (config.capabilities ?? ["logs"]).filter((capability) =>
     (CAPABILITIES as readonly string[]).includes(capability),
   );
+  if (networkCapture.enabled) {
+    requestedCapabilities.push("network");
+  }
   const capabilities = Array.from(new Set(requestedCapabilities));
 
   return {
@@ -199,6 +209,7 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
       60_000,
     ),
     consoleCapture: normalizeConsoleCaptureConfig(config.consoleCapture),
+    networkCapture,
     random: config.random ?? Math.random,
     transportFactory: config.transportFactory ?? defaultTransportFactory,
   };
@@ -449,6 +460,18 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       timestamp: now(),
       payload: payload as DeviceInfoPayload,
     };
+  }
+
+  function buildNetworkEvent(
+    type: "network.start" | "network.complete" | "network.failure" | "network.cancel",
+    payload: unknown,
+  ): Event {
+    return {
+      id: nextId("evt"),
+      type,
+      timestamp: now(),
+      payload,
+    } as Event;
   }
 
   function sanitizeDeviceInfo(payload: DeviceInfoPayload): DeviceInfoPayload {
@@ -750,6 +773,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     clearQueue: boolean,
   ): void {
     removeConsoleCapture();
+    removeNetworkCapture();
     clearAllTimers();
     const oldTransport = transport;
     transport = null;
@@ -808,6 +832,8 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     } else {
       const current = Math.max(1, attempt);
       if (!resolved.reconnect.enabled || current >= resolved.reconnect.maxAttempts) {
+        removeConsoleCapture();
+        removeNetworkCapture();
         updateStatus({
           state: "error",
           sessionId: null,
@@ -824,6 +850,8 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       delayIndex = current;
     }
     if (!resolved.reconnect.enabled) {
+      removeConsoleCapture();
+      removeNetworkCapture();
       updateStatus({
         state: "error",
         sessionId: null,
@@ -1093,6 +1121,40 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     }
   }
 
+  let networkTeardown: (() => void) | null = null;
+
+  function installNetworkCapture(): void {
+    if (!resolved.networkCapture.enabled || networkTeardown) {
+      return;
+    }
+    networkTeardown = registerNetworkCapture({
+      config: resolved.networkCapture.config,
+      redactor: resolved.redactor,
+      sink: {
+        nextRequestId: () => nextId("req"),
+        emitStart: (payload) => {
+          enqueueEvent(buildNetworkEvent("network.start", payload));
+        },
+        emitComplete: (payload) => {
+          enqueueEvent(buildNetworkEvent("network.complete", payload));
+        },
+        emitFailure: (payload) => {
+          enqueueEvent(buildNetworkEvent("network.failure", payload));
+        },
+        emitCancel: (payload) => {
+          enqueueEvent(buildNetworkEvent("network.cancel", payload));
+        },
+      },
+    });
+  }
+
+  function removeNetworkCapture(): void {
+    if (networkTeardown) {
+      networkTeardown();
+      networkTeardown = null;
+    }
+  }
+
   function connect(): Promise<void> {
     if (!enabled) {
       return Promise.resolve();
@@ -1107,6 +1169,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     attempt = 0;
     reconnecting = false;
     installConsoleCapture();
+    installNetworkCapture();
     const pending = deferred<void>();
     pendingConnect = pending;
     clearTimer(reconnectTimer);
@@ -1118,6 +1181,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   function disconnect(): void {
     manualDisconnect = true;
     removeConsoleCapture();
+    removeNetworkCapture();
     clearAllTimers();
     const oldTransport = transport;
     transport = null;

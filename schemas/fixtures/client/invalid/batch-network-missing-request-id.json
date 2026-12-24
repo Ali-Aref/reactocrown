@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad-net-1",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-net-bad",
+        "type": "network.start",
+        "timestamp": 1766544000000,
+        "payload": {
+          "method": "GET",
+          "url": "http://127.0.0.1:7070/v1/tasks",
+          "transport": "fetch"
+        }
+      }
+    ]
+  }
+}

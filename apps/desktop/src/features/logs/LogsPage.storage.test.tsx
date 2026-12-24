@@ -107,8 +107,10 @@ function makeSession(overrides: Partial<LogSessionSummary> = {}): LogSessionSumm
     startedAtMs: 1_766_500_000_000,
     endedAtMs: 1_766_500_060_000,
     logCount: 3,
+    networkCount: 0,
     droppedReported: 0,
     lastLogAtMs: 1_766_500_050_000,
+    lastNetworkAtMs: null,
     ...overrides,
   };
 }

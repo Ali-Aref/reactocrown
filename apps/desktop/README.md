@@ -4,11 +4,13 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 03 adds persistent SQLite log storage, a dedicated storage worker, the
-complete virtualized Logs inspector (filters, search, live pause/resume,
-auto-scroll, word wrap, timestamp modes, repeated-message grouping, lazy
-detail inspection, copy, sanitized export and scoped confirmed clear) and
-reversible opt-in console interception in the SDK. Network capture, further
+Sprint 04 adds the Network Requests inspector backed by opt-in reversible
+fetch/XMLHttpRequest/Axios instrumentation in the SDK, bounded SQLite network
+metadata/detail storage, live pause/resume, sorting, resizable/visibility
+columns, lazy Overview/Headers/Payload/Response/Timing detail, sanitized cURL
+and JSON exports, request preservation preference and a deterministic loopback
+fixture HTTP API (`pnpm dev:fixtures`). Sprint 03's SQLite log storage, Logs
+inspector and console interception remain. Device switching/Overview, further
 inspectors and sessions arrive in later sprints; see the
 [MVP plan](../../docs/plans/project-plan.md),
 [protocol contract](../../docs/architecture/protocol.md) and
@@ -43,7 +45,10 @@ inspectors and sessions arrive in later sprints; see the
   `get_server_status`, `start_server`, `stop_server`,
   `rotate_pairing_token`, `disconnect_device`, `subscribe_live`,
   `get_storage_health`, `list_log_sessions`, `query_logs`, `get_log_detail`,
-  `clear_session_logs`, `export_session_logs`.
+  `clear_session_logs`, `export_session_logs`, `query_network`,
+  `get_network_request_detail`, `clear_session_network`,
+  `export_session_network`, `export_network_request`,
+  `set_network_preservation`.
 - `public/` — static frontend assets.
 
 ## Development
@@ -66,6 +71,7 @@ pnpm --filter @reactocrown/desktop typecheck  # TypeScript checks
 pnpm test:sdk                                 # Protocol/SDK package tests
 pnpm test:contracts                           # TS + Rust shared protocol fixtures
 pnpm test:integration                         # Real TS SDK ↔ Rust loopback server
+pnpm dev:fixtures                             # Loopback fixture HTTP API on 127.0.0.1:7070
 pnpm rust:test                                # Rust workspace tests
 pnpm check                                    # Formatting, lint, types and Rust checks
 ```
@@ -75,17 +81,20 @@ pnpm check                                    # Formatting, lint, types and Rust
 - The webview has no filesystem, shell, HTTP, opener or remote-content
   capabilities; its capabilities remain limited to the custom title bar and
   window events. Typed commands expose preferences, server status/actions, the
-  bounded live channel and typed log queries/clear/export only — no raw SQL,
-  arbitrary file paths or shell. Exports are written by the backend into
-  `app-data/exports/` with mode `0600`.
+  bounded live channel and typed log/network queries/clear/export only — no raw
+  SQL, arbitrary file paths or shell. Exports (logs, sessions, requests) are
+  written by the backend into `app-data/exports/` with mode `0600`.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never
   persisted, logged, put in URLs or exported), expires after 30 minutes and
   can be regenerated. Failed handshakes are rate-limited.
 - Demo fixtures remain fictional, clearly labeled and isolated from real
-  sessions; they cannot be exported or cleared. Captured logs are sanitized in
-  the SDK and again before SQLite persistence/export, bounded by retention
-  limits, and shown with explicit storage error, loss and truncation indicators.
+  sessions; they cannot be exported or cleared. Captured logs and network
+  metadata/details are sanitized in the SDK and again before SQLite
+  persistence/export, bounded by retention limits, and shown with explicit
+  storage error, loss, redaction and truncation indicators. Network body
+  capture is opt-in; the Preserve switch controls whether new live requests are
+  persisted (existing rows are never deleted by turning it off).
 - Preferences are validated JSON stored in the OS app-data directory, with a
   localStorage mirror used for fast theme paint and browser previews. The SQLite
   database (`reactocrown.sqlite3`) lives in the same app-data directory.

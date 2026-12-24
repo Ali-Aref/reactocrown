@@ -1,332 +1,552 @@
-import { Pause, Search, SearchX, Table2, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Download, History, LoaderCircle, SearchX } from "lucide-react";
+import { useEffect, useState } from "react";
 import { usePreferencesStore } from "@/app/preferences-store";
-import { EmptyState } from "@/components/EmptyState";
-import { Kbd } from "@/components/ui/kbd";
-import { PageHeader } from "@/components/PageHeader";
-import { ResizableInspector } from "@/components/ResizableInspector";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Select, type SelectOption } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { pushToast } from "@/app/toast-store";
 import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
-import { DemoHeaderActions } from "@/features/demo/DemoHeaderActions";
-import { DEMO_REQUESTS, DEMO_SESSION, type DemoRequest } from "@/features/demo/demo-data";
+import { EmptyState } from "@/components/EmptyState";
+import { PageHeader } from "@/components/PageHeader";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
-  filterDemoRequests,
-  getDemoNetworkSummary,
-  type RequestMethodFilter,
-  type RequestStatusFilter,
-  type RequestTypeFilter,
-} from "@/features/demo/demo-filters";
-import { NetworkSummary } from "@/features/network/NetworkSummary";
-import { NetworkTable } from "@/features/network/NetworkTable";
-import { RequestDetail, RequestDetailFooter } from "@/features/network/RequestDetail";
-import { FOCUS_SEARCH_EVENT } from "@/lib/events";
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+} from "@/components/ui/dialog";
+import { Select, type SelectOption } from "@/components/ui/select";
+import { isDesktopBackend } from "@/features/connection/connection-ipc";
+import { useConnectionStore } from "@/features/connection/connection-store";
+import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
+import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
+import type { LogSessionSummary } from "@/features/logs/log-types";
+import type { LiveDevice } from "@/features/connection/connection-types";
+import { NetworkWorkspace } from "@/features/network/NetworkWorkspace";
 import {
-  MAX_INSPECTOR_HEIGHT,
-  MAX_INSPECTOR_WIDTH,
-  MIN_INSPECTOR_HEIGHT,
-  MIN_INSPECTOR_WIDTH,
-} from "@/lib/preferences-schema";
-import { modShortcut } from "@/lib/platform";
-import { HTTP_METHODS } from "@/lib/technical";
-import { cn } from "@/lib/utils";
+  formatNetworkHeadline,
+  formatNetworkSessionOptionLabel,
+} from "@/features/network/network-format";
+import {
+  clearSessionNetwork,
+  exportNetworkRequest,
+  exportSessionNetwork,
+  setNetworkPreservation,
+} from "@/features/network/network-ipc";
+import type { NetworkDetail } from "@/features/network/network-types";
+import { fetchLogSessions } from "@/features/logs/logs-ipc";
+import { describeError } from "@/lib/preferences";
 
-const METHOD_OPTIONS: SelectOption[] = [
-  { value: "all", label: "All methods" },
-  ...HTTP_METHODS.map((method) => ({ value: method, label: method })),
-];
+const SESSION_LIST_LIMIT = 20;
 
-const STATUS_OPTIONS: SelectOption[] = [
-  { value: "all", label: "All statuses" },
-  { value: "2xx", label: "2xx success" },
-  { value: "3xx", label: "3xx redirect" },
-  { value: "4xx", label: "4xx client error" },
-  { value: "5xx", label: "5xx server error" },
-  { value: "pending", label: "Pending" },
-  { value: "failed", label: "Failed" },
-  { value: "cancelled", label: "Cancelled" },
-];
-
-const TYPE_OPTIONS: SelectOption[] = [
-  { value: "all", label: "All types" },
-  { value: "fetch", label: "Fetch" },
-  { value: "xhr", label: "XHR" },
-];
-
-const DEFAULT_SELECTED_REQUEST_ID = "demo-req-006";
-const SUMMARY = getDemoNetworkSummary(DEMO_REQUESTS);
-
-function isRequestMethodFilter(value: string): value is RequestMethodFilter {
-  return value === "all" || (HTTP_METHODS as readonly string[]).includes(value);
+function liveSessionSummary(
+  liveDevice: LiveDevice,
+  storedEntry: LogSessionSummary | undefined,
+): LogSessionSummary {
+  return {
+    sessionId: liveDevice.sessionId,
+    appName: liveDevice.appName,
+    appVersion: liveDevice.appVersion,
+    deviceName: liveDevice.deviceName ?? liveDevice.name,
+    platform: liveDevice.platform,
+    osVersion: liveDevice.osVersion,
+    clientName: liveDevice.clientName,
+    clientVersion: liveDevice.clientVersion,
+    startedAtMs: liveDevice.connectedAtMs,
+    endedAtMs: liveDevice.disconnectedAtMs,
+    logCount: storedEntry?.logCount ?? 0,
+    networkCount: storedEntry?.networkCount ?? 0,
+    droppedReported: liveDevice.droppedReported,
+    lastLogAtMs: storedEntry?.lastLogAtMs ?? null,
+    lastNetworkAtMs: storedEntry?.lastNetworkAtMs ?? liveDevice.lastActivityAtMs,
+  };
 }
 
-function isRequestStatusFilter(value: string): value is RequestStatusFilter {
-  return (
-    value === "all" ||
-    value === "2xx" ||
-    value === "3xx" ||
-    value === "4xx" ||
-    value === "5xx" ||
-    value === "pending" ||
-    value === "failed" ||
-    value === "cancelled"
-  );
-}
-
-function isRequestTypeFilter(value: string): value is RequestTypeFilter {
-  return value === "all" || value === "fetch" || value === "xhr";
+function findLiveDevice(
+  status: ReturnType<typeof useConnectionStore.getState>["status"],
+): LiveDevice | null {
+  return status?.devices.find((device) => device.status === "connected") ?? null;
 }
 
 export function NetworkPage() {
-  const searchRef = useRef<HTMLInputElement>(null);
-  const [search, setSearch] = useState("");
-  const [method, setMethod] = useState<RequestMethodFilter>("all");
-  const [statusGroup, setStatusGroup] = useState<RequestStatusFilter>("all");
-  const [type, setType] = useState<RequestTypeFilter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(DEFAULT_SELECTED_REQUEST_ID);
-
-  const inspectorPosition = usePreferencesStore((state) => state.preferences.inspectorPosition);
-  const inspectorWidth = usePreferencesStore((state) => state.preferences.inspectorWidth);
-  const inspectorHeight = usePreferencesStore((state) => state.preferences.inspectorHeight);
+  const isDesktop = isDesktopBackend();
+  const queryClient = useQueryClient();
+  const workspace = usePreferencesStore((state) => state.preferences.workspace);
+  const preserveNetworkRequests = usePreferencesStore(
+    (state) => state.preferences.preserveNetworkRequests,
+  );
   const updatePreferences = usePreferencesStore((state) => state.update);
+  const status = useConnectionStore((state) => state.status);
+  const liveNetworkRevision = useConnectionStore((state) => state.liveNetworkRevision);
+  const liveDevice = findLiveDevice(status);
+  const activeLiveSessionId = liveDevice?.sessionId ?? null;
 
-  const filtered = useMemo(
-    () => filterDemoRequests(DEMO_REQUESTS, { search, method, statusGroup, type }),
-    [search, method, statusGroup, type],
-  );
-  const selected = useMemo<DemoRequest | null>(
-    () => DEMO_REQUESTS.find((request) => request.id === selectedId) ?? null,
-    [selectedId],
-  );
+  const [selection, setSelection] = useState("auto");
+  const [pausedSessionId, setPausedSessionId] = useState<string | null>(null);
+  const [clearRevision, setClearRevision] = useState(0);
+  const [clearTargetSessionId, setClearTargetSessionId] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportingRequestId, setExportingRequestId] = useState<string | null>(null);
+
+  const sessionsQuery = useQuery({
+    queryKey: ["network-sessions"],
+    queryFn: () => fetchLogSessions(SESSION_LIST_LIMIT),
+    enabled: isDesktop,
+    staleTime: 2_000,
+    gcTime: 30_000,
+    retry: 1,
+  });
+  const refetchSessions = sessionsQuery.refetch;
 
   useEffect(() => {
-    const focusSearch = () => searchRef.current?.focus();
-    window.addEventListener(FOCUS_SEARCH_EVENT, focusSearch);
-    return () => window.removeEventListener(FOCUS_SEARCH_EVENT, focusSearch);
-  }, []);
+    if (!isDesktop || !activeLiveSessionId) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refetchSessions();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [isDesktop, activeLiveSessionId, refetchSessions]);
 
   useEffect(() => {
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) {
-        return;
-      }
-      if (document.querySelector('[role="dialog"][data-state="open"], [role="listbox"]')) {
-        return;
-      }
-      setSelectedId(null);
-    };
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, []);
+    if (!isDesktop) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refetchSessions();
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [isDesktop, liveNetworkRevision, clearRevision, refetchSessions]);
 
-  const updateFilters = (
-    patch: Partial<{
-      search: string;
-      method: RequestMethodFilter;
-      statusGroup: RequestStatusFilter;
-      type: RequestTypeFilter;
-    }>,
-  ) => {
-    const next = { search, method, statusGroup, type, ...patch };
-    setSearch(next.search);
-    setMethod(next.method);
-    setStatusGroup(next.statusGroup);
-    setType(next.type);
-    if (
-      selectedId &&
-      !filterDemoRequests(DEMO_REQUESTS, next).some((request) => request.id === selectedId)
-    ) {
-      setSelectedId(null);
+  const storedSessions = sessionsQuery.data ?? [];
+  const liveSessionEntry = activeLiveSessionId
+    ? storedSessions.find((session) => session.sessionId === activeLiveSessionId)
+    : undefined;
+  const liveSummary = liveDevice ? liveSessionSummary(liveDevice, liveSessionEntry) : null;
+  const mergedSessions: LogSessionSummary[] = [
+    ...(liveSummary ? [liveSummary] : []),
+    ...storedSessions.filter((session) => session.sessionId !== liveSummary?.sessionId),
+  ];
+
+  let resolvedValue: string | null = null;
+  if (selection === "demo") {
+    resolvedValue = "demo";
+  } else if (
+    selection !== "auto" &&
+    mergedSessions.some((session) => session.sessionId === selection)
+  ) {
+    resolvedValue = selection;
+  } else if (activeLiveSessionId) {
+    resolvedValue = activeLiveSessionId;
+  } else if (mergedSessions[0]) {
+    resolvedValue = mergedSessions[0].sessionId;
+  } else if (!isDesktop || workspace === "demo") {
+    resolvedValue = "demo";
+  }
+
+  const isDemo = resolvedValue === "demo";
+  const selectedSession =
+    resolvedValue && !isDemo
+      ? (mergedSessions.find((session) => session.sessionId === resolvedValue) ?? null)
+      : null;
+  const isStorage = isDesktop && !isDemo && selectedSession !== null;
+  const isLive = isStorage && selectedSession?.sessionId === activeLiveSessionId;
+  const paused = pausedSessionId !== null && pausedSessionId === resolvedValue && isLive;
+  const clearOpen = clearTargetSessionId !== null && clearTargetSessionId === resolvedValue;
+  const setPaused = (value: boolean) => {
+    setPausedSessionId(value ? resolvedValue : null);
+  };
+  const setClearOpen = (open: boolean) => {
+    setClearTargetSessionId(open ? resolvedValue : null);
+  };
+
+  const sessionOptions: SelectOption[] = [
+    ...mergedSessions.map((session) => ({
+      value: session.sessionId,
+      label: `${session.sessionId === activeLiveSessionId ? "Live · " : ""}${formatNetworkSessionOptionLabel(session)}`,
+    })),
+    { value: "demo", label: "Demo fixture (fictional)" },
+  ];
+
+  const canExportSession =
+    isStorage && selectedSession !== null && selectedSession.networkCount > 0;
+  const canClear = canExportSession;
+
+  const handleSelectSession = (value: string) => {
+    setSelection(value);
+    setClearTargetSessionId(null);
+    setPausedSessionId(null);
+  };
+
+  const handlePreserveChange = (enabled: boolean) => {
+    updatePreferences({ preserveNetworkRequests: enabled });
+    if (!isDesktop) {
+      return;
+    }
+    void setNetworkPreservation(enabled).catch((error: unknown) => {
+      updatePreferences({ preserveNetworkRequests: !enabled });
+      pushToast({
+        title: "Preservation preference was not applied",
+        description: describeError(
+          error,
+          "The local server could not update request preservation.",
+        ),
+        variant: "error",
+      });
+    });
+  };
+
+  const handleExportSession = async () => {
+    if (!selectedSession || exporting) {
+      return;
+    }
+    setExporting(true);
+    try {
+      const result = await exportSessionNetwork(selectedSession.sessionId);
+      pushToast({
+        title: "Requests exported",
+        description: `${result.requestCount} sanitized request${result.requestCount === 1 ? "" : "s"} written to ${result.path}${
+          result.truncated ? " · export limit reached" : ""
+        }`,
+        variant: "info",
+      });
+    } catch (error) {
+      pushToast({
+        title: "Export failed",
+        description: describeError(error, "The sanitized request export could not be written."),
+        variant: "error",
+      });
+    } finally {
+      setExporting(false);
     }
   };
 
-  const clearFilters = () => {
-    updateFilters({ search: "", method: "all", statusGroup: "all", type: "all" });
-    searchRef.current?.focus();
+  const handleExportRequest = async (detail: NetworkDetail) => {
+    if (!selectedSession || exportingRequestId) {
+      return;
+    }
+    setExportingRequestId(detail.requestId);
+    try {
+      const result = await exportNetworkRequest(selectedSession.sessionId, detail.requestId);
+      pushToast({
+        title: "Request exported",
+        description: `Sanitized request written to ${result.path}`,
+        variant: "info",
+      });
+    } catch (error) {
+      pushToast({
+        title: "Request export failed",
+        description: describeError(error, "The sanitized request could not be exported."),
+        variant: "error",
+      });
+    } finally {
+      setExportingRequestId(null);
+    }
   };
 
-  const hasActiveFilters =
-    search.trim() !== "" || method !== "all" || statusGroup !== "all" || type !== "all";
+  const handleClear = async () => {
+    if (!selectedSession || clearing) {
+      return;
+    }
+    setClearing(true);
+    try {
+      const result = await clearSessionNetwork(selectedSession.sessionId);
+      setClearTargetSessionId(null);
+      queryClient.removeQueries({ queryKey: ["network"] });
+      queryClient.removeQueries({ queryKey: ["network-detail"] });
+      setClearRevision((revision) => revision + 1);
+      pushToast({
+        title: "Requests cleared",
+        description: `Removed ${result.cleared} request${result.cleared === 1 ? "" : "s"} from this session. Logs and other sessions are unchanged.`,
+        variant: "info",
+      });
+      await refetchSessions();
+    } catch (error) {
+      pushToast({
+        title: "Clear failed",
+        description: describeError(error, "The selected session's requests could not be cleared."),
+        variant: "error",
+      });
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const badge = isDemo ? (
+    <DemoFixtureBadge />
+  ) : isLive ? (
+    <>
+      <Badge tone="success" className="font-mono uppercase tracking-[0.04em]">
+        Live
+      </Badge>
+      {paused ? (
+        <Badge tone="warning" className="font-mono uppercase tracking-[0.04em]">
+          Paused
+        </Badge>
+      ) : null}
+    </>
+  ) : selectedSession ? (
+    <Badge tone="neutral" className="font-mono uppercase tracking-[0.04em]">
+      History
+    </Badge>
+  ) : null;
+
+  const setSelectionContext = useLogsSelectionStore((state) => state.setContext);
+  const contextSessionId = selectedSession?.sessionId ?? null;
+  const contextAppName = selectedSession?.appName ?? null;
+  const contextAppVersion = selectedSession?.appVersion ?? null;
+  const contextDeviceName = selectedSession?.deviceName ?? null;
+  const contextPlatform = selectedSession?.platform ?? null;
+  const contextStartedAt = selectedSession?.startedAtMs ?? 0;
+  const contextLogCount = selectedSession?.logCount ?? 0;
+  const contextNetworkCount = selectedSession?.networkCount ?? 0;
+
+  useEffect(() => {
+    if (resolvedValue && isDemo) {
+      setSelectionContext({
+        sessionId: "demo-fixture",
+        appName: "Ledger Lantern (Demo)",
+        appVersion: null,
+        deviceName: "Pixel 8 Emulator (fictional)",
+        platform: "Android",
+        startedAtMs: DEMO_LOGS[0] ? Date.parse(DEMO_LOGS[0].timestamp) : 0,
+        logCount: DEMO_LOGS.length,
+        networkCount: DEMO_REQUESTS.length,
+        isDemo: true,
+        isLive: false,
+      });
+    } else if (contextSessionId) {
+      setSelectionContext({
+        sessionId: contextSessionId,
+        appName: contextAppName,
+        appVersion: contextAppVersion,
+        deviceName: contextDeviceName,
+        platform: contextPlatform,
+        startedAtMs: contextStartedAt,
+        logCount: contextLogCount,
+        networkCount: contextNetworkCount,
+        isDemo: false,
+        isLive,
+      });
+    } else {
+      setSelectionContext(null);
+    }
+    return () => {
+      setSelectionContext(null);
+    };
+  }, [
+    resolvedValue,
+    isDemo,
+    isLive,
+    contextSessionId,
+    contextAppName,
+    contextAppVersion,
+    contextDeviceName,
+    contextPlatform,
+    contextStartedAt,
+    contextLogCount,
+    contextNetworkCount,
+    setSelectionContext,
+  ]);
+
+  const storageIssue =
+    status?.storage && (!status.storage.ok || status.storage.error) ? status.storage : null;
+
+  const body = (() => {
+    if (isDesktop && sessionsQuery.isPending && !activeLiveSessionId && selection === "auto") {
+      return (
+        <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+          Loading local sessions…
+        </div>
+      );
+    }
+    if (isDesktop && sessionsQuery.isError && !activeLiveSessionId) {
+      return (
+        <EmptyState
+          icon={AlertTriangle}
+          title="Local request storage unavailable"
+          description={describeError(
+            sessionsQuery.error,
+            "Persisted network requests could not be read from local storage.",
+          )}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => void refetchSessions()}>
+              Retry
+            </Button>
+          }
+        />
+      );
+    }
+    if (!resolvedValue) {
+      if (!isDesktop) {
+        return (
+          <EmptyState
+            icon={SearchX}
+            title="Desktop app required"
+            description="Persistent Network Requests run in the native ReactoCrown desktop app. Browser preview does not read or create the local database."
+          />
+        );
+      }
+      return (
+        <EmptyState
+          icon={SearchX}
+          title="No requests captured yet"
+          description="Connect a development build with network capture enabled and make a request. You can also inspect the clearly labeled fictional demo fixture."
+          action={
+            <Button variant="secondary" size="sm" onClick={() => setSelection("demo")}>
+              Open demo fixture
+            </Button>
+          }
+        />
+      );
+    }
+    return (
+      <NetworkWorkspace
+        key={`${resolvedValue}-${clearRevision}`}
+        session={selectedSession}
+        isDemo={isDemo}
+        isStorage={isStorage}
+        live={isLive}
+        liveDevice={liveDevice}
+        storageHealth={isDesktop ? (status?.storage ?? null) : null}
+        statusDropped={status?.totalDropped ?? 0}
+        liveRevision={liveNetworkRevision}
+        paused={paused}
+        onPausedChange={setPaused}
+        preserveRequests={preserveNetworkRequests}
+        onPreserveChange={handlePreserveChange}
+        preserveDisabled={isDemo || !isDesktop}
+        canClear={canClear}
+        onClearRequest={() => setClearOpen(true)}
+        onExportRequest={(detail) => void handleExportRequest(detail)}
+        exportingRequestId={exportingRequestId}
+      />
+    );
+  })();
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <PageHeader
         title="Network Requests"
-        badge={<DemoFixtureBadge />}
+        badge={badge}
         subtitleMono
-        description={`HTTP inspector · ${DEMO_SESSION.application} · ${DEMO_SESSION.device}`}
-        actions={<DemoHeaderActions exportReason="Request export arrives in Sprint 04." />}
+        description={formatNetworkHeadline(selectedSession, isDemo)}
+        actions={
+          <>
+            {resolvedValue ? (
+              <Select
+                ariaLabel="Select network session"
+                value={resolvedValue}
+                onValueChange={handleSelectSession}
+                options={sessionOptions}
+                leadingIcon={<History aria-hidden="true" className="size-3.5" />}
+                className="h-[30px] w-[246px] border-border bg-surface-elevated px-2 text-[12px]"
+              />
+            ) : (
+              <span
+                aria-label="Select network session"
+                className="inline-flex h-[30px] w-[246px] items-center gap-1.5 rounded-[4px] border border-border bg-surface-elevated px-2 text-[12px] text-muted opacity-70"
+              >
+                <History aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">No session selected</span>
+              </span>
+            )}
+            <span
+              title={
+                canExportSession
+                  ? "Write sanitized network requests to the app data exports folder"
+                  : isDemo
+                    ? "Demo fixture rows are fictional and cannot be exported."
+                    : "Open a stored or live session with captured requests first."
+              }
+            >
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!canExportSession || exporting}
+                aria-label="Export network requests"
+                onClick={() => void handleExportSession()}
+                className="h-[30px] gap-1.5 px-2.5"
+              >
+                {exporting ? (
+                  <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+                ) : (
+                  <Download aria-hidden="true" className="size-3.5" />
+                )}
+                Export
+              </Button>
+            </span>
+          </>
+        }
       />
 
-      <NetworkSummary summary={SUMMARY} />
-
-      <div className="flex h-[42px] shrink-0 items-center gap-2 border-b border-border bg-surface px-4">
-        <div className="relative min-w-0 flex-1">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted"
-          />
-          <Input
-            ref={searchRef}
-            value={search}
-            onChange={(event) => updateFilters({ search: event.target.value })}
-            placeholder="Filter by URL or endpoint…"
-            aria-label="Filter demo requests"
-            className="h-[30px] pl-7 pr-12 text-[13px]"
-          />
-          <Kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 sm:inline-flex">
-            {modShortcut("F")}
-          </Kbd>
+      {isDesktop && storageIssue && resolvedValue ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center gap-1.5 border-b border-error/30 bg-surface px-4 py-1.5 text-[11px] leading-4 text-error"
+        >
+          <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">
+            Local storage issue: {storageIssue.error ?? "Unknown storage error."}
+            {storageIssue.droppedWrites > 0
+              ? ` · ${storageIssue.droppedWrites} write${storageIssue.droppedWrites === 1 ? "" : "s"} dropped`
+              : ""}
+          </span>
         </div>
+      ) : null}
 
-        <Select
-          ariaLabel="Filter by method"
-          value={method}
-          onValueChange={(value) => {
-            if (isRequestMethodFilter(value)) {
-              updateFilters({ method: value });
-            }
-          }}
-          options={METHOD_OPTIONS}
-          className="h-[30px] w-[116px] border-border bg-surface-elevated px-2 text-[12px]"
-        />
-        <Select
-          ariaLabel="Filter by status"
-          value={statusGroup}
-          onValueChange={(value) => {
-            if (isRequestStatusFilter(value)) {
-              updateFilters({ statusGroup: value });
-            }
-          }}
-          options={STATUS_OPTIONS}
-          className="h-[30px] w-[136px] border-border bg-surface-elevated px-2 text-[12px]"
-        />
-        <Select
-          ariaLabel="Filter by request type"
-          value={type}
-          onValueChange={(value) => {
-            if (isRequestTypeFilter(value)) {
-              updateFilters({ type: value });
-            }
-          }}
-          options={TYPE_OPTIONS}
-          className="hidden h-[30px] w-[104px] border-border bg-surface-elevated px-2 text-[12px] xl:inline-flex"
-        />
+      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
 
-        <span
-          title="Live pause arrives with capture in Sprint 04."
-          className="inline-flex shrink-0"
-        >
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled
-            aria-label="Pause live view (arrives in Sprint 04)"
-            className="h-[30px] gap-1.5 px-2.5"
-          >
-            <Pause aria-hidden="true" className="size-3.5" />
-            Pause
-          </Button>
-        </span>
-
-        <span
-          title="Clear requests arrives with stored sessions in Sprint 04."
-          className="inline-flex shrink-0"
-        >
-          <button
-            type="button"
-            disabled
-            aria-label="Clear requests (arrives in Sprint 04)"
-            title="Clear requests (arrives in Sprint 04)"
-            className="inline-flex size-[30px] items-center justify-center rounded-[4px] text-muted opacity-50 disabled:cursor-not-allowed"
-          >
-            <Trash2 aria-hidden="true" className="size-[15px]" />
-          </button>
-        </span>
-
-        <span
-          title="Preserving captured requests arrives with persistence in Sprint 04."
-          className="hidden shrink-0 items-center gap-1.5 opacity-55 lg:flex"
-        >
-          <span className="text-[12px] leading-4 text-muted">Preserve</span>
-          <Switch
-            checked
-            onCheckedChange={() => undefined}
-            disabled
-            aria-label="Preserve captured requests (arrives in Sprint 04)"
-          />
-        </span>
-
-        <span title="Column visibility arrives in Sprint 04." className="inline-flex shrink-0">
-          <button
-            type="button"
-            disabled
-            aria-label="Column visibility (arrives in Sprint 04)"
-            title="Column visibility (arrives in Sprint 04)"
-            className="inline-flex size-[30px] items-center justify-center rounded-[4px] text-muted opacity-50 disabled:cursor-not-allowed"
-          >
-            <Table2 aria-hidden="true" className="size-[15px]" />
-          </button>
-        </span>
-      </div>
-
-      <div
-        className={cn(
-          "flex min-h-0 flex-1",
-          inspectorPosition === "right" ? "flex-row" : "flex-col",
-        )}
+      <Dialog
+        open={clearOpen}
+        onOpenChange={(open) => {
+          if (!clearing) {
+            setClearTargetSessionId(open ? resolvedValue : null);
+          }
+        }}
       >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          {filtered.length === 0 ? (
-            <EmptyState
-              icon={SearchX}
-              title="No demo requests match these filters"
-              description="Adjust the URL search, method, status or type filter. Only the bundled fictional fixture rows are searched."
-              action={
-                <Button variant="secondary" size="sm" onClick={clearFilters}>
-                  Clear filters
-                </Button>
-              }
-            />
-          ) : (
-            <NetworkTable requests={filtered} selectedId={selectedId} onSelect={setSelectedId} />
-          )}
-          <div className="flex h-6 shrink-0 items-center justify-between gap-2 border-t border-border bg-background px-3 font-mono text-[10px] leading-[14px] text-muted">
-            <span className="truncate">
-              Showing {filtered.length} of {DEMO_REQUESTS.length} fixture requests ·{" "}
-              {SUMMARY.failed} failed · {SUMMARY.pending} pending
-              {hasActiveFilters ? " · filtered" : ""}
-            </span>
-            <span className="shrink-0">In-memory fixture</span>
-          </div>
-        </div>
-
-        {selected ? (
-          <ResizableInspector
-            testId="network-inspector"
-            title="Request detail"
-            position={inspectorPosition}
-            size={inspectorPosition === "right" ? inspectorWidth : inspectorHeight}
-            minSize={inspectorPosition === "right" ? MIN_INSPECTOR_WIDTH : MIN_INSPECTOR_HEIGHT}
-            maxSize={inspectorPosition === "right" ? MAX_INSPECTOR_WIDTH : MAX_INSPECTOR_HEIGHT}
-            onSizeCommit={(size) =>
-              updatePreferences(
-                inspectorPosition === "right"
-                  ? { inspectorWidth: size }
-                  : { inspectorHeight: size },
-              )
-            }
-            onPositionChange={(position) => updatePreferences({ inspectorPosition: position })}
-            onClose={() => setSelectedId(null)}
-            footer={<RequestDetailFooter request={selected} />}
-            contentScrollable={false}
-          >
-            <RequestDetail request={selected} />
-          </ResizableInspector>
-        ) : null}
-      </div>
+        <DialogContent className="w-[min(520px,calc(100vw-32px))]">
+          <DialogHeader
+            title="Clear requests for this session?"
+            description={`This permanently deletes ${selectedSession?.networkCount ?? 0} stored request${
+              (selectedSession?.networkCount ?? 0) === 1 ? "" : "s"
+            } from ${
+              selectedSession?.appName ?? selectedSession?.deviceName ?? "the selected session"
+            } on this device. Logs, other sessions and any exported files are not affected.`}
+          />
+          <DialogBody>
+            <p className="text-[12px] leading-relaxed text-secondary">
+              Clearing removes captured network metadata and detail rows from local SQLite only. It
+              is not a guarantee of forensic erasure. Sanitized exports already written to disk are
+              not modified. Capture continues for new requests.
+            </p>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={clearing}
+              onClick={() => setClearTargetSessionId(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={clearing}
+              onClick={() => void handleClear()}
+              className="gap-1.5 border-error bg-error text-primary-foreground hover:border-error hover:bg-error hover:opacity-90"
+            >
+              {clearing ? (
+                <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+              ) : null}
+              Clear requests
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

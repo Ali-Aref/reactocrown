@@ -16,8 +16,9 @@ use reactocrown_server::{
     ServerStartError,
 };
 use reactocrown_storage::{
-    ClearLogsResult, LogDetail, LogExportDocument, LogPage, LogQuery, LogSessionSummary, Storage,
-    StorageHealth,
+    ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
+    LogSessionSummary, NetworkDetail, NetworkExportDocument, NetworkPage, NetworkQuery,
+    NetworkRequestExportDocument, Storage, StorageHealth,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -81,6 +82,17 @@ pub struct ExportLogsResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportNetworkResult {
+    pub session_id: String,
+    pub path: String,
+    pub request_count: usize,
+    pub bytes: usize,
+    pub truncated: bool,
+    pub exported_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LiveUpdate {
     Snapshot {
@@ -93,6 +105,9 @@ pub enum LiveUpdate {
     Logs {
         events: Vec<LogPreview>,
         dropped: u64,
+    },
+    Network {
+        events: u64,
     },
 }
 
@@ -216,6 +231,7 @@ impl ServerManager {
                 dropped_writes: 0,
                 write_batches: 0,
                 log_events_written: 0,
+                network_requests_written: 0,
             })
         }
     }
@@ -276,6 +292,65 @@ impl ServerManager {
             .export_session(session_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    pub async fn query_network(&self, query: NetworkQuery) -> Result<NetworkPage, String> {
+        let storage = self.require_storage()?;
+        storage
+            .query_network(query)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn get_network_detail(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<Option<NetworkDetail>, String> {
+        let storage = self.require_storage()?;
+        storage
+            .get_network_detail(session_id, request_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn clear_session_network(
+        &self,
+        session_id: &str,
+    ) -> Result<ClearNetworkResult, String> {
+        let storage = self.require_storage()?;
+        storage
+            .clear_session_network(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn export_session_network(
+        &self,
+        session_id: &str,
+    ) -> Result<NetworkExportDocument, String> {
+        let storage = self.require_storage()?;
+        storage
+            .export_session_network(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn export_network_request(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<Option<NetworkRequestExportDocument>, String> {
+        let storage = self.require_storage()?;
+        storage
+            .export_network_request(session_id, request_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_network_preservation(&self, enabled: bool) {
+        self.core.set_network_preservation(enabled);
+        self.notify_status();
     }
 
     pub async fn status(&self) -> ServerStatus {
@@ -410,6 +485,7 @@ impl ServerManager {
 
             let mut pending_logs: Vec<LogPreview> = Vec::new();
             let mut lost_logs: u64 = 0;
+            let mut pending_network_events: u64 = 0;
             let mut status_dirty = false;
             let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
@@ -425,6 +501,11 @@ impl ServerManager {
                                     lost_logs = lost_logs.saturating_add(1);
                                 }
                                 pending_logs.push(log);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::Network) => {
+                                pending_network_events =
+                                    pending_network_events.saturating_add(1).min(1_000_000);
                                 status_dirty = true;
                             }
                             Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
@@ -457,6 +538,13 @@ impl ServerManager {
                             status_dirty = false;
                             let status = manager.status().await;
                             if channel.send(LiveUpdate::Status { status }).is_err() {
+                                break;
+                            }
+                        }
+                        if pending_network_events > 0 {
+                            let events = pending_network_events;
+                            pending_network_events = 0;
+                            if channel.send(LiveUpdate::Network { events }).is_err() {
                                 break;
                             }
                         }
@@ -560,6 +648,40 @@ pub async fn get_log_detail(
 }
 
 #[tauri::command]
+pub async fn query_network(
+    query: NetworkQuery,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<NetworkPage, String> {
+    manager.query_network(query).await
+}
+
+#[tauri::command]
+pub async fn get_network_request_detail(
+    session_id: String,
+    request_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<NetworkDetail>, String> {
+    manager.get_network_detail(&session_id, &request_id).await
+}
+
+#[tauri::command]
+pub async fn clear_session_network(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ClearNetworkResult, String> {
+    manager.clear_session_network(&session_id).await
+}
+
+#[tauri::command]
+pub async fn set_network_preservation(
+    enabled: bool,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<bool, String> {
+    manager.set_network_preservation(enabled);
+    Ok(enabled)
+}
+
+#[tauri::command]
 pub async fn clear_session_logs(
     session_id: String,
     manager: tauri::State<'_, Arc<ServerManager>>,
@@ -624,6 +746,106 @@ pub async fn export_session_logs(
         log_count: document.logs.len(),
         bytes: bytes.len(),
         truncated: document.truncated,
+        exported_at_ms: document.exported_at_ms,
+    })
+}
+
+#[tauri::command]
+pub async fn export_session_network(
+    app: tauri::AppHandle,
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ExportNetworkResult, String> {
+    use tauri::Manager;
+    let file_part = safe_session_file_part(&session_id)
+        .ok_or_else(|| "Invalid session identifier.".to_string())?;
+    let document = manager.export_session_network(&session_id).await?;
+    let export_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve the app data directory.".to_string())?
+        .join("exports");
+    std::fs::create_dir_all(&export_dir)
+        .map_err(|_| "Could not create the exports directory.".to_string())?;
+    let file_name = format!(
+        "reactocrown-network-{file_part}-{}.json",
+        document.exported_at_ms
+    );
+    let target_path = export_dir.join(file_name);
+    let temporary_path = export_dir.join(format!(
+        "reactocrown-network-export-{}.tmp",
+        document.exported_at_ms
+    ));
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| "Could not serialize the sanitized network export.".to_string())?;
+    std::fs::write(&temporary_path, &bytes)
+        .map_err(|_| "Could not write the sanitized network export.".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temporary_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temporary_path, &target_path)
+        .map_err(|_| "Could not finalize the sanitized network export.".to_string())?;
+    Ok(ExportNetworkResult {
+        session_id,
+        path: target_path.to_string_lossy().to_string(),
+        request_count: document.requests.len(),
+        bytes: bytes.len(),
+        truncated: document.truncated,
+        exported_at_ms: document.exported_at_ms,
+    })
+}
+
+#[tauri::command]
+pub async fn export_network_request(
+    app: tauri::AppHandle,
+    session_id: String,
+    request_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ExportNetworkResult, String> {
+    use tauri::Manager;
+    let session_part = safe_session_file_part(&session_id)
+        .ok_or_else(|| "Invalid session identifier.".to_string())?;
+    let request_part = safe_session_file_part(&request_id)
+        .ok_or_else(|| "Invalid request identifier.".to_string())?;
+    let document = manager
+        .export_network_request(&session_id, &request_id)
+        .await?
+        .ok_or_else(|| "Request not found in this session.".to_string())?;
+    let export_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve the app data directory.".to_string())?
+        .join("exports");
+    std::fs::create_dir_all(&export_dir)
+        .map_err(|_| "Could not create the exports directory.".to_string())?;
+    let file_name = format!(
+        "reactocrown-network-request-{session_part}-{request_part}-{}.json",
+        document.exported_at_ms
+    );
+    let target_path = export_dir.join(file_name);
+    let temporary_path = export_dir.join(format!(
+        "reactocrown-network-request-export-{}.tmp",
+        document.exported_at_ms
+    ));
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| "Could not serialize the sanitized network request export.".to_string())?;
+    std::fs::write(&temporary_path, &bytes)
+        .map_err(|_| "Could not write the sanitized network request export.".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temporary_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temporary_path, &target_path)
+        .map_err(|_| "Could not finalize the sanitized network request export.".to_string())?;
+    Ok(ExportNetworkResult {
+        session_id,
+        path: target_path.to_string_lossy().to_string(),
+        request_count: 1,
+        bytes: bytes.len(),
+        truncated: false,
         exported_at_ms: document.exported_at_ms,
     })
 }
@@ -864,5 +1086,169 @@ mod tests {
             .unwrap_or_default()
             .contains("could not be opened"));
         assert!(manager.list_log_sessions(10).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exposes_network_commands_and_preservation_from_the_manager() {
+        use reactocrown_protocol::{
+            Capability, ClientMetadata, Event, EventBatchPayload, HttpMethod, NetworkBody,
+            NetworkCompletePayload, NetworkStartPayload, NetworkTransport,
+        };
+        use reactocrown_storage::{NetworkQuery, NetworkRequestState, StorageConfig};
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let manager = ServerManager::with_storage(Some(storage.clone()), None);
+        let (session_id, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Pixel 8".to_string()),
+                    device_id: Some("device-net".to_string()),
+                    app_name: Some("ReactoCrown Playground".to_string()),
+                    app_version: Some("0.1.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs, Capability::Network],
+            )
+            .expect("register");
+        manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![
+                        Event::NetworkStart {
+                            id: "evt-manager-net-1".to_string(),
+                            timestamp: now_ms(),
+                            payload: NetworkStartPayload {
+                                request_id: "req-manager-1".to_string(),
+                                method: HttpMethod::Get,
+                                url: "http://127.0.0.1:7070/v1/tasks?token=manager-secret"
+                                    .to_string(),
+                                transport: NetworkTransport::Fetch,
+                                request_headers: None,
+                                request_body: None,
+                                request_body_omitted: None,
+                                request_size_bytes: None,
+                            },
+                        },
+                        Event::NetworkComplete {
+                            id: "evt-manager-net-2".to_string(),
+                            timestamp: now_ms() + 20,
+                            payload: NetworkCompletePayload {
+                                request_id: "req-manager-1".to_string(),
+                                status: 200,
+                                status_text: Some("OK".to_string()),
+                                duration_ms: 20,
+                                response_headers: None,
+                                response_body: Some(NetworkBody {
+                                    value: serde_json::json!({ "ok": true, "token": "secret" }),
+                                    bytes: Some(20),
+                                    truncated: None,
+                                }),
+                                response_body_omitted: None,
+                                request_size_bytes: None,
+                                response_size_bytes: Some(20),
+                                timing: None,
+                            },
+                        },
+                    ],
+                },
+            )
+            .expect("ingest network batch");
+        storage.flush().await.expect("flush");
+
+        let page = manager
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: session_id.clone(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("network page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].state, NetworkRequestState::Success);
+        assert!(!page.rows[0].url.contains("manager-secret"));
+        let detail = manager
+            .get_network_detail(&session_id, "req-manager-1")
+            .await
+            .expect("network detail")
+            .expect("stored detail");
+        assert!(!serde_json::to_string(&detail)
+            .expect("serialize detail")
+            .contains("secret"));
+        let exported = manager
+            .export_session_network(&session_id)
+            .await
+            .expect("network export");
+        assert_eq!(exported.format, "reactocrown.network.v1");
+        assert_eq!(exported.requests.len(), 1);
+        let health = manager.status().await.storage.expect("storage health");
+        assert_eq!(health.network_requests_written, 1);
+
+        assert!(manager.core.network_preservation_enabled());
+        manager.set_network_preservation(false);
+        assert!(!manager.core.network_preservation_enabled());
+        let outcome = manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 2,
+                    dropped: 0,
+                    events: vec![Event::NetworkStart {
+                        id: "evt-manager-net-3".to_string(),
+                        timestamp: now_ms() + 50,
+                        payload: NetworkStartPayload {
+                            request_id: "req-manager-2".to_string(),
+                            method: HttpMethod::Post,
+                            url: "http://127.0.0.1:7070/v1/tasks".to_string(),
+                            transport: NetworkTransport::Xhr,
+                            request_headers: None,
+                            request_body: None,
+                            request_body_omitted: None,
+                            request_size_bytes: None,
+                        },
+                    }],
+                },
+            )
+            .expect("skipped network batch");
+        assert_eq!(outcome.rejected, 1);
+        storage.flush().await.expect("flush skipped");
+        let still = manager
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: session_id.clone(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("still page");
+        assert_eq!(still.rows.len(), 1);
+
+        let cleared = manager
+            .clear_session_network(&session_id)
+            .await
+            .expect("clear network");
+        assert_eq!(cleared.cleared, 1);
     }
 }

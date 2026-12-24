@@ -83,8 +83,10 @@ export interface LogSessionSummary {
   startedAtMs: number;
   endedAtMs: number | null;
   logCount: number;
+  networkCount: number;
   droppedReported: number;
   lastLogAtMs: number | null;
+  lastNetworkAtMs: number | null;
 }
 
 export interface ClearLogsResult {

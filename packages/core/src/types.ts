@@ -74,6 +74,24 @@ export interface ReconnectConfig {
   jitter: number;
 }
 
+export interface NetworkCaptureConfig {
+  /** Defaults to true when a config object is supplied. */
+  enabled?: boolean;
+  /** Instrument global fetch. Defaults to true. */
+  fetch?: boolean;
+  /** Instrument XMLHttpRequest. Defaults to true. */
+  xhr?: boolean;
+  /** Opt-in request body capture. Off by default (metadata/headers only). */
+  captureRequestBodies?: boolean;
+  /** Opt-in response body capture. Off by default (metadata/headers only). */
+  captureResponseBodies?: boolean;
+  maxRequestBodyBytes?: number;
+  maxResponseBodyBytes?: number;
+  maxUrlChars?: number;
+  maxHeaders?: number;
+  maxHeaderValueChars?: number;
+}
+
 export interface ConsoleCaptureConfig {
   /** Defaults to true when a config object is supplied. */
   enabled?: boolean;
@@ -99,6 +117,11 @@ export interface ReactoCrownConfig {
    * console behavior is preserved and the hook is removed on disconnect.
    */
   consoleCapture?: boolean | ConsoleCaptureConfig;
+  /**
+   * Opt-in, reversible fetch/XMLHttpRequest instrumentation. Off by default.
+   * Metadata and sanitized headers are captured; bodies stay opt-in and bounded.
+   */
+  networkCapture?: boolean | NetworkCaptureConfig;
   queue?: Partial<QueueConfig>;
   batching?: Partial<BatchConfig>;
   reconnect?: Partial<ReconnectConfig>;

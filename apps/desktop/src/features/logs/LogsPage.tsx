@@ -31,7 +31,7 @@ import { clearSessionLogs, exportSessionLogs, fetchLogSessions } from "@/feature
 import type { LogSessionSummary } from "@/features/logs/log-types";
 import { LogsWorkspace } from "@/features/logs/LogsWorkspace";
 import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
-import { DEMO_LOGS } from "@/features/demo/demo-data";
+import { DEMO_LOGS, DEMO_REQUESTS } from "@/features/demo/demo-data";
 import { describeError } from "@/lib/preferences";
 
 const SESSION_LIST_LIMIT = 20;
@@ -101,8 +101,10 @@ export function LogsPage() {
         startedAtMs: liveDevice.connectedAtMs,
         endedAtMs: liveDevice.disconnectedAtMs,
         logCount: Math.max(liveSessionEntry?.logCount ?? 0, liveDevice.eventsReceived),
+        networkCount: liveSessionEntry?.networkCount ?? 0,
         droppedReported: liveDevice.droppedReported,
         lastLogAtMs: liveDevice.lastActivityAtMs,
+        lastNetworkAtMs: liveSessionEntry?.lastNetworkAtMs ?? null,
       }
     : null;
   const mergedSessions: LogSessionSummary[] = [
@@ -241,6 +243,7 @@ export function LogsPage() {
   const contextPlatform = selectedSession?.platform ?? null;
   const contextStartedAt = selectedSession?.startedAtMs ?? 0;
   const contextLogCount = selectedSession?.logCount ?? 0;
+  const contextNetworkCount = selectedSession?.networkCount ?? 0;
 
   useEffect(() => {
     if (resolvedValue && isDemo) {
@@ -252,6 +255,7 @@ export function LogsPage() {
         platform: "Android",
         startedAtMs: DEMO_LOGS[0] ? Date.parse(DEMO_LOGS[0].timestamp) : 0,
         logCount: DEMO_LOGS.length,
+        networkCount: DEMO_REQUESTS.length,
         isDemo: true,
         isLive: false,
       });
@@ -264,6 +268,7 @@ export function LogsPage() {
         platform: contextPlatform,
         startedAtMs: contextStartedAt,
         logCount: contextLogCount,
+        networkCount: contextNetworkCount,
         isDemo: false,
         isLive,
       });
@@ -284,6 +289,7 @@ export function LogsPage() {
     contextPlatform,
     contextStartedAt,
     contextLogCount,
+    contextNetworkCount,
     setLogsContext,
   ]);
 

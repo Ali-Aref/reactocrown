@@ -12,6 +12,7 @@ export interface AppPreferences {
   inspectorHeight: number;
   port: number;
   workspace: WorkspacePreference;
+  preserveNetworkRequests: boolean;
 }
 
 export const PREFERENCES_SCHEMA_VERSION = 1 as const;
@@ -37,6 +38,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   inspectorHeight: DEFAULT_INSPECTOR_HEIGHT,
   port: DEFAULT_PORT,
   workspace: "welcome",
+  preserveNetworkRequests: true,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -113,6 +115,10 @@ export function normalizePreferences(input: unknown): AppPreferences {
     ),
     port,
     workspace: parseWorkspace(input.workspace),
+    preserveNetworkRequests:
+      typeof input.preserveNetworkRequests === "boolean"
+        ? input.preserveNetworkRequests
+        : DEFAULT_PREFERENCES.preserveNetworkRequests,
   };
 }
 

@@ -87,8 +87,109 @@
         "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 64 }
       }
     },
+    "httpMethod": {
+      "type": "string",
+      "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    },
+    "networkTransport": {
+      "type": "string",
+      "enum": ["fetch", "xhr"]
+    },
+    "networkBodyOmittedReason": {
+      "type": "string",
+      "enum": ["capture_disabled", "empty", "too_large", "streaming", "unsupported", "read_error"]
+    },
+    "headerMap": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": { "type": "string", "maxLength": 2048 }
+    },
+    "networkBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value"],
+      "properties": {
+        "value": {
+          "description": "Bounded JSON/string body; depth (max 8) and serialized event size are enforced by validators.",
+          "oneOf": [
+            { "type": "null" },
+            { "type": "boolean" },
+            { "type": "number" },
+            { "type": "string", "maxLength": 32768 },
+            { "type": "array", "maxItems": 50 },
+            { "type": "object", "maxProperties": 50 }
+          ]
+        },
+        "bytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "networkTiming": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dnsMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "connectMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "tlsMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "waitingMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "downloadMs": { "type": "integer", "minimum": 0, "maximum": 3600000 }
+      }
+    },
+    "networkStartPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "method", "url", "transport"],
+      "properties": {
+        "requestId": { "$ref": "#/$defs/id" },
+        "method": { "$ref": "#/$defs/httpMethod" },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "transport": { "$ref": "#/$defs/networkTransport" },
+        "requestHeaders": { "$ref": "#/$defs/headerMap" },
+        "requestBody": { "$ref": "#/$defs/networkBody" },
+        "requestBodyOmitted": { "$ref": "#/$defs/networkBodyOmittedReason" },
+        "requestSizeBytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 }
+      }
+    },
+    "networkCompletePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "status", "durationMs"],
+      "properties": {
+        "requestId": { "$ref": "#/$defs/id" },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "statusText": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "durationMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "responseHeaders": { "$ref": "#/$defs/headerMap" },
+        "responseBody": { "$ref": "#/$defs/networkBody" },
+        "responseBodyOmitted": { "$ref": "#/$defs/networkBodyOmittedReason" },
+        "requestSizeBytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "responseSizeBytes": { "type": "integer", "minimum": 0, "maximum": 1000000000 },
+        "timing": { "$ref": "#/$defs/networkTiming" }
+      }
+    },
+    "networkFailurePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "errorMessage"],
+      "properties": {
+        "requestId": { "$ref": "#/$defs/id" },
+        "durationMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "errorMessage": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "timedOut": { "type": "boolean" }
+      }
+    },
+    "networkCancelPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId"],
+      "properties": {
+        "requestId": { "$ref": "#/$defs/id" },
+        "durationMs": { "type": "integer", "minimum": 0, "maximum": 3600000 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
     "event": {
-      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry and device.info. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
+      "description": "An event in a batch. Event types are namespaced; v1 defines log.entry, device.info and network lifecycle events. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
       "oneOf": [
         {
           "type": "object",
@@ -110,6 +211,50 @@
             "type": { "const": "device.info" },
             "timestamp": { "$ref": "#/$defs/timestamp" },
             "payload": { "$ref": "#/$defs/deviceInfoPayload" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "const": "network.start" },
+            "timestamp": { "$ref": "#/$defs/timestamp" },
+            "payload": { "$ref": "#/$defs/networkStartPayload" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "const": "network.complete" },
+            "timestamp": { "$ref": "#/$defs/timestamp" },
+            "payload": { "$ref": "#/$defs/networkCompletePayload" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "const": "network.failure" },
+            "timestamp": { "$ref": "#/$defs/timestamp" },
+            "payload": { "$ref": "#/$defs/networkFailurePayload" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": { "$ref": "#/$defs/id" },
+            "type": { "const": "network.cancel" },
+            "timestamp": { "$ref": "#/$defs/timestamp" },
+            "payload": { "$ref": "#/$defs/networkCancelPayload" }
           }
         }
       ]

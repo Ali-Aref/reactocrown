@@ -1,4 +1,4 @@
-# Desktop shell architecture (through Sprint 03)
+# Desktop shell architecture (through Sprint 04)
 
 ## Runtime shape
 
@@ -145,6 +145,44 @@ preferences store). It supports:
 | Native window smoke       | Sprint 01 report                               | Tauri release/dev binary launch on Linux                                                      |
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
+
+## Sprint 04 network capture boundaries
+
+- `@reactocrown/core` adds opt-in reversible `fetch`/`XMLHttpRequest`
+  instrumentation (`networkCapture`) under a shared `globalThis` symbol hook,
+  preserving original promises/responses/errors/aborts/XHR behavior. Fetch
+  implementations built on XHR are not double-captured; Axios works through the
+  XHR adapter. Metadata + sanitized headers are default; bodies are explicit
+  opt-in, redacted, bounded and skipped/flagged for streams/large/unsupported
+  payloads. Hook installs on connect and is restored on disconnect/terminal
+  states.
+- Protocol v1 adds `network.start`, `network.complete`, `network.failure` and
+  `network.cancel` events with correlation IDs and bounded fields; schemas,
+  fixtures, TS/Rust validators all cover them. See
+  [network-capture.md](network-capture.md).
+- `crates/storage` migration 2 adds `network_requests` metadata and lazy
+  `network_details` tables plus session counters; existing v1 databases upgrade
+  in place. Keyset queries support chronological latest/older/newer windows,
+  filters, sorting, lazy detail and session-scoped clear/export. Unfinished
+  requests become interrupted on disconnect or unclean reopen.
+- Tauri exposes `query_network`, `get_network_request_detail`,
+  `clear_session_network`, `export_session_network`, `export_network_request`
+  and `set_network_preservation`; `LiveUpdate` adds a bounded-coalesced
+  `{kind:"network", events}` trigger. Preferences add `preserveNetworkRequests`
+  (default true); off rejects newly received network events without deleting
+  existing rows.
+- Frontend Network Requests (`features/network/`) stays a separate primary
+  route: summary strip, filters/search, live pause/resume catch-up from SQLite,
+  confirmed clear, persisted preserve switch, column resize/visibility menu,
+  virtualized sortable table with 5,000-row cap, lazy detail tabs, sanitized
+  cURL/request/session exports and honest empty/error/demo/history states.
+- `tools/fixture-api/server.mjs` (`pnpm dev:fixtures`) provides deterministic
+  loopback `127.0.0.1:7070` endpoints and fictional data for manual/playground
+  testing. The playground adds an explicit body-capture opt-in toggle and a
+  Network lab using real fetch/XHR/Axios requests.
+- Still later sprint scope: multi-device switching/Overview, state/storage/
+  queries/navigation/commands, full Sessions library/import, settings/privacy/
+  LAN controls and packaging/benchmarks.
 
 ## Sprint 03 persistent logs boundaries
 

@@ -18,7 +18,8 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
   const activeDevice =
     serverStatus?.devices.find((device) => device.status === "connected") ?? null;
   const logsContext = useLogsSelectionStore((state) => state.context);
-  const showLogsContext = route === "logs" && logsContext !== null;
+  const showLogsContext =
+    (route === "logs" || route === "network-requests") && logsContext !== null;
 
   let workspaceLabel = activeDevice ? "Live session" : "Demo workspace";
   let contextLabel = activeDevice

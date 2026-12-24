@@ -1,3 +1,4 @@
+import axios from "axios";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -116,6 +117,9 @@ export default function App() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [sentCount, setSentCount] = useState(0);
   const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
+  const [captureBodies, setCaptureBodies] = useState(false);
+  const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
+  const [networkMessage, setNetworkMessage] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const clientRef = useRef<ReactoCrownClient | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
@@ -157,7 +161,11 @@ export default function App() {
       return;
     }
     try {
-      const client = configureClient({ url: serverUrl, token: trimmedToken });
+      const client = configureClient({
+        url: serverUrl,
+        token: trimmedToken,
+        captureNetworkBodies: captureBodies,
+      });
       unsubscribeRef.current?.();
       clientRef.current = client;
       setConfigured(true);
@@ -344,6 +352,86 @@ export default function App() {
     setBurst(null);
   };
 
+  const reportNetwork = (label: string, detail: string) => {
+    setNetworkMessage(`${label} · ${detail}`);
+  };
+
+  const runFetch = async (
+    label: string,
+    path: string,
+    init?: RequestInit,
+    options?: { abortAfterMs?: number },
+  ) => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (options?.abortAfterMs) {
+      timer = setTimeout(() => controller.abort(), options.abortAfterMs);
+    }
+    setNetworkMessage(`${label} · sending…`);
+    try {
+      const response = await fetch(`${fixtureUrl.trim()}${path}`, {
+        ...init,
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      reportNetwork(
+        label,
+        `${response.status} ${response.statusText} · ${text.length} response bytes`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      reportNetwork(label, `app rejected: ${message}`);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  };
+
+  const runXhr = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    setNetworkMessage("XHR 200 · sending…");
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", `${fixtureUrl.trim()}/v1/tasks?limit=2&token=synthetic-xhr-query-token`, true);
+    xhr.setRequestHeader("Authorization", "Bearer synthetic-xhr-auth-token");
+    xhr.onload = () => {
+      reportNetwork(
+        "XHR 200",
+        `${xhr.status} ${xhr.statusText} · ${xhr.responseText.length} response bytes`,
+      );
+    };
+    xhr.onerror = () => reportNetwork("XHR 200", "app observed a network error");
+    xhr.send();
+  };
+
+  const runAxios = async () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    setNetworkMessage("Axios 200 · sending…");
+    try {
+      const response = await axios.get(
+        `${fixtureUrl.trim()}/v1/tasks?limit=2&token=synthetic-axios-query-token`,
+        {
+          headers: { Authorization: "Bearer synthetic-axios-auth-token" },
+        },
+      );
+      const count = Array.isArray(response.data?.tasks) ? response.data.tasks.length : 0;
+      reportNetwork("Axios 200", `${response.status} · ${count} synthetic tasks received`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      reportNetwork("Axios 200", `app rejected: ${message}`);
+    }
+  };
+
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
@@ -411,6 +499,32 @@ export default function App() {
           <Text style={styles.helperText}>
             Kept in memory for this session only. Never placed in the URL, logs or exports.
           </Text>
+
+          <Pressable
+            testID="network-body-capture-toggle"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: captureBodies }}
+            accessibilityLabel="Capture request and response bodies"
+            onPress={() => setCaptureBodies((value) => !value)}
+            style={({ pressed }) => [
+              styles.toggleRow,
+              captureBodies && styles.toggleRowActive,
+              pressed && styles.pressedButton,
+            ]}
+          >
+            <View style={styles.toggleText}>
+              <Text style={styles.toggleTitle}>Capture request / response bodies</Text>
+              <Text style={styles.helperText}>
+                Off by default. Metadata and sanitized headers are always captured when connected.
+                Bodies are opt-in, redacted and bounded.
+              </Text>
+            </View>
+            <Badge
+              label={captureBodies ? "BODIES ON" : "METADATA ONLY"}
+              color={captureBodies ? C.info : C.muted}
+              background={captureBodies ? "#17263A" : C.elevated}
+            />
+          </Pressable>
 
           {localError ? (
             <Text testID="local-error" style={styles.errorText}>
@@ -652,12 +766,238 @@ export default function App() {
         </View>
 
         <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Network lab · Sprint 04</Text>
+            <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
+          </View>
+          <Text style={styles.bodyText}>
+            Real fetch, XMLHttpRequest and Axios requests to the local fixture API. Run{" "}
+            <Text style={styles.inlineCode}>pnpm dev:fixtures</Text> and forward port 7070 when
+            testing over USB. Bodies appear in Requests only when the bodies toggle was enabled
+            before connecting.
+          </Text>
+          <Text style={styles.fieldLabel}>Fixture API URL (loopback host)</Text>
+          <TextInput
+            testID="fixture-url-input"
+            value={fixtureUrl}
+            onChangeText={setFixtureUrl}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="http://127.0.0.1:7070"
+            placeholderTextColor={C.muted}
+            style={styles.input}
+          />
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="network-fetch-200-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("GET 200", "/v1/tasks?limit=3")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>GET 200</Text>
+            </Pressable>
+            <Pressable
+              testID="network-post-201-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runFetch("POST 201", "/v1/tasks", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    title: "Synthetic task from playground",
+                    password: "synthetic-body-password",
+                    pin: "4821",
+                  }),
+                })
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>POST 201</Text>
+            </Pressable>
+            <Pressable
+              testID="network-404-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("404 missing", "/v1/missing")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>404</Text>
+            </Pressable>
+            <Pressable
+              testID="network-500-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("500 error", "/v1/error")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>500</Text>
+            </Pressable>
+            <Pressable
+              testID="network-slow-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("Delayed 1.2 s", "/v1/slow?ms=1200")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Delayed</Text>
+            </Pressable>
+            <Pressable
+              testID="network-cancel-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runFetch("Cancel via AbortController", "/v1/timeout?ms=10000", undefined, {
+                  abortAfterMs: 600,
+                })
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Cancel / timeout</Text>
+            </Pressable>
+            <Pressable
+              testID="network-large-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("Large 600 KB response", "/v1/large?kb=600")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Large response</Text>
+            </Pressable>
+            <Pressable
+              testID="network-stream-button"
+              accessibilityRole="button"
+              onPress={() => void runFetch("Streaming response", "/v1/stream")}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Streaming</Text>
+            </Pressable>
+            <Pressable
+              testID="network-sensitive-button"
+              accessibilityRole="button"
+              onPress={() =>
+                void runFetch(
+                  "Sensitive synthetic headers + body",
+                  "/v1/tasks?token=synthetic-query-secret&api_key=synthetic-query-key",
+                  {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      Authorization: "Bearer synthetic-authorization-secret",
+                      Cookie: "session=synthetic-cookie-secret",
+                      "X-Api-Key": "synthetic-header-api-key",
+                    },
+                    body: JSON.stringify({
+                      title: "Sensitive synthetic request",
+                      password: "synthetic-password-secret",
+                      pin: "4821",
+                      customerEmail: "synthetic@example.invalid",
+                      note: "visible synthetic field",
+                    }),
+                  },
+                )
+              }
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Secrets + body</Text>
+            </Pressable>
+            <Pressable
+              testID="network-xhr-button"
+              accessibilityRole="button"
+              onPress={runXhr}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>XHR 200</Text>
+            </Pressable>
+            <Pressable
+              testID="network-axios-button"
+              accessibilityRole="button"
+              onPress={() => void runAxios()}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Axios 200</Text>
+            </Pressable>
+          </View>
+          {networkMessage ? (
+            <Text testID="network-status" style={styles.helperText}>
+              {networkMessage}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              App results appear here; captured requests appear in ReactoCrown Network Requests.
+              Fetch, XHR and Axios are captured once through one reversible hook.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.cardTitle}>Device identity</Text>
           <View style={styles.statusGrid}>
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
-            <Row label="Capabilities" value="logs" />
+            <Row label="Capabilities" value="logs, network" />
           </View>
         </View>
 
@@ -677,6 +1017,10 @@ export default function App() {
             3. Run adb reverse for the selected port, paste the credential above and press Connect.
             {"\n"}
             4. Press “Send sample log”, then open Logs in ReactoCrown to inspect persisted rows.
+            {"\n"}
+            5. For Network Requests: run pnpm dev:fixtures, adb reverse tcp:7070 tcp:7070, then use
+            the Network lab. Requests are captured while connected; disconnect restores fetch and
+            XMLHttpRequest.
           </Text>
         </View>
 
@@ -751,6 +1095,21 @@ const styles = StyleSheet.create({
   tokenRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   tokenInput: { flex: 1 },
   buttonRow: { flexDirection: "row", gap: 8, marginTop: 6 },
+  toggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    borderColor: C.border,
+    borderWidth: 1,
+    borderRadius: 4,
+    backgroundColor: C.bg,
+    padding: 10,
+  },
+  toggleRowActive: { borderColor: C.info, backgroundColor: "#121F2D" },
+  toggleText: { flex: 1, gap: 3 },
+  toggleTitle: { color: C.text, fontSize: 12, fontWeight: "600" },
+  inlineCode: { color: C.primary, fontFamily: mono },
   buttonGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   smallLabButton: { flexGrow: 1, minWidth: 86 },
   primaryButton: {

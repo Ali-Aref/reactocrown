@@ -58,6 +58,8 @@ export function getDeviceInfo(): PlaygroundDeviceInfo {
 export interface PlaygroundConnectionConfig {
   url: string;
   token: string;
+  /** Explicit opt-in for bounded request/response body capture. */
+  captureNetworkBodies?: boolean;
 }
 
 let activeClient: ReactoCrownClient | null = null;
@@ -99,6 +101,15 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
     capabilities: ["logs"],
     // Explicit opt-in to reversible console interception for the log lab.
     consoleCapture: true,
+    // Opt-in reversible fetch/XHR capture. Bodies stay off unless the toggle
+    // on the connection card is enabled before connecting.
+    networkCapture: {
+      enabled: true,
+      fetch: true,
+      xhr: true,
+      captureRequestBodies: config.captureNetworkBodies ?? false,
+      captureResponseBodies: config.captureNetworkBodies ?? false,
+    },
     redaction: {
       fields: ["demoSecret", "customerEmail"],
     },

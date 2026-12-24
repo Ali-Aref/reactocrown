@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad-net-3",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-net-bad",
+        "type": "network.complete",
+        "timestamp": 1766544000000,
+        "payload": {
+          "requestId": "req-bad",
+          "status": 99,
+          "durationMs": 12
+        }
+      }
+    ]
+  }
+}

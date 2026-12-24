@@ -8,6 +8,7 @@ export interface LogsSessionContext {
   platform: string | null;
   startedAtMs: number;
   logCount: number;
+  networkCount: number;
   isDemo: boolean;
   isLive: boolean;
 }

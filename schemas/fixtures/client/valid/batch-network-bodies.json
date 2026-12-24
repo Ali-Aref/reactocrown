@@ -1,0 +1,46 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-005",
+  "timestamp": 1766544001000,
+  "payload": {
+    "seq": 5,
+    "events": [
+      {
+        "id": "evt-net-005",
+        "type": "network.start",
+        "timestamp": 1766544001000,
+        "payload": {
+          "requestId": "req-004",
+          "method": "POST",
+          "url": "http://127.0.0.1:7070/v1/tasks",
+          "transport": "xhr",
+          "requestHeaders": {
+            "content-type": "application/json"
+          },
+          "requestBody": {
+            "value": {
+              "title": "Synthetic task",
+              "password": "[redacted]"
+            },
+            "bytes": 48
+          },
+          "requestSizeBytes": 48
+        }
+      },
+      {
+        "id": "evt-net-006",
+        "type": "network.complete",
+        "timestamp": 1766544001120,
+        "payload": {
+          "requestId": "req-004",
+          "status": 201,
+          "durationMs": 120,
+          "responseBodyOmitted": "too_large",
+          "responseSizeBytes": 819200,
+          "timing": { "waitingMs": 120 }
+        }
+      }
+    ]
+  }
+}

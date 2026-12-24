@@ -17,8 +17,10 @@ interface ServerHarness {
   ready: ReadyInfo;
   logLines: string[];
   deviceLines: string[];
+  networkLines: string[];
   waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
+  waitForNetwork(timeoutMs?: number): Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -43,6 +45,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     });
     const logLines: string[] = [];
     const deviceLines: string[] = [];
+    const networkLines: string[] = [];
     const logWaiters: Array<{
       predicate: (line: string) => boolean;
       resolve: (line: string) => void;
@@ -51,6 +54,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       predicate: (line: string) => boolean;
       resolve: (line: string) => void;
     }> = [];
+    const networkWaiters: Array<{ resolve: (line: string) => void }> = [];
 
     const notifyWaiters = (
       line: string,
@@ -76,6 +80,10 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
         const payload = line.slice(7);
         deviceLines.push(payload);
         notifyWaiters(payload, deviceWaiters);
+      } else if (line === "NETWORK") {
+        networkLines.push(line);
+        const waiter = networkWaiters.shift();
+        waiter?.resolve(line);
       } else if (line.startsWith("READY ") && !harness) {
         try {
           const ready = JSON.parse(line.slice(6)) as ReadyInfo;
@@ -116,9 +124,31 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
             ready,
             logLines,
             deviceLines,
+            networkLines,
             waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
             waitForDevice: (predicate, timeoutMs) =>
               wait(deviceLines, deviceWaiters, predicate, timeoutMs),
+            waitForNetwork: (timeoutMs = 5000) => {
+              if (networkLines.length > 0) {
+                return Promise.resolve(networkLines[networkLines.length - 1]!);
+              }
+              return new Promise<string>((resolveNetwork, rejectNetwork) => {
+                const waiter = {
+                  resolve: (line: string) => {
+                    clearTimeout(timer);
+                    resolveNetwork(line);
+                  },
+                };
+                const timer = setTimeout(() => {
+                  const index = networkWaiters.indexOf(waiter);
+                  if (index >= 0) {
+                    networkWaiters.splice(index, 1);
+                  }
+                  rejectNetwork(new Error("Timed out waiting for a network event line."));
+                }, timeoutMs);
+                networkWaiters.push(waiter);
+              });
+            },
             stop: () =>
               new Promise<void>((resolveStop) => {
                 if (child.exitCode !== null) {
@@ -251,6 +281,69 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     expect(unauthorized.status.lastError).not.toContain("rc_wrong_credential");
     expect(server.logLines.join("\n")).not.toContain(server.ready.token);
     unauthorized.disconnect();
+  });
+
+  it("delivers a redacted network lifecycle batch over a real loopback socket", async () => {
+    const originalFetch = globalThis.fetch;
+    const fakeFetch = async () =>
+      new Response(JSON.stringify({ ok: true, token: "integration-response-secret" }), {
+        status: 200,
+        statusText: "OK",
+        headers: {
+          "content-type": "application/json",
+          "content-length": "46",
+          "set-cookie": "session=integration-cookie-secret",
+        },
+      });
+    globalThis.fetch = fakeFetch as unknown as typeof fetch;
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: { deviceName: "Network Integration Pixel", appName: "Network Integration App" },
+      capabilities: ["logs"],
+      networkCapture: {
+        enabled: true,
+        captureRequestBodies: true,
+        captureResponseBodies: true,
+      },
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) => JSON.parse(line).sessionId === sessionId,
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "network"]);
+
+      const response = await globalThis.fetch(
+        "http://127.0.0.1:7070/v1/tasks?token=integration-query-secret",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer integration-auth-secret",
+          },
+          body: JSON.stringify({
+            title: "Synthetic integration request",
+            password: "integration-body-secret",
+          }),
+        },
+      );
+      expect(await response.json()).toMatchObject({ ok: true });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await client.flush();
+      await server.waitForNetwork();
+      expect(server.logLines.join("\n")).not.toContain("integration-query-secret");
+      expect(server.logLines.join("\n")).not.toContain("integration-auth-secret");
+      expect(server.logLines.join("\n")).not.toContain("integration-body-secret");
+      expect(server.logLines.join("\n")).not.toContain("integration-response-secret");
+    } finally {
+      client.disconnect();
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("reconnects automatically over a real socket after a server restart", async () => {

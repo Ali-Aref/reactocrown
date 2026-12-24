@@ -35,6 +35,20 @@ pub const MAX_PAIRING_TOKEN_CHARS: usize = 128;
 pub const MAX_SOURCE_CHARS: usize = 128;
 /// Maximum characters for a rejection message.
 pub const MAX_REJECTION_MESSAGE_CHARS: usize = 512;
+/// Maximum characters for a network request URL after redaction.
+pub const MAX_NETWORK_URL_CHARS: usize = 2048;
+/// Maximum headers captured per request/response.
+pub const MAX_NETWORK_HEADERS: usize = 64;
+/// Maximum header name characters.
+pub const MAX_NETWORK_HEADER_KEY_CHARS: usize = 128;
+/// Maximum header value characters.
+pub const MAX_NETWORK_HEADER_VALUE_CHARS: usize = 2048;
+/// Maximum characters in a captured request/response body string.
+pub const MAX_NETWORK_BODY_STRING_CHARS: usize = 32768;
+/// Maximum items/properties in a captured body.
+pub const MAX_NETWORK_BODY_ITEMS: usize = 50;
+/// Maximum duration or timing phase accepted in milliseconds (1 hour).
+pub const MAX_NETWORK_TIMING_MS: u64 = 3_600_000;
 /// Server heartbeat configuration defaults.
 pub const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 15_000;
 pub const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 45_000;
@@ -126,6 +140,105 @@ impl Capability {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Head,
+    Options,
+}
+
+impl HttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Head => "HEAD",
+            Self::Options => "OPTIONS",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "GET" => Some(Self::Get),
+            "POST" => Some(Self::Post),
+            "PUT" => Some(Self::Put),
+            "PATCH" => Some(Self::Patch),
+            "DELETE" => Some(Self::Delete),
+            "HEAD" => Some(Self::Head),
+            "OPTIONS" => Some(Self::Options),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkTransport {
+    Fetch,
+    Xhr,
+}
+
+impl NetworkTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fetch => "fetch",
+            Self::Xhr => "xhr",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "fetch" => Some(Self::Fetch),
+            "xhr" => Some(Self::Xhr),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkBodyOmittedReason {
+    CaptureDisabled,
+    Empty,
+    TooLarge,
+    Streaming,
+    Unsupported,
+    ReadError,
+}
+
+impl NetworkBodyOmittedReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CaptureDisabled => "capture_disabled",
+            Self::Empty => "empty",
+            Self::TooLarge => "too_large",
+            Self::Streaming => "streaming",
+            Self::Unsupported => "unsupported",
+            Self::ReadError => "read_error",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "capture_disabled" => Some(Self::CaptureDisabled),
+            "empty" => Some(Self::Empty),
+            "too_large" => Some(Self::TooLarge),
+            "streaming" => Some(Self::Streaming),
+            "unsupported" => Some(Self::Unsupported),
+            "read_error" => Some(Self::ReadError),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Trace,
@@ -208,6 +321,91 @@ pub struct DeviceInfoPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkBody {
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkTiming {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkStartPayload {
+    pub request_id: String,
+    pub method: HttpMethod,
+    pub url: String,
+    pub transport: NetworkTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<NetworkBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_omitted: Option<NetworkBodyOmittedReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkCompletePayload {
+    pub request_id: String,
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_text: Option<String>,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_headers: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<NetworkBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_omitted: Option<NetworkBodyOmittedReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<NetworkTiming>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkFailurePayload {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub error_message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkCancelPayload {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
     #[serde(rename = "log.entry")]
@@ -222,18 +420,52 @@ pub enum Event {
         timestamp: u64,
         payload: DeviceInfoPayload,
     },
+    #[serde(rename = "network.start")]
+    NetworkStart {
+        id: String,
+        timestamp: u64,
+        payload: NetworkStartPayload,
+    },
+    #[serde(rename = "network.complete")]
+    NetworkComplete {
+        id: String,
+        timestamp: u64,
+        payload: NetworkCompletePayload,
+    },
+    #[serde(rename = "network.failure")]
+    NetworkFailure {
+        id: String,
+        timestamp: u64,
+        payload: NetworkFailurePayload,
+    },
+    #[serde(rename = "network.cancel")]
+    NetworkCancel {
+        id: String,
+        timestamp: u64,
+        payload: NetworkCancelPayload,
+    },
 }
 
 impl Event {
     pub fn id(&self) -> &str {
         match self {
-            Self::LogEntry { id, .. } | Self::DeviceInfo { id, .. } => id,
+            Self::LogEntry { id, .. }
+            | Self::DeviceInfo { id, .. }
+            | Self::NetworkStart { id, .. }
+            | Self::NetworkComplete { id, .. }
+            | Self::NetworkFailure { id, .. }
+            | Self::NetworkCancel { id, .. } => id,
         }
     }
 
     pub fn timestamp(&self) -> u64 {
         match self {
-            Self::LogEntry { timestamp, .. } | Self::DeviceInfo { timestamp, .. } => *timestamp,
+            Self::LogEntry { timestamp, .. }
+            | Self::DeviceInfo { timestamp, .. }
+            | Self::NetworkStart { timestamp, .. }
+            | Self::NetworkComplete { timestamp, .. }
+            | Self::NetworkFailure { timestamp, .. }
+            | Self::NetworkCancel { timestamp, .. } => *timestamp,
         }
     }
 
@@ -241,6 +473,10 @@ impl Event {
         match self {
             Self::LogEntry { .. } => "log.entry",
             Self::DeviceInfo { .. } => "device.info",
+            Self::NetworkStart { .. } => "network.start",
+            Self::NetworkComplete { .. } => "network.complete",
+            Self::NetworkFailure { .. } => "network.failure",
+            Self::NetworkCancel { .. } => "network.cancel",
         }
     }
 }
@@ -537,6 +773,120 @@ fn json_depth(value: &Value) -> usize {
     }
 }
 
+fn is_single_line(value: &str) -> bool {
+    !value.contains(['\r', '\n'])
+}
+
+fn validate_optional_single_line(
+    value: Option<&String>,
+    max_chars: usize,
+    context: &'static str,
+) -> Result<(), ProtocolError> {
+    if let Some(text) = value {
+        if !check_chars(text, 1, max_chars) || !is_single_line(text) {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+    }
+    Ok(())
+}
+
+fn validate_optional_millis(
+    value: Option<u64>,
+    context: &'static str,
+) -> Result<(), ProtocolError> {
+    if let Some(millis) = value {
+        if millis > MAX_NETWORK_TIMING_MS {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+    }
+    Ok(())
+}
+
+fn validate_optional_bytes(value: Option<u64>, context: &'static str) -> Result<(), ProtocolError> {
+    if let Some(bytes) = value {
+        if bytes > 1_000_000_000 {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+    }
+    Ok(())
+}
+
+fn validate_header_map(
+    headers: Option<&std::collections::BTreeMap<String, String>>,
+    context: &'static str,
+) -> Result<(), ProtocolError> {
+    let Some(headers) = headers else {
+        return Ok(());
+    };
+    if headers.len() > MAX_NETWORK_HEADERS {
+        return Err(ProtocolError::InvalidPayload(context));
+    }
+    for (key, value) in headers {
+        if !check_chars(key, 1, MAX_NETWORK_HEADER_KEY_CHARS)
+            || !is_single_line(key)
+            || value.chars().count() > MAX_NETWORK_HEADER_VALUE_CHARS
+            || !is_single_line(value)
+        {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+    }
+    Ok(())
+}
+
+fn validate_network_body(
+    body: Option<&NetworkBody>,
+    context: &'static str,
+) -> Result<(), ProtocolError> {
+    let Some(body) = body else {
+        return Ok(());
+    };
+    if let Some(bytes) = body.bytes {
+        if bytes > 1_000_000_000 {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+    }
+    match &body.value {
+        Value::String(text) if text.chars().count() > MAX_NETWORK_BODY_STRING_CHARS => {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+        Value::Array(items) if items.len() > MAX_NETWORK_BODY_ITEMS => {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+        Value::Object(map) if map.len() > MAX_NETWORK_BODY_ITEMS => {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+        _ => {}
+    }
+    if json_depth(&body.value) > MAX_JSON_DEPTH {
+        return Err(ProtocolError::NestedTooDeep);
+    }
+    Ok(())
+}
+
+fn validate_timing(
+    timing: Option<&NetworkTiming>,
+    context: &'static str,
+) -> Result<(), ProtocolError> {
+    let Some(timing) = timing else {
+        return Ok(());
+    };
+    for value in [
+        timing.dns_ms,
+        timing.connect_ms,
+        timing.tls_ms,
+        timing.waiting_ms,
+        timing.download_ms,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value > MAX_NETWORK_TIMING_MS {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+    }
+    Ok(())
+}
+
 /// Validates one event after deserialization, including bounds not expressible
 /// in JSON Schema (nesting depth and serialized event size).
 fn validate_event(event: &Event) -> Result<(), ProtocolError> {
@@ -583,6 +933,48 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
                     }
                 }
             }
+        }
+        Event::NetworkStart { payload, .. } => {
+            if !is_valid_id(&payload.request_id) {
+                return Err(ProtocolError::InvalidPayload("network.start"));
+            }
+            if !check_chars(&payload.url, 1, MAX_NETWORK_URL_CHARS) || !is_single_line(&payload.url)
+            {
+                return Err(ProtocolError::InvalidPayload("network.start"));
+            }
+            validate_header_map(payload.request_headers.as_ref(), "network.start")?;
+            validate_network_body(payload.request_body.as_ref(), "network.start")?;
+            validate_optional_bytes(payload.request_size_bytes, "network.start")?;
+        }
+        Event::NetworkComplete { payload, .. } => {
+            if !is_valid_id(&payload.request_id)
+                || !(100..=599).contains(&payload.status)
+                || payload.duration_ms > MAX_NETWORK_TIMING_MS
+            {
+                return Err(ProtocolError::InvalidPayload("network.complete"));
+            }
+            validate_optional_single_line(payload.status_text.as_ref(), 128, "network.complete")?;
+            validate_header_map(payload.response_headers.as_ref(), "network.complete")?;
+            validate_network_body(payload.response_body.as_ref(), "network.complete")?;
+            validate_optional_bytes(payload.request_size_bytes, "network.complete")?;
+            validate_optional_bytes(payload.response_size_bytes, "network.complete")?;
+            validate_timing(payload.timing.as_ref(), "network.complete")?;
+        }
+        Event::NetworkFailure { payload, .. } => {
+            if !is_valid_id(&payload.request_id)
+                || !check_chars(&payload.error_message, 1, 512)
+                || !is_single_line(&payload.error_message)
+            {
+                return Err(ProtocolError::InvalidPayload("network.failure"));
+            }
+            validate_optional_millis(payload.duration_ms, "network.failure")?;
+        }
+        Event::NetworkCancel { payload, .. } => {
+            if !is_valid_id(&payload.request_id) {
+                return Err(ProtocolError::InvalidPayload("network.cancel"));
+            }
+            validate_optional_millis(payload.duration_ms, "network.cancel")?;
+            validate_optional_single_line(payload.reason.as_ref(), 256, "network.cancel")?;
         }
     }
     let encoded = serde_json::to_vec(event).map_err(|_| ProtocolError::InvalidPayload("event"))?;

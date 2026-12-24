@@ -47,6 +47,7 @@ export interface StorageHealth {
   droppedWrites: number;
   writeBatches: number;
   logEventsWritten: number;
+  networkRequestsWritten?: number;
 }
 
 export interface ServerStatus {
@@ -87,6 +88,7 @@ export interface LiveLogPreview {
 export type LiveUpdate =
   | { kind: "snapshot"; status: ServerStatus; events: LiveLogPreview[] }
   | { kind: "status"; status: ServerStatus }
-  | { kind: "logs"; events: LiveLogPreview[]; dropped: number };
+  | { kind: "logs"; events: LiveLogPreview[]; dropped: number }
+  | { kind: "network"; events: number };
 
 export const MAX_LIVE_PREVIEW_LOGS = 200;

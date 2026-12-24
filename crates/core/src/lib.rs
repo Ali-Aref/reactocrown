@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +16,10 @@ use reactocrown_protocol::{
     MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
-    sanitize_captured_log, CapturedLog, SessionMetadata, Storage, StorageConfig, StorageHealth,
+    sanitize_captured_log, sanitize_captured_network_cancel, sanitize_captured_network_complete,
+    sanitize_captured_network_failure, sanitize_captured_network_start, CapturedLog,
+    CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
+    CapturedNetworkStart, SessionMetadata, Storage, StorageConfig, StorageHealth,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -138,6 +142,7 @@ pub struct CoreSnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoreEvent {
     Log(LogPreview),
+    Network,
     DeviceUpdated(DeviceSnapshot),
     StatusChanged,
 }
@@ -187,6 +192,7 @@ pub struct Core {
     inner: Mutex<State>,
     events: broadcast::Sender<CoreEvent>,
     storage: Option<Storage>,
+    network_preservation: AtomicBool,
 }
 
 impl fmt::Debug for Core {
@@ -262,7 +268,18 @@ impl Core {
             }),
             events,
             storage,
+            network_preservation: AtomicBool::new(true),
         }
+    }
+
+    /// Controls whether newly received network events are persisted. Existing
+    /// captured requests are not deleted when preservation is turned off.
+    pub fn set_network_preservation(&self, enabled: bool) {
+        self.network_preservation.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn network_preservation_enabled(&self) -> bool {
+        self.network_preservation.load(Ordering::SeqCst)
     }
 
     /// Test-harness constructor that uses a fixed pairing credential. The
@@ -545,6 +562,7 @@ impl Core {
         payload: EventBatchPayload,
     ) -> Result<BatchOutcome, CoreError> {
         let now = now_ms();
+        let preserve_network = self.network_preservation_enabled();
         let mut state = self.inner.lock().expect("core state lock");
         let device_index = state
             .devices
@@ -556,9 +574,11 @@ impl Core {
         let pairing_token = state.pairing.token.clone();
 
         let mut accepted = 0usize;
+        let mut rejected = 0usize;
         let mut duplicates = 0usize;
         let mut previews: Vec<LogPreview> = Vec::new();
         let mut captured_logs: Vec<CapturedLog> = Vec::new();
+        let mut captured_network: Vec<CapturedNetworkEvent> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -622,6 +642,119 @@ impl Core {
                     }
                     device_updated = true;
                 }
+                Event::NetworkStart {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut captured = CapturedNetworkStart {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                        method: payload.method,
+                        url: payload.url,
+                        transport: payload.transport,
+                        request_headers: payload.request_headers,
+                        request_body: payload.request_body,
+                        request_body_omitted: payload.request_body_omitted,
+                        request_size_bytes: payload.request_size_bytes,
+                    };
+                    sanitize_captured_network_start(&mut captured, &[&pairing_token]);
+                    captured_network.push(CapturedNetworkEvent::Start(captured));
+                }
+                Event::NetworkComplete {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut captured = CapturedNetworkComplete {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                        status: payload.status,
+                        status_text: payload.status_text,
+                        duration_ms: payload.duration_ms,
+                        response_headers: payload.response_headers,
+                        response_body: payload.response_body,
+                        response_body_omitted: payload.response_body_omitted,
+                        request_size_bytes: payload.request_size_bytes,
+                        response_size_bytes: payload.response_size_bytes,
+                        timing: payload.timing,
+                    };
+                    sanitize_captured_network_complete(&mut captured, &[&pairing_token]);
+                    captured_network.push(CapturedNetworkEvent::Complete(captured));
+                }
+                Event::NetworkFailure {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut captured = CapturedNetworkFailure {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                        duration_ms: payload.duration_ms,
+                        error_message: payload.error_message,
+                        timed_out: payload.timed_out.unwrap_or(false),
+                    };
+                    sanitize_captured_network_failure(&mut captured, &[&pairing_token]);
+                    captured_network.push(CapturedNetworkEvent::Failure(captured));
+                }
+                Event::NetworkCancel {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut captured = CapturedNetworkCancel {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                        duration_ms: payload.duration_ms,
+                        reason: payload.reason,
+                    };
+                    sanitize_captured_network_cancel(&mut captured, &[&pairing_token]);
+                    captured_network.push(CapturedNetworkEvent::Cancel(captured));
+                }
             }
         }
 
@@ -641,7 +774,8 @@ impl Core {
             }
             state.recent_logs.push_back(preview.clone());
         }
-        if !previews.is_empty() {
+        let has_network = !captured_network.is_empty();
+        if !previews.is_empty() || has_network {
             state.last_event_at_ms = Some(now);
         }
         let updated_device = if device_updated {
@@ -658,6 +792,9 @@ impl Core {
             if !captured_logs.is_empty() {
                 storage.insert_logs(captured_logs);
             }
+            if has_network {
+                storage.insert_network_events(captured_network);
+            }
             if dropped > 0 {
                 storage.record_dropped(session_id, dropped);
             }
@@ -665,6 +802,9 @@ impl Core {
 
         for preview in previews {
             let _ = self.events.send(CoreEvent::Log(preview));
+        }
+        if has_network {
+            let _ = self.events.send(CoreEvent::Network);
         }
         if let Some(device) = updated_device {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device));
@@ -676,7 +816,7 @@ impl Core {
         Ok(BatchOutcome {
             seq,
             accepted,
-            rejected: 0,
+            rejected,
             duplicates,
             dropped,
         })
@@ -1167,5 +1307,163 @@ mod tests {
             .expect("page");
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.facets.dropped_reported, 4);
+    }
+
+    #[tokio::test]
+    async fn persists_sanitized_network_events_and_honors_preservation() {
+        use reactocrown_protocol::{
+            HttpMethod, NetworkBody, NetworkCancelPayload, NetworkCompletePayload,
+            NetworkStartPayload, NetworkTransport,
+        };
+        use reactocrown_storage::{
+            NetworkQuery, NetworkRequestState, NetworkSortField, StorageConfig,
+        };
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage_and_ttl(Some(storage.clone()), Duration::from_secs(60));
+        let (session_id, _device, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::Network])
+            .unwrap();
+        let token = core.pairing_info().token;
+        let start = Event::NetworkStart {
+            id: "evt-net-start".to_string(),
+            timestamp: 1_700_000_000_100,
+            payload: NetworkStartPayload {
+                request_id: "req-core-1".to_string(),
+                method: HttpMethod::Post,
+                url: format!("http://127.0.0.1:7070/v1/tasks?token=secret-query&pairing={token}"),
+                transport: NetworkTransport::Fetch,
+                request_headers: Some(std::collections::BTreeMap::from([(
+                    "authorization".to_string(),
+                    "Bearer secret-core-token".to_string(),
+                )])),
+                request_body: Some(NetworkBody {
+                    value: serde_json::json!({ "password": "secret-body", "safe": "visible" }),
+                    bytes: Some(64),
+                    truncated: None,
+                }),
+                request_body_omitted: None,
+                request_size_bytes: Some(64),
+            },
+        };
+        let complete = Event::NetworkComplete {
+            id: "evt-net-complete".to_string(),
+            timestamp: 1_700_000_000_300,
+            payload: NetworkCompletePayload {
+                request_id: "req-core-1".to_string(),
+                status: 200,
+                status_text: Some("OK".to_string()),
+                duration_ms: 200,
+                response_headers: Some(std::collections::BTreeMap::from([(
+                    "set-cookie".to_string(),
+                    "session=secret-cookie".to_string(),
+                )])),
+                response_body: Some(NetworkBody {
+                    value: serde_json::json!({ "token": "secret-response", "ok": true }),
+                    bytes: Some(80),
+                    truncated: None,
+                }),
+                response_body_omitted: None,
+                request_size_bytes: Some(64),
+                response_size_bytes: Some(80),
+                timing: None,
+            },
+        };
+        let cancel = Event::NetworkCancel {
+            id: "evt-net-cancel".to_string(),
+            timestamp: 1_700_000_000_400,
+            payload: NetworkCancelPayload {
+                request_id: "req-core-2".to_string(),
+                duration_ms: Some(12),
+                reason: Some(format!("aborted with {token}")),
+            },
+        };
+
+        let outcome = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![start, complete, cancel],
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome.accepted, 3);
+        assert_eq!(outcome.rejected, 0);
+        storage.flush().await.expect("flush");
+
+        let page = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: session_id.clone(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: Some(NetworkSortField::Time),
+                sort_dir: None,
+            })
+            .await
+            .expect("network page");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.facets.total, 2);
+        let detail = storage
+            .get_network_detail(&session_id, "req-core-1")
+            .await
+            .expect("detail")
+            .expect("stored detail");
+        assert_eq!(detail.request.state, NetworkRequestState::Success);
+        let encoded = serde_json::to_string(&detail).expect("serialize detail");
+        assert!(!encoded.contains("secret-query"));
+        assert!(!encoded.contains("secret-core-token"));
+        assert!(!encoded.contains("secret-body"));
+        assert!(!encoded.contains("secret-cookie"));
+        assert!(!encoded.contains("secret-response"));
+        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("visible"));
+
+        // Turning preservation off skips new network events without deleting
+        // requests that were already stored.
+        core.set_network_preservation(false);
+        let skipped = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 2,
+                    dropped: 0,
+                    events: vec![Event::NetworkCancel {
+                        id: "evt-net-skipped".to_string(),
+                        timestamp: 1_700_000_000_500,
+                        payload: NetworkCancelPayload {
+                            request_id: "req-core-3".to_string(),
+                            duration_ms: Some(5),
+                            reason: Some("should not persist".to_string()),
+                        },
+                    }],
+                },
+            )
+            .unwrap();
+        assert_eq!(skipped.accepted, 0);
+        assert_eq!(skipped.rejected, 1);
+        storage.flush().await.expect("flush");
+        let still = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id,
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("still page");
+        assert_eq!(still.rows.len(), 2);
     }
 }

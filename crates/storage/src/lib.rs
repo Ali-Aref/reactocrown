@@ -20,8 +20,24 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
+mod network;
 mod redaction;
 
+use network::{
+    apply_network_events, clear_session_network, export_network_request, export_session_network,
+    get_network_detail, mark_all_network_interrupted, mark_session_network_interrupted,
+    query_network,
+};
+pub use network::{
+    sanitize_captured_network_cancel, sanitize_captured_network_complete,
+    sanitize_captured_network_event, sanitize_captured_network_failure,
+    sanitize_captured_network_start, CapturedNetworkCancel, CapturedNetworkComplete,
+    CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart, ClearNetworkResult,
+    NetworkDetail, NetworkDirection, NetworkExportDocument, NetworkFacets, NetworkPage,
+    NetworkQuery, NetworkRequestExportDocument, NetworkRequestState, NetworkRow, NetworkSortField,
+    SortDirection, DEFAULT_MAX_EXPORT_REQUESTS, DEFAULT_MAX_REQUESTS_PER_SESSION,
+    DEFAULT_MAX_TOTAL_REQUESTS,
+};
 pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
 
 pub const MAX_MESSAGE_CHARS: usize = 8192;
@@ -38,7 +54,6 @@ pub const MAX_PAGE_LIMIT: u32 = 500;
 pub const MAX_SESSION_LIST_LIMIT: u32 = 50;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const MIGRATION_VERSION: i64 = 1;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum StorageError {
@@ -67,6 +82,9 @@ pub struct StorageConfig {
     pub max_message_chars: usize,
     pub max_args_bytes: usize,
     pub max_export_logs: usize,
+    pub max_requests_per_session: usize,
+    pub max_total_requests: usize,
+    pub max_export_requests: usize,
     pub channel_capacity: usize,
 }
 
@@ -79,6 +97,9 @@ impl Default for StorageConfig {
             max_message_chars: MAX_MESSAGE_CHARS,
             max_args_bytes: MAX_ARGS_JSON_BYTES,
             max_export_logs: DEFAULT_MAX_EXPORT_LOGS,
+            max_requests_per_session: DEFAULT_MAX_REQUESTS_PER_SESSION,
+            max_total_requests: DEFAULT_MAX_TOTAL_REQUESTS,
+            max_export_requests: DEFAULT_MAX_EXPORT_REQUESTS,
             channel_capacity: DEFAULT_CHANNEL_CAPACITY,
         }
     }
@@ -88,9 +109,12 @@ impl StorageConfig {
     fn normalized(mut self) -> Self {
         self.max_logs_per_session = self.max_logs_per_session.max(1);
         self.max_total_logs = self.max_total_logs.max(1);
+        self.max_requests_per_session = self.max_requests_per_session.max(1);
+        self.max_total_requests = self.max_total_requests.max(1);
         self.max_message_chars = self.max_message_chars.clamp(256, MAX_MESSAGE_CHARS);
         self.max_args_bytes = self.max_args_bytes.clamp(1024, 64 * 1024);
         self.max_export_logs = self.max_export_logs.max(1);
+        self.max_export_requests = self.max_export_requests.max(1);
         self.channel_capacity = self.channel_capacity.clamp(16, 4096);
         self
     }
@@ -104,6 +128,7 @@ pub struct StorageHealth {
     pub dropped_writes: u64,
     pub write_batches: u64,
     pub log_events_written: u64,
+    pub network_requests_written: u64,
 }
 
 impl StorageHealth {
@@ -114,6 +139,7 @@ impl StorageHealth {
             dropped_writes: 0,
             write_batches: 0,
             log_events_written: 0,
+            network_requests_written: 0,
         }
     }
 }
@@ -287,8 +313,10 @@ pub struct LogSessionSummary {
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub log_count: u64,
+    pub network_count: u64,
     pub dropped_reported: u64,
     pub last_log_at_ms: Option<u64>,
+    pub last_network_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +348,29 @@ enum Command {
         dropped: u64,
     },
     InsertLogs(Vec<CapturedLog>),
+    InsertNetworkEvents(Vec<CapturedNetworkEvent>),
+    QueryNetwork {
+        query: NetworkQuery,
+        reply: oneshot::Sender<Result<NetworkPage, StorageError>>,
+    },
+    GetNetworkDetail {
+        session_id: String,
+        request_id: String,
+        reply: oneshot::Sender<Result<Option<NetworkDetail>, StorageError>>,
+    },
+    ClearSessionNetwork {
+        session_id: String,
+        reply: oneshot::Sender<Result<ClearNetworkResult, StorageError>>,
+    },
+    ExportSessionNetwork {
+        session_id: String,
+        reply: oneshot::Sender<Result<NetworkExportDocument, StorageError>>,
+    },
+    ExportNetworkRequest {
+        session_id: String,
+        request_id: String,
+        reply: oneshot::Sender<Result<Option<NetworkRequestExportDocument>, StorageError>>,
+    },
     QueryLogs {
         query: LogQuery,
         reply: oneshot::Sender<Result<LogPage, StorageError>>,
@@ -485,7 +536,7 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         [],
         |row| row.get(0),
     )?;
-    if current < MIGRATION_VERSION {
+    if current < 1 {
         let transaction = connection.transaction()?;
         transaction.execute_batch(
             "CREATE TABLE applications (
@@ -552,7 +603,62 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.execute(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
-            params![MIGRATION_VERSION, now_ms() as i64],
+            params![1_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
+    if current < 2 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN network_count INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE sessions ADD COLUMN last_network_at_ms INTEGER;
+            CREATE TABLE network_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL,
+                transport TEXT,
+                method TEXT,
+                url TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL,
+                status_code INTEGER,
+                status_text TEXT,
+                duration_ms INTEGER,
+                started_at_ms INTEGER NOT NULL,
+                completed_at_ms INTEGER,
+                request_size_bytes INTEGER,
+                response_size_bytes INTEGER,
+                error_message TEXT,
+                has_request_body INTEGER NOT NULL DEFAULT 0,
+                has_response_body INTEGER NOT NULL DEFAULT 0,
+                request_body_truncated INTEGER NOT NULL DEFAULT 0,
+                response_body_truncated INTEGER NOT NULL DEFAULT 0,
+                request_body_omitted TEXT,
+                response_body_omitted TEXT,
+                has_timing INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                UNIQUE(session_id, request_id)
+            );
+            CREATE INDEX network_requests_session_idx ON network_requests(session_id, id);
+            CREATE INDEX network_requests_session_time_idx ON network_requests(session_id, started_at_ms DESC, id DESC);
+            CREATE INDEX network_requests_session_state_idx ON network_requests(session_id, state);
+            CREATE TABLE network_details (
+                session_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                request_headers_json TEXT,
+                request_body_json TEXT,
+                response_headers_json TEXT,
+                response_body_json TEXT,
+                timing_json TEXT,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (session_id, request_id),
+                FOREIGN KEY (session_id, request_id)
+                    REFERENCES network_requests(session_id, request_id) ON DELETE CASCADE
+            );",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![2_i64, now_ms() as i64],
         )?;
         transaction.commit()?;
     }
@@ -615,6 +721,7 @@ impl Storage {
         configure_connection(&connection, false).map_err(|_| StorageError::OpenFailed)?;
         run_migrations(&mut connection).map_err(|_| StorageError::OpenFailed)?;
         run_retention_cleanup(&connection, &config).map_err(|_| StorageError::OpenFailed)?;
+        let _ = mark_all_network_interrupted(&connection, now_ms());
         restrict_file_permissions(path);
         Ok(Self::spawn_worker(connection, config))
     }
@@ -624,6 +731,7 @@ impl Storage {
         let mut connection = Connection::open_in_memory().map_err(|_| StorageError::OpenFailed)?;
         configure_connection(&connection, true).map_err(|_| StorageError::OpenFailed)?;
         run_migrations(&mut connection).map_err(|_| StorageError::OpenFailed)?;
+        let _ = mark_all_network_interrupted(&connection, now_ms());
         Ok(Self::spawn_worker(connection, config))
     }
 
@@ -655,6 +763,7 @@ impl Storage {
                 dropped_writes: 0,
                 write_batches: 0,
                 log_events_written: 0,
+                network_requests_written: 0,
             })
     }
 
@@ -719,6 +828,14 @@ impl Storage {
         self.enqueue(Command::InsertLogs(logs), dropped);
     }
 
+    pub fn insert_network_events(&self, events: Vec<CapturedNetworkEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let dropped = events.len() as u64;
+        self.enqueue(Command::InsertNetworkEvents(events), dropped);
+    }
+
     async fn request<T>(
         &self,
         build: impl FnOnce(oneshot::Sender<Result<T, StorageError>>) -> Command,
@@ -734,6 +851,59 @@ impl Storage {
     pub async fn query_logs(&self, query: LogQuery) -> Result<LogPage, StorageError> {
         self.request(|reply| Command::QueryLogs { query, reply })
             .await
+    }
+
+    pub async fn query_network(&self, query: NetworkQuery) -> Result<NetworkPage, StorageError> {
+        self.request(|reply| Command::QueryNetwork { query, reply })
+            .await
+    }
+
+    pub async fn get_network_detail(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<Option<NetworkDetail>, StorageError> {
+        let session_id = session_id.to_string();
+        let request_id = request_id.to_string();
+        self.request(|reply| Command::GetNetworkDetail {
+            session_id,
+            request_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn clear_session_network(
+        &self,
+        session_id: &str,
+    ) -> Result<ClearNetworkResult, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ClearSessionNetwork { session_id, reply })
+            .await
+    }
+
+    pub async fn export_session_network(
+        &self,
+        session_id: &str,
+    ) -> Result<NetworkExportDocument, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ExportSessionNetwork { session_id, reply })
+            .await
+    }
+
+    pub async fn export_network_request(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<Option<NetworkRequestExportDocument>, StorageError> {
+        let session_id = session_id.to_string();
+        let request_id = request_id.to_string();
+        self.request(|reply| Command::ExportNetworkRequest {
+            session_id,
+            request_id,
+            reply,
+        })
+        .await
     }
 
     pub async fn get_log_detail(
@@ -809,6 +979,13 @@ fn record_worker_success(health: &Arc<Mutex<StorageHealth>>, batches: u64, event
     }
 }
 
+fn record_network_success(health: &Arc<Mutex<StorageHealth>>, batches: u64, requests: u64) {
+    if let Ok(mut health) = health.lock() {
+        health.write_batches = health.write_batches.saturating_add(batches);
+        health.network_requests_written = health.network_requests_written.saturating_add(requests);
+    }
+}
+
 fn worker_loop(
     mut connection: Connection,
     mut receiver: mpsc::Receiver<Command>,
@@ -818,6 +995,12 @@ fn worker_loop(
     let mut session_counts: HashMap<String, i64> = HashMap::new();
     let mut total_count: i64 = connection
         .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+        .unwrap_or(0);
+    let mut network_session_counts: HashMap<String, i64> = HashMap::new();
+    let mut network_total_count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
+            row.get(0)
+        })
         .unwrap_or(0);
     let mut pending: std::collections::VecDeque<Command> = std::collections::VecDeque::new();
 
@@ -854,6 +1037,14 @@ fn worker_loop(
                     record_worker_error(
                         &health,
                         "Local log storage could not update a session.",
+                        0,
+                    );
+                }
+                if mark_session_network_interrupted(&connection, &session_id, ended_at_ms).is_err()
+                {
+                    record_worker_error(
+                        &health,
+                        "Local network storage could not mark unfinished requests.",
                         0,
                     );
                 }
@@ -905,6 +1096,81 @@ fn worker_loop(
                         );
                     }
                 }
+            }
+            Command::InsertNetworkEvents(events) => {
+                let mut extra: Vec<CapturedNetworkEvent> = Vec::new();
+                while events.len() + extra.len() < 512 {
+                    match receiver.try_recv() {
+                        Ok(Command::InsertNetworkEvents(more)) => extra.extend(more),
+                        Ok(other) => {
+                            pending.push_back(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let mut all = events;
+                all.extend(extra);
+                let event_count = all.len() as u64;
+                match apply_network_events(
+                    &mut connection,
+                    &config,
+                    all,
+                    &mut network_session_counts,
+                    &mut network_total_count,
+                ) {
+                    Ok(inserted) => {
+                        record_network_success(&health, 1, inserted);
+                    }
+                    Err(error) => {
+                        let _ = error;
+                        record_worker_error(
+                            &health,
+                            "Local network storage could not save a captured request.",
+                            event_count,
+                        );
+                    }
+                }
+            }
+            Command::QueryNetwork { query, reply } => {
+                let _ = reply.send(query_network(&connection, query));
+            }
+            Command::GetNetworkDetail {
+                session_id,
+                request_id,
+                reply,
+            } => {
+                let _ = reply.send(get_network_detail(&connection, &session_id, &request_id));
+            }
+            Command::ClearSessionNetwork { session_id, reply } => {
+                let result = clear_session_network(
+                    &mut connection,
+                    &session_id,
+                    &mut network_session_counts,
+                    &mut network_total_count,
+                );
+                if let Err(_error) = &result {
+                    record_worker_error(
+                        &health,
+                        "Local network storage could not clear session requests.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::ExportSessionNetwork { session_id, reply } => {
+                let _ = reply.send(export_session_network(&connection, &config, &session_id));
+            }
+            Command::ExportNetworkRequest {
+                session_id,
+                request_id,
+                reply,
+            } => {
+                let _ = reply.send(export_network_request(
+                    &connection,
+                    &session_id,
+                    &request_id,
+                ));
             }
             Command::QueryLogs { query, reply } => {
                 let _ = reply.send(query_logs(&connection, &config, query));
@@ -1564,11 +1830,16 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> Result<LogSessionSummary
         last_log_at_ms: row
             .get::<_, Option<i64>>(12)?
             .map(|value| value.max(0) as u64),
+        network_count: row.get::<_, i64>(13)?.max(0) as u64,
+        last_network_at_ms: row
+            .get::<_, Option<i64>>(14)?
+            .map(|value| value.max(0) as u64),
     })
 }
 
 const SESSION_SELECT: &str = "SELECT id, app_name, app_version, device_name, platform, os_version,
-    client_name, client_version, started_at_ms, ended_at_ms, event_count, dropped_reported, last_log_at_ms
+    client_name, client_version, started_at_ms, ended_at_ms, event_count, dropped_reported,
+    last_log_at_ms, network_count, last_network_at_ms
     FROM sessions";
 
 fn get_session_summary(
@@ -1592,7 +1863,7 @@ fn list_sessions(
     let limit = limit.clamp(1, MAX_SESSION_LIST_LIMIT) as i64;
     let mut statement = connection
         .prepare(&format!(
-            "{SESSION_SELECT} ORDER BY COALESCE(last_log_at_ms, started_at_ms) DESC, started_at_ms DESC LIMIT ?1"
+            "{SESSION_SELECT} ORDER BY COALESCE(last_network_at_ms, last_log_at_ms, started_at_ms) DESC, started_at_ms DESC LIMIT ?1"
         ))
         .map_err(|_| StorageError::ReadFailed)?;
     let rows = statement
@@ -1712,6 +1983,7 @@ fn export_session(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn captured(session_id: &str, index: usize, level: LogLevel, message: &str) -> CapturedLog {
         CapturedLog {
@@ -2165,6 +2437,804 @@ mod tests {
         .expect("reopen");
         let sessions = reopened.list_sessions(10).await.expect("sessions");
         assert!(sessions.is_empty(), "expired sessions should be pruned");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn network_start(
+        session_id: &str,
+        request_id: &str,
+        event_id: &str,
+        timestamp_ms: u64,
+        method: reactocrown_protocol::HttpMethod,
+        url: &str,
+    ) -> CapturedNetworkEvent {
+        CapturedNetworkEvent::Start(CapturedNetworkStart {
+            event_id: event_id.to_string(),
+            session_id: session_id.to_string(),
+            timestamp_ms,
+            received_at_ms: timestamp_ms + 10,
+            request_id: request_id.to_string(),
+            method,
+            url: url.to_string(),
+            transport: reactocrown_protocol::NetworkTransport::Fetch,
+            request_headers: Some(BTreeMap::from([(
+                "authorization".to_string(),
+                "Bearer secret-token-value".to_string(),
+            )])),
+            request_body: Some(reactocrown_protocol::NetworkBody {
+                value: json!({ "password": "secret-password", "title": "visible" }),
+                bytes: Some(48),
+                truncated: None,
+            }),
+            request_body_omitted: None,
+            request_size_bytes: Some(48),
+        })
+    }
+
+    fn network_complete(
+        session_id: &str,
+        request_id: &str,
+        event_id: &str,
+        timestamp_ms: u64,
+        status: u16,
+        duration_ms: u64,
+    ) -> CapturedNetworkEvent {
+        CapturedNetworkEvent::Complete(CapturedNetworkComplete {
+            event_id: event_id.to_string(),
+            session_id: session_id.to_string(),
+            timestamp_ms,
+            received_at_ms: timestamp_ms + 5,
+            request_id: request_id.to_string(),
+            status,
+            status_text: Some("OK".to_string()),
+            duration_ms,
+            response_headers: Some(BTreeMap::from([(
+                "set-cookie".to_string(),
+                "session=secret-cookie".to_string(),
+            )])),
+            response_body: Some(reactocrown_protocol::NetworkBody {
+                value: json!({ "token": "secret-response-token", "safe": "visible-response" }),
+                bytes: Some(120),
+                truncated: Some(false),
+            }),
+            response_body_omitted: None,
+            request_size_bytes: Some(48),
+            response_size_bytes: Some(120),
+            timing: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn correlates_queries_redacts_and_exports_network_requests() {
+        use reactocrown_protocol::{HttpMethod, NetworkBodyOmittedReason};
+
+        let storage = open_test().await;
+        storage.upsert_session(metadata("sess-net"));
+        storage.upsert_session(SessionMetadata {
+            session_id: "sess-other".to_string(),
+            ..metadata("sess-other")
+        });
+
+        let start = network_start(
+            "sess-net",
+            "req-1",
+            "evt-net-1",
+            1_700_000_000_100,
+            HttpMethod::Post,
+            "http://127.0.0.1:7070/v1/tasks?token=secret-query-token",
+        );
+        let complete = network_complete(
+            "sess-net",
+            "req-1",
+            "evt-net-2",
+            1_700_000_000_300,
+            200,
+            200,
+        );
+        let duplicate_complete = network_complete(
+            "sess-net",
+            "req-1",
+            "evt-net-2-dup",
+            1_700_000_000_400,
+            500,
+            300,
+        );
+        let failure = CapturedNetworkEvent::Failure(CapturedNetworkFailure {
+            event_id: "evt-net-3".to_string(),
+            session_id: "sess-net".to_string(),
+            timestamp_ms: 1_700_000_000_500,
+            received_at_ms: 1_700_000_000_510,
+            request_id: "req-2".to_string(),
+            duration_ms: Some(450),
+            error_message: "Request failed with password=secret-failure".to_string(),
+            timed_out: true,
+        });
+        let cancel = CapturedNetworkEvent::Cancel(CapturedNetworkCancel {
+            event_id: "evt-net-4".to_string(),
+            session_id: "sess-net".to_string(),
+            timestamp_ms: 1_700_000_000_600,
+            received_at_ms: 1_700_000_000_610,
+            request_id: "req-3".to_string(),
+            duration_ms: Some(30),
+            reason: Some("Aborted by synthetic caller".to_string()),
+        });
+        let early_complete = CapturedNetworkEvent::Complete(CapturedNetworkComplete {
+            event_id: "evt-net-5".to_string(),
+            session_id: "sess-net".to_string(),
+            timestamp_ms: 1_700_000_000_700,
+            received_at_ms: 1_700_000_000_710,
+            request_id: "req-4".to_string(),
+            status: 404,
+            status_text: None,
+            duration_ms: 90,
+            response_headers: None,
+            response_body: None,
+            response_body_omitted: Some(NetworkBodyOmittedReason::CaptureDisabled),
+            request_size_bytes: None,
+            response_size_bytes: Some(64),
+            timing: None,
+        });
+        let late_start = CapturedNetworkEvent::Start(CapturedNetworkStart {
+            event_id: "evt-net-6".to_string(),
+            session_id: "sess-net".to_string(),
+            timestamp_ms: 1_700_000_000_610,
+            received_at_ms: 1_700_000_000_720,
+            request_id: "req-4".to_string(),
+            method: HttpMethod::Get,
+            url: "http://127.0.0.1:7070/v1/missing".to_string(),
+            transport: reactocrown_protocol::NetworkTransport::Xhr,
+            request_headers: None,
+            request_body: None,
+            request_body_omitted: None,
+            request_size_bytes: None,
+        });
+        let other_request = network_start(
+            "sess-other",
+            "req-other",
+            "evt-other-1",
+            1_700_000_000_800,
+            HttpMethod::Get,
+            "http://127.0.0.1:7070/v1/other",
+        );
+
+        storage.insert_network_events(vec![
+            start,
+            complete,
+            duplicate_complete,
+            failure,
+            cancel,
+            early_complete,
+            late_start,
+            other_request,
+        ]);
+        storage.flush().await.expect("flush");
+
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        let session = sessions
+            .iter()
+            .find(|item| item.session_id == "sess-net")
+            .expect("session summary");
+        assert_eq!(session.network_count, 4);
+        assert_eq!(session.log_count, 0);
+        assert_eq!(session.last_network_at_ms, Some(1_700_000_000_700));
+
+        let page = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-net".to_string(),
+                cursor_id: None,
+                limit: 250,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("network page");
+        assert_eq!(page.rows.len(), 4);
+        assert_eq!(page.matched_count, 4);
+        assert!(!page.has_more);
+        assert_eq!(page.facets.total, 4);
+        assert_eq!(page.facets.failed, 2);
+        assert_eq!(page.facets.pending, 0);
+        assert_eq!(page.facets.cancelled, 1);
+        assert_eq!(page.facets.transferred_bytes, 120 + 64);
+
+        let first = page
+            .rows
+            .iter()
+            .find(|row| row.request_id == "req-1")
+            .expect("req-1 row");
+        assert_eq!(first.state, NetworkRequestState::Success);
+        assert_eq!(first.status_code, Some(200));
+        assert_eq!(first.duration_ms, Some(200));
+        assert_eq!(first.method, Some(HttpMethod::Post));
+        assert!(!first.url.contains("secret-query-token"));
+        assert!(first.url.contains("token=[redacted]"));
+        assert!(first.has_request_body);
+        assert!(first.has_response_body);
+
+        let reordered = page
+            .rows
+            .iter()
+            .find(|row| row.request_id == "req-4")
+            .expect("req-4 row");
+        assert_eq!(reordered.state, NetworkRequestState::Success);
+        assert_eq!(reordered.status_code, Some(404));
+        assert_eq!(reordered.method, Some(HttpMethod::Get));
+        assert_eq!(reordered.url, "http://127.0.0.1:7070/v1/missing");
+        assert_eq!(
+            reordered.transport,
+            Some(reactocrown_protocol::NetworkTransport::Xhr)
+        );
+        assert_eq!(reordered.started_at_ms, 1_700_000_000_610);
+        assert_eq!(
+            reordered.response_body_omitted,
+            Some(NetworkBodyOmittedReason::CaptureDisabled)
+        );
+
+        let detail = storage
+            .get_network_detail("sess-net", "req-1")
+            .await
+            .expect("detail")
+            .expect("stored detail");
+        assert_eq!(
+            detail
+                .request_headers
+                .as_ref()
+                .unwrap()
+                .get("authorization")
+                .map(String::as_str),
+            Some("[redacted]")
+        );
+        assert_eq!(
+            detail
+                .response_headers
+                .as_ref()
+                .unwrap()
+                .get("set-cookie")
+                .map(String::as_str),
+            Some("[redacted]")
+        );
+        let encoded = serde_json::to_string(&detail).expect("serialize detail");
+        assert!(!encoded.contains("secret-token-value"));
+        assert!(!encoded.contains("secret-password"));
+        assert!(!encoded.contains("secret-cookie"));
+        assert!(!encoded.contains("secret-response-token"));
+        assert!(!encoded.contains("secret-query-token"));
+        assert!(encoded.contains("visible"));
+        assert!(encoded.contains("visible-response"));
+        assert_eq!(
+            detail.request_body.as_ref().unwrap().value["password"],
+            json!("[redacted]")
+        );
+
+        let filtered = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-net".to_string(),
+                cursor_id: None,
+                limit: 250,
+                search: Some("tasks".to_string()),
+                method: Some(HttpMethod::Post),
+                status_group: Some("2xx".to_string()),
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("filtered page");
+        assert_eq!(filtered.rows.len(), 1);
+        assert_eq!(filtered.rows[0].request_id, "req-1");
+
+        let failed_page = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-net".to_string(),
+                cursor_id: None,
+                limit: 250,
+                search: None,
+                method: None,
+                status_group: Some("failed".to_string()),
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("failed page");
+        assert_eq!(failed_page.rows.len(), 2);
+        assert!(failed_page.rows.iter().any(|row| row.request_id == "req-2"));
+        assert!(failed_page.rows.iter().any(|row| row.request_id == "req-4"));
+
+        let sorted = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-net".to_string(),
+                cursor_id: None,
+                limit: 2,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: Some(NetworkSortField::Duration),
+                sort_dir: Some(SortDirection::Asc),
+            })
+            .await
+            .expect("sorted page");
+        assert_eq!(sorted.rows[0].request_id, "req-3");
+        assert_eq!(sorted.rows[1].request_id, "req-4");
+        assert!(sorted.has_more);
+        let next = storage
+            .query_network(NetworkQuery {
+                direction: NetworkDirection::Older,
+                session_id: "sess-net".to_string(),
+                cursor_id: Some(sorted.rows[1].id),
+                limit: 2,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: Some(NetworkSortField::Duration),
+                sort_dir: Some(SortDirection::Asc),
+            })
+            .await
+            .expect("next sorted page");
+        assert_eq!(next.rows[0].request_id, "req-1");
+        assert_eq!(next.rows[1].request_id, "req-2");
+        assert!(!next.has_more);
+
+        let export = storage
+            .export_session_network("sess-net")
+            .await
+            .expect("export");
+        assert_eq!(export.format, "reactocrown.network.v1");
+        assert_eq!(export.requests.len(), 4);
+        let export_json = serde_json::to_string(&export).expect("serialize export");
+        assert!(!export_json.contains("secret-"));
+        assert_eq!(export.session.network_count, 4);
+
+        let cleared = storage
+            .clear_session_network("sess-net")
+            .await
+            .expect("clear network");
+        assert_eq!(cleared.cleared, 4);
+        let empty = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-net".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("empty page");
+        assert!(empty.rows.is_empty());
+        let other = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-other".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("other session page");
+        assert_eq!(other.rows.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn marks_unfinished_requests_interrupted_on_disconnect_and_reopen() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-network-unfinished-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("network.sqlite3");
+        {
+            let storage = Storage::open(&path, StorageConfig::default()).expect("open");
+            storage.upsert_session(metadata("sess-open"));
+            storage.insert_network_events(vec![network_start(
+                "sess-open",
+                "req-open",
+                "evt-open-1",
+                1_700_000_000_000,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/slow",
+            )]);
+            storage.flush().await.expect("flush");
+            storage.end_session("sess-open", 1_700_000_001_000);
+            storage.flush().await.expect("flush end");
+            let page = storage
+                .query_network(NetworkQuery {
+                    direction: Default::default(),
+                    session_id: "sess-open".to_string(),
+                    cursor_id: None,
+                    limit: 10,
+                    search: None,
+                    method: None,
+                    status_group: None,
+                    transport: None,
+                    sort_by: None,
+                    sort_dir: None,
+                })
+                .await
+                .expect("page");
+            assert_eq!(page.rows[0].state, NetworkRequestState::Interrupted);
+            assert_eq!(page.rows[0].completed_at_ms, Some(1_700_000_001_000));
+
+            // A request left pending when the process stops becomes interrupted
+            // when the database is reopened.
+            storage.upsert_session(metadata("sess-crash"));
+            storage.insert_network_events(vec![network_start(
+                "sess-crash",
+                "req-crash",
+                "evt-crash-1",
+                1_700_000_002_000,
+                reactocrown_protocol::HttpMethod::Post,
+                "http://127.0.0.1:7070/v1/tasks",
+            )]);
+            storage.flush().await.expect("flush crash start");
+        }
+        let reopened = Storage::open(&path, StorageConfig::default()).expect("reopen");
+        let page = reopened
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-crash".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("reopened page");
+        assert_eq!(page.rows[0].state, NetworkRequestState::Interrupted);
+        assert!(page.rows[0]
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Session ended"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn enforces_network_retention_limits() {
+        let storage = Storage::open_in_memory(StorageConfig {
+            max_requests_per_session: 2,
+            max_total_requests: 3,
+            ..StorageConfig::default()
+        })
+        .expect("open");
+        storage.upsert_session(metadata("sess-a"));
+        storage.upsert_session(metadata("sess-b"));
+        storage.insert_network_events(vec![
+            network_start(
+                "sess-a",
+                "req-1",
+                "evt-a-1",
+                1,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/one",
+            ),
+            network_start(
+                "sess-a",
+                "req-2",
+                "evt-a-2",
+                2,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/two",
+            ),
+            network_start(
+                "sess-a",
+                "req-3",
+                "evt-a-3",
+                3,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/three",
+            ),
+            network_start(
+                "sess-b",
+                "req-4",
+                "evt-b-4",
+                4,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/four",
+            ),
+            network_start(
+                "sess-b",
+                "req-5",
+                "evt-b-5",
+                5,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/five",
+            ),
+        ]);
+        storage.flush().await.expect("flush");
+        let page_a = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-a".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: Some(NetworkSortField::Time),
+                sort_dir: Some(SortDirection::Asc),
+            })
+            .await
+            .expect("page a");
+        assert_eq!(page_a.rows.len(), 1);
+        assert_eq!(page_a.rows[0].request_id, "req-3");
+        let page_b = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-b".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: Some(NetworkSortField::Time),
+                sort_dir: Some(SortDirection::Asc),
+            })
+            .await
+            .expect("page b");
+        assert_eq!(page_b.rows.len(), 2);
+        // Global retention of 3 removed the oldest remaining row (req-2).
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        let a = sessions
+            .iter()
+            .find(|session| session.session_id == "sess-a")
+            .expect("session a");
+        assert_eq!(a.network_count, 1);
+    }
+
+    #[tokio::test]
+    async fn pages_chronological_latest_older_and_newer_windows() {
+        let storage = open_test().await;
+        storage.upsert_session(metadata("sess-time"));
+        let events: Vec<CapturedNetworkEvent> = (1..=5)
+            .map(|index| {
+                network_start(
+                    "sess-time",
+                    &format!("req-{index}"),
+                    &format!("evt-time-{index}"),
+                    index,
+                    reactocrown_protocol::HttpMethod::Get,
+                    &format!("http://127.0.0.1:7070/v1/tasks/{index}"),
+                )
+            })
+            .collect();
+        storage.insert_network_events(events);
+        storage.flush().await.expect("flush");
+
+        let base = || NetworkQuery {
+            direction: NetworkDirection::Latest,
+            session_id: "sess-time".to_string(),
+            cursor_id: None,
+            limit: 2,
+            search: None,
+            method: None,
+            status_group: None,
+            transport: None,
+            sort_by: Some(NetworkSortField::Time),
+            sort_dir: Some(SortDirection::Asc),
+        };
+        let latest = storage.query_network(base()).await.expect("latest window");
+        assert_eq!(
+            latest
+                .rows
+                .iter()
+                .map(|row| row.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["req-4", "req-5"]
+        );
+        assert!(latest.has_more);
+
+        let mut older_query = base();
+        older_query.direction = NetworkDirection::Older;
+        older_query.cursor_id = Some(latest.rows[0].id);
+        let older = storage
+            .query_network(older_query)
+            .await
+            .expect("older window");
+        assert_eq!(
+            older
+                .rows
+                .iter()
+                .map(|row| row.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["req-2", "req-3"]
+        );
+        assert!(older.has_more);
+
+        let mut oldest_query = base();
+        oldest_query.direction = NetworkDirection::Older;
+        oldest_query.cursor_id = Some(older.rows[0].id);
+        let oldest = storage
+            .query_network(oldest_query)
+            .await
+            .expect("oldest window");
+        assert_eq!(
+            oldest
+                .rows
+                .iter()
+                .map(|row| row.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["req-1"]
+        );
+        assert!(!oldest.has_more);
+
+        let mut newer_query = base();
+        newer_query.direction = NetworkDirection::Newer;
+        newer_query.cursor_id = Some(older.rows[1].id);
+        let newer = storage
+            .query_network(newer_query)
+            .await
+            .expect("newer window");
+        assert_eq!(
+            newer
+                .rows
+                .iter()
+                .map(|row| row.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["req-4", "req-5"]
+        );
+    }
+
+    #[tokio::test]
+    async fn migrates_existing_v1_log_database_for_network_capture() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-migration-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("v1.sqlite3");
+        {
+            let connection = Connection::open(&path).expect("open v1 db");
+            connection
+                .execute_batch(
+                    "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL);
+                    CREATE TABLE applications (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name TEXT NOT NULL,
+                        version TEXT NOT NULL DEFAULT '',
+                        platform TEXT NOT NULL DEFAULT '',
+                        first_seen_at_ms INTEGER NOT NULL,
+                        last_seen_at_ms INTEGER NOT NULL,
+                        UNIQUE(name, version, platform)
+                    );
+                    CREATE TABLE devices (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        identity_key TEXT NOT NULL UNIQUE,
+                        name TEXT NOT NULL,
+                        platform TEXT NOT NULL DEFAULT '',
+                        os_version TEXT NOT NULL DEFAULT '',
+                        first_seen_at_ms INTEGER NOT NULL,
+                        last_seen_at_ms INTEGER NOT NULL
+                    );
+                    CREATE TABLE sessions (
+                        id TEXT PRIMARY KEY,
+                        application_ref_id INTEGER REFERENCES applications(id) ON DELETE SET NULL,
+                        device_ref_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+                        client_name TEXT NOT NULL,
+                        client_version TEXT NOT NULL,
+                        capabilities_json TEXT NOT NULL,
+                        app_name TEXT,
+                        app_version TEXT,
+                        platform TEXT,
+                        device_name TEXT,
+                        device_id TEXT,
+                        os_version TEXT,
+                        runtime_version TEXT,
+                        started_at_ms INTEGER NOT NULL,
+                        ended_at_ms INTEGER,
+                        event_count INTEGER NOT NULL DEFAULT 0,
+                        dropped_reported INTEGER NOT NULL DEFAULT 0,
+                        last_log_at_ms INTEGER,
+                        created_at_ms INTEGER NOT NULL
+                    );
+                    CREATE TABLE log_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                        event_id TEXT NOT NULL,
+                        timestamp_ms INTEGER NOT NULL,
+                        received_at_ms INTEGER NOT NULL,
+                        level TEXT NOT NULL,
+                        source TEXT,
+                        message TEXT NOT NULL,
+                        message_truncated INTEGER NOT NULL DEFAULT 0,
+                        args_json TEXT,
+                        args_truncated INTEGER NOT NULL DEFAULT 0,
+                        stack TEXT,
+                        stack_truncated INTEGER NOT NULL DEFAULT 0,
+                        repeat_key TEXT NOT NULL,
+                        payload_bytes INTEGER NOT NULL,
+                        UNIQUE(session_id, event_id)
+                    );
+                    INSERT INTO schema_migrations (version, applied_at_ms) VALUES (1, 4102444800000);
+                    INSERT INTO sessions (
+                        id, client_name, client_version, capabilities_json, started_at_ms,
+                        created_at_ms, event_count
+                    ) VALUES ('sess-v1', '@reactocrown/react-native', '0.1.0', '[\"logs\"]',
+                        4102444800000, 4102444800000, 1);
+                    INSERT INTO log_events (
+                        session_id, event_id, timestamp_ms, received_at_ms, level, message,
+                        repeat_key, payload_bytes
+                    ) VALUES ('sess-v1', 'evt-v1', 4102444800000, 4102444800001, 'info',
+                        'Persisted before network support', 'v1', 32);",
+                )
+                .expect("create v1 schema");
+        }
+        let storage = Storage::open(&path, StorageConfig::default()).expect("upgrade v1 db");
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].log_count, 1);
+        assert_eq!(sessions[0].network_count, 0);
+
+        let logs = storage
+            .query_logs(LogQuery {
+                session_id: "sess-v1".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("existing logs");
+        assert_eq!(logs.rows.len(), 1);
+        assert_eq!(
+            logs.rows[0].message_preview,
+            "Persisted before network support"
+        );
+
+        storage.insert_network_events(vec![network_start(
+            "sess-v1",
+            "req-after-upgrade",
+            "evt-net-upgrade",
+            now_ms(),
+            reactocrown_protocol::HttpMethod::Get,
+            "http://127.0.0.1:7070/v1/tasks",
+        )]);
+        storage.flush().await.expect("flush");
+        let network = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-v1".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("network after upgrade");
+        assert_eq!(network.rows.len(), 1);
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

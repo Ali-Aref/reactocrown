@@ -35,6 +35,30 @@ export type Capability = (typeof CAPABILITIES)[number];
 export const LOG_LEVELS = ["trace", "debug", "info", "warning", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
+export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+export const NETWORK_TRANSPORTS = ["fetch", "xhr"] as const;
+export type NetworkTransport = (typeof NETWORK_TRANSPORTS)[number];
+
+export const NETWORK_BODY_OMITTED_REASONS = [
+  "capture_disabled",
+  "empty",
+  "too_large",
+  "streaming",
+  "unsupported",
+  "read_error",
+] as const;
+export type NetworkBodyOmittedReason = (typeof NETWORK_BODY_OMITTED_REASONS)[number];
+
+export const MAX_NETWORK_URL_CHARS = 2048;
+export const MAX_NETWORK_HEADER_COUNT = 64;
+export const MAX_NETWORK_HEADER_KEY_CHARS = 128;
+export const MAX_NETWORK_HEADER_VALUE_CHARS = 2048;
+export const MAX_NETWORK_BODY_STRING_CHARS = 32768;
+export const MAX_NETWORK_BODY_ITEMS = 50;
+export const MAX_NETWORK_TIMING_MS = 3_600_000;
+
 export const REJECTION_CODES = [
   "unauthorized",
   "unsupported_protocol",
@@ -98,6 +122,57 @@ export interface DeviceInfoPayload {
   runtimeVersion?: string;
 }
 
+export interface NetworkBody {
+  value: JsonValue;
+  bytes?: number;
+  truncated?: boolean;
+}
+
+export interface NetworkTiming {
+  dnsMs?: number;
+  connectMs?: number;
+  tlsMs?: number;
+  waitingMs?: number;
+  downloadMs?: number;
+}
+
+export interface NetworkStartPayload {
+  requestId: string;
+  method: HttpMethod;
+  url: string;
+  transport: NetworkTransport;
+  requestHeaders?: Record<string, string>;
+  requestBody?: NetworkBody;
+  requestBodyOmitted?: NetworkBodyOmittedReason;
+  requestSizeBytes?: number;
+}
+
+export interface NetworkCompletePayload {
+  requestId: string;
+  status: number;
+  statusText?: string;
+  durationMs: number;
+  responseHeaders?: Record<string, string>;
+  responseBody?: NetworkBody;
+  responseBodyOmitted?: NetworkBodyOmittedReason;
+  requestSizeBytes?: number;
+  responseSizeBytes?: number;
+  timing?: NetworkTiming;
+}
+
+export interface NetworkFailurePayload {
+  requestId: string;
+  durationMs?: number;
+  errorMessage: string;
+  timedOut?: boolean;
+}
+
+export interface NetworkCancelPayload {
+  requestId: string;
+  durationMs?: number;
+  reason?: string;
+}
+
 export type Event =
   | {
       id: string;
@@ -110,6 +185,30 @@ export type Event =
       type: "device.info";
       timestamp: number;
       payload: DeviceInfoPayload;
+    }
+  | {
+      id: string;
+      type: "network.start";
+      timestamp: number;
+      payload: NetworkStartPayload;
+    }
+  | {
+      id: string;
+      type: "network.complete";
+      timestamp: number;
+      payload: NetworkCompletePayload;
+    }
+  | {
+      id: string;
+      type: "network.failure";
+      timestamp: number;
+      payload: NetworkFailurePayload;
+    }
+  | {
+      id: string;
+      type: "network.cancel";
+      timestamp: number;
+      payload: NetworkCancelPayload;
     };
 
 export interface EventBatchPayload {
@@ -431,6 +530,238 @@ function validateDeviceInfoPayload(value: unknown): asserts value is DeviceInfoP
   }
 }
 
+function isHttpMethod(value: unknown): value is HttpMethod {
+  return typeof value === "string" && (HTTP_METHODS as readonly string[]).includes(value);
+}
+
+function isNetworkTransport(value: unknown): value is NetworkTransport {
+  return typeof value === "string" && (NETWORK_TRANSPORTS as readonly string[]).includes(value);
+}
+
+function isBodyOmittedReason(value: unknown): value is NetworkBodyOmittedReason {
+  return (
+    typeof value === "string" && (NETWORK_BODY_OMITTED_REASONS as readonly string[]).includes(value)
+  );
+}
+
+function isSingleLine(value: string): boolean {
+  return !/[\r\n]/.test(value);
+}
+
+function validateBoundedInteger(value: unknown, min: number, max: number, context: string): void {
+  if (!isIntegerInRange(value, min, max)) {
+    malformed(`${context} is invalid.`);
+  }
+}
+
+function validateHeaderMap(value: unknown, context: string): void {
+  const record = requireRecord(value, context);
+  const entries = Object.entries(record);
+  if (entries.length > MAX_NETWORK_HEADER_COUNT) {
+    malformed(`${context} has too many headers.`);
+  }
+  for (const [key, headerValue] of entries) {
+    if (
+      !isBoundedString(key, 1, MAX_NETWORK_HEADER_KEY_CHARS) ||
+      !isSingleLine(key) ||
+      !isBoundedString(headerValue, 0, MAX_NETWORK_HEADER_VALUE_CHARS) ||
+      /[\r\n]/.test(headerValue)
+    ) {
+      malformed(`${context} contains an invalid header.`);
+    }
+  }
+}
+
+function validateNetworkBody(value: unknown, context: string): void {
+  const record = requireRecord(value, context);
+  assertExactKeys(record, ["value"], ["bytes", "truncated"], context);
+  if (typeof record.value === "string") {
+    if (charLength(record.value) > MAX_NETWORK_BODY_STRING_CHARS) {
+      malformed(`${context} text is too long.`);
+    }
+  } else if (typeof record.value === "number") {
+    if (!Number.isFinite(record.value)) {
+      malformed(`${context} number is invalid.`);
+    }
+  } else {
+    validateJsonValue(record.value, 0);
+    if (Array.isArray(record.value) && record.value.length > MAX_NETWORK_BODY_ITEMS) {
+      malformed(`${context} has too many items.`);
+    }
+    if (isRecord(record.value) && Object.keys(record.value).length > MAX_NETWORK_BODY_ITEMS) {
+      malformed(`${context} has too many properties.`);
+    }
+  }
+  if (record.bytes !== undefined) {
+    validateBoundedInteger(record.bytes, 0, 1_000_000_000, `${context} bytes`);
+  }
+  if (record.truncated !== undefined && typeof record.truncated !== "boolean") {
+    malformed(`${context} truncated flag is invalid.`);
+  }
+}
+
+function validateNetworkTiming(value: unknown, context: string): void {
+  const record = requireRecord(value, context);
+  assertExactKeys(record, [], ["dnsMs", "connectMs", "tlsMs", "waitingMs", "downloadMs"], context);
+  for (const key of ["dnsMs", "connectMs", "tlsMs", "waitingMs", "downloadMs"] as const) {
+    if (record[key] !== undefined) {
+      validateBoundedInteger(record[key], 0, MAX_NETWORK_TIMING_MS, `${context} ${key}`);
+    }
+  }
+}
+
+function validateNetworkStartPayload(value: unknown): asserts value is NetworkStartPayload {
+  const record = requireRecord(value, "network.start payload");
+  assertExactKeys(
+    record,
+    ["requestId", "method", "url", "transport"],
+    ["requestHeaders", "requestBody", "requestBodyOmitted", "requestSizeBytes"],
+    "network.start payload",
+  );
+  if (!isId(record.requestId)) {
+    malformed("network.start requestId is invalid.");
+  }
+  if (!isHttpMethod(record.method)) {
+    malformed("network.start method is invalid.");
+  }
+  if (!isBoundedString(record.url, 1, MAX_NETWORK_URL_CHARS) || !isSingleLine(record.url)) {
+    malformed("network.start URL is invalid.");
+  }
+  if (!isNetworkTransport(record.transport)) {
+    malformed("network.start transport is invalid.");
+  }
+  if (record.requestHeaders !== undefined) {
+    validateHeaderMap(record.requestHeaders, "network.start requestHeaders");
+  }
+  if (record.requestBody !== undefined) {
+    validateNetworkBody(record.requestBody, "network.start requestBody");
+  }
+  if (record.requestBodyOmitted !== undefined && !isBodyOmittedReason(record.requestBodyOmitted)) {
+    malformed("network.start requestBodyOmitted is invalid.");
+  }
+  if (record.requestSizeBytes !== undefined) {
+    validateBoundedInteger(
+      record.requestSizeBytes,
+      0,
+      1_000_000_000,
+      "network.start requestSizeBytes",
+    );
+  }
+}
+
+function validateNetworkCompletePayload(value: unknown): asserts value is NetworkCompletePayload {
+  const record = requireRecord(value, "network.complete payload");
+  assertExactKeys(
+    record,
+    ["requestId", "status", "durationMs"],
+    [
+      "statusText",
+      "responseHeaders",
+      "responseBody",
+      "responseBodyOmitted",
+      "requestSizeBytes",
+      "responseSizeBytes",
+      "timing",
+    ],
+    "network.complete payload",
+  );
+  if (!isId(record.requestId)) {
+    malformed("network.complete requestId is invalid.");
+  }
+  validateBoundedInteger(record.status, 100, 599, "network.complete status");
+  if (record.statusText !== undefined) {
+    if (!isBoundedString(record.statusText, 1, 128) || !isSingleLine(record.statusText)) {
+      malformed("network.complete statusText is invalid.");
+    }
+  }
+  validateBoundedInteger(
+    record.durationMs,
+    0,
+    MAX_NETWORK_TIMING_MS,
+    "network.complete durationMs",
+  );
+  if (record.responseHeaders !== undefined) {
+    validateHeaderMap(record.responseHeaders, "network.complete responseHeaders");
+  }
+  if (record.responseBody !== undefined) {
+    validateNetworkBody(record.responseBody, "network.complete responseBody");
+  }
+  if (
+    record.responseBodyOmitted !== undefined &&
+    !isBodyOmittedReason(record.responseBodyOmitted)
+  ) {
+    malformed("network.complete responseBodyOmitted is invalid.");
+  }
+  if (record.requestSizeBytes !== undefined) {
+    validateBoundedInteger(
+      record.requestSizeBytes,
+      0,
+      1_000_000_000,
+      "network.complete requestSizeBytes",
+    );
+  }
+  if (record.responseSizeBytes !== undefined) {
+    validateBoundedInteger(
+      record.responseSizeBytes,
+      0,
+      1_000_000_000,
+      "network.complete responseSizeBytes",
+    );
+  }
+  if (record.timing !== undefined) {
+    validateNetworkTiming(record.timing, "network.complete timing");
+  }
+}
+
+function validateNetworkFailurePayload(value: unknown): asserts value is NetworkFailurePayload {
+  const record = requireRecord(value, "network.failure payload");
+  assertExactKeys(
+    record,
+    ["requestId", "errorMessage"],
+    ["durationMs", "timedOut"],
+    "network.failure payload",
+  );
+  if (!isId(record.requestId)) {
+    malformed("network.failure requestId is invalid.");
+  }
+  if (record.durationMs !== undefined) {
+    validateBoundedInteger(
+      record.durationMs,
+      0,
+      MAX_NETWORK_TIMING_MS,
+      "network.failure durationMs",
+    );
+  }
+  if (!isBoundedString(record.errorMessage, 1, 512) || !isSingleLine(record.errorMessage)) {
+    malformed("network.failure errorMessage is invalid.");
+  }
+  if (record.timedOut !== undefined && typeof record.timedOut !== "boolean") {
+    malformed("network.failure timedOut is invalid.");
+  }
+}
+
+function validateNetworkCancelPayload(value: unknown): asserts value is NetworkCancelPayload {
+  const record = requireRecord(value, "network.cancel payload");
+  assertExactKeys(record, ["requestId"], ["durationMs", "reason"], "network.cancel payload");
+  if (!isId(record.requestId)) {
+    malformed("network.cancel requestId is invalid.");
+  }
+  if (record.durationMs !== undefined) {
+    validateBoundedInteger(
+      record.durationMs,
+      0,
+      MAX_NETWORK_TIMING_MS,
+      "network.cancel durationMs",
+    );
+  }
+  if (
+    record.reason !== undefined &&
+    (!isBoundedString(record.reason, 1, 256) || !isSingleLine(record.reason))
+  ) {
+    malformed("network.cancel reason is invalid.");
+  }
+}
+
 function validateEvent(value: unknown): asserts value is Event {
   const record = requireRecord(value, "event");
   assertExactKeys(record, ["id", "type", "timestamp", "payload"], [], "event");
@@ -441,6 +772,14 @@ function validateEvent(value: unknown): asserts value is Event {
     validateLogPayload(record.payload);
   } else if (record.type === "device.info") {
     validateDeviceInfoPayload(record.payload);
+  } else if (record.type === "network.start") {
+    validateNetworkStartPayload(record.payload);
+  } else if (record.type === "network.complete") {
+    validateNetworkCompletePayload(record.payload);
+  } else if (record.type === "network.failure") {
+    validateNetworkFailurePayload(record.payload);
+  } else if (record.type === "network.cancel") {
+    validateNetworkCancelPayload(record.payload);
   } else {
     malformed("Unknown event type.");
   }

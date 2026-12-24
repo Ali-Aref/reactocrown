@@ -67,11 +67,14 @@ export function StatusBar() {
     : storedContext
       ? "Read-only history"
       : "unavailable";
+  const networkRoute = route === "network-requests";
   const eventLabel =
     activeDevice && status
       ? `${status.totalEvents} live events`
       : storedContext
-        ? `${storedContext.logCount} stored logs`
+        ? `${networkRoute ? storedContext.networkCount : storedContext.logCount} stored ${
+            networkRoute ? "requests" : "logs"
+          }`
         : `${fixtureEvents} fixture events`;
 
   return (

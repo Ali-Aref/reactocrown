@@ -9,6 +9,14 @@ export {
 } from "./redaction";
 export { safeSerialize, truncateChars, charLength, type SafeSerializeOptions } from "./serialize";
 export {
+  normalizeNetworkCaptureConfig,
+  registerNetworkCapture,
+  resetNetworkCaptureForTests,
+  type NetworkCaptureSink,
+  type RegisterNetworkCaptureOptions,
+  type ResolvedNetworkCaptureConfig,
+} from "./network";
+export {
   CONSOLE_METHODS,
   consoleArgsToLog,
   consoleMethodToLevel,
@@ -23,6 +31,7 @@ export type {
   ConsoleCaptureConfig,
   ExtensionContext,
   LogEntryInput,
+  NetworkCaptureConfig,
   PublishableEvent,
   QueueConfig,
   ReactoCrownClient,

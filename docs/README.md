@@ -13,6 +13,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   contract, pairing, bounds, loss semantics, redaction and SDK surface.
 - [Log storage and Logs inspector](architecture/log-storage.md) — SQLite
   worker, schema, bounds, cursors, retention, export, console hook and Logs UI.
+- [Network capture and Network Requests inspector](architecture/network-capture.md) —
+  network wire events, opt-in fetch/XHR/Axios instrumentation, bounded SQLite
+  network storage, loopback fixture API and the Network Requests UI.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -31,12 +34,17 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Sprint 02](sprints/sprint-02.md) — protocol, core SDK, server and live
   connection.
 - [Sprint 03](sprints/sprint-03.md) — SQLite log storage and Logs inspector.
+- [Sprint 04](sprints/sprint-04.md) — network capture and Network Requests
+  inspector.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection
   setup and connection states captures.
 - [Sprint 03 Figma references](screenshots/sprint-03/figma/) — approved Logs,
   toolbar, inspector and edge-state captures.
+- [Sprint 04 captures](screenshots/sprint-04/) — Network Requests preview and
+  verification captures (Figma frames inspected via Figwright before plugin
+  disconnect; see the sprint report for references).
 
 Plans describe intended work; sprint reports record what was actually
 delivered. When they disagree, the code and latest sprint report reflect the
