@@ -145,7 +145,7 @@ reactocrown/
 ├── pnpm-workspace.yaml
 ├── turbo.json
 ├── README.md
-└── LICENSE                       # Owner chooses license before distribution
+└── LICENSE                       # MIT License
 ```
 
 Keep Rust services modular without introducing microservices. The Tauri process owns the embedded engine. Keep the core independent of Tauri so it can be unit tested without a desktop window and reused later if needed. No separate daemon/headless product is required for the MVP.
@@ -561,7 +561,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 - Run repeatable release-build benchmarks defined in Section 4, including 100,000 stored events, 1,000 small events/sec workload, ten clients, large payloads, repeated inspector/device switching and long idle/reconnect cycles. Compare against Sprint 01 baseline; profile and address measured bottlenecks. Verify queues/caches/disk quotas remain bounded. Report dropped events and actual latency, not just throughput.
 - Audit Tauri capabilities/CSP, dependencies and licenses, token handling, import limits, redaction, SDK package artifacts and release build behavior. Fix release-blocking defects. Use only synthetic data.
 - Configure Tauri distribution for Linux, Windows and macOS. Produce local Linux package(s) appropriate for supported distro; verify install/uninstall and normal non-root launch without disabling security. Build other OS artifacts on native CI/runners and test on actual systems where available. Do not claim cross-platform support solely because compilation passes.
-- Prepare npm package builds, types, exports, peer dependency ranges, package smoke tests and local tarballs. Install a tarball into an independent test Expo project and validate setup without workspace aliases. Keep package names and release license subject to owner approval; do not publish to npm/GitHub automatically.
+- Prepare npm package builds, types, exports, peer dependency ranges, package smoke tests and local tarballs. Install a tarball into an independent test Expo project and validate setup without workspace aliases. Keep package names subject to owner approval; do not publish to npm/GitHub automatically.
 - Document quick start, SDK integration, each extension, connection/pairing, limits, troubleshooting, supported OS/Expo/RN/library versions, privacy and release process. Include Figma fidelity report, benchmark results, known issues and launch checklist. No auto-updater unless separately approved and signed infrastructure is available.
 
 **Automated checks:** full CI matrix, Rust and TypeScript tests, contract and integration tests, packaged SDK smoke tests, release build, benchmark regression checks and available platform smoke tests.
@@ -573,7 +573,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 - [ ] Test fresh install, upgrade, restart, disconnected mode, invalid import, privacy controls and production-disabled SDK.
 - [ ] Review recorded memory/CPU/startup/search/ingestion benchmarks and compare with target budgets. Verify responsive high-volume UI and bounded storage.
 - [ ] Install the locally packed SDK into a clean Expo application and follow the README without monorepo-only setup.
-- [ ] Review Windows/macOS/iOS results or explicit untested status; review release blockers, license choice and package-name availability.
+- [ ] Review Windows/macOS/iOS results or explicit untested status; review release blockers and package-name availability.
 
 **Exit gate:** Owner-approved release candidate, tested platform matrix, reproducible packaging, benchmark report, documented limitations and no unresolved critical security/data-integrity defects. Public release/publishing requires separate approval.
 
@@ -699,4 +699,4 @@ Use official documentation when validating implementation details and dependency
 - Local Expo builds: https://docs.expo.dev/guides/local-app-development/
 - Visual reference (not a replacement for approved Figma): https://seantheme.com/hud-react/ai
 
-**Planning assumptions:** The Figma MVP is already approved, but its actual frames were not provided for this implementation plan. The implementing agent must inspect them during each sprint. Dependency versions, final open-source license, package-name availability, secure LAN feasibility and non-Linux platform test access remain to be validated. The roadmap prioritizes working vertical slices, independent SDK ownership and measurable performance over adding speculative features.
+**Planning assumptions:** The Figma MVP is already approved, but its actual frames were not provided for this implementation plan. The implementing agent must inspect them during each sprint. Dependency versions, package-name availability, secure LAN feasibility and non-Linux platform test access remain to be validated. The roadmap prioritizes working vertical slices, independent SDK ownership and measurable performance over adding speculative features.
