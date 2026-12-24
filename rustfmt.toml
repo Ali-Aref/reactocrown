@@ -1,0 +1,3 @@
+# Keep Rust formatting aligned with the repository-wide 100-column style.
+max_width = 100
+newline_style = "Unix"
