@@ -2,7 +2,7 @@ import { Monitor, PlugZap } from "lucide-react";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
 import { CopyButton } from "@/components/CopyButton";
-import { DemoFixtureBadge } from "@/components/DemoNotice";
+import { DemoFixtureBadge } from "@/components/DemoFixtureBadge";
 import { EmptyState } from "@/components/EmptyState";
 import { StatusDot } from "@/components/StatusDot";
 import { Badge } from "@/components/ui/badge";
@@ -24,12 +24,14 @@ export function DeviceDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const navigate = useRouteStore((state) => state.navigate);
+  const route = useRouteStore((state) => state.route);
   const port = usePreferencesStore((state) => state.preferences.port);
   const address = websocketAddress(port);
+  const isWelcome = route === "welcome";
 
-  const goTo = (route: "welcome" | "logs") => {
+  const goTo = (target: "welcome" | "logs") => {
     onOpenChange(false);
-    navigate(route);
+    navigate(target);
   };
 
   return (
@@ -72,28 +74,50 @@ export function DeviceDialog({
             <h3 className="mb-2 font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-muted">
               Current workspace
             </h3>
-            <div className="rounded-[4px] border border-border bg-surface-elevated p-3">
-              <div className="flex items-start gap-3">
-                <span className="grid size-8 shrink-0 place-items-center rounded-[4px] bg-primary-muted text-primary">
-                  <Monitor aria-hidden="true" className="size-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
+            {isWelcome ? (
+              <div className="rounded-[4px] border border-border bg-surface-elevated p-3">
+                <div className="flex items-start gap-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-[4px] bg-primary-muted text-primary">
+                    <PlugZap aria-hidden="true" className="size-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
                     <span className="font-display text-[13px] font-semibold text-foreground">
-                      Demo workspace
+                      No workspace open
                     </span>
-                    <DemoFixtureBadge />
+                    <p className="mt-0.5 text-[12px] text-secondary">
+                      First-launch connection setup is active.
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                      Open the demo workspace to inspect fictional fixture data. Live devices are
+                      not available in Sprint 01.
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-[12px] text-secondary">
-                    Ledger Lantern (Demo) · Pixel 8 Emulator (fictional)
-                  </p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                    Fictional fixture data. Not a live connection, and remote commands are
-                    unavailable.
-                  </p>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="rounded-[4px] border border-border bg-surface-elevated p-3">
+                <div className="flex items-start gap-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-[4px] bg-primary-muted text-primary">
+                    <Monitor aria-hidden="true" className="size-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display text-[13px] font-semibold text-foreground">
+                        Demo workspace
+                      </span>
+                      <DemoFixtureBadge showIcon />
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-secondary">
+                      Ledger Lantern (Demo) · Pixel 8 Emulator (fictional)
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                      Fictional fixture data. Not a live connection, and remote commands are
+                      unavailable.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
 
           <section>
@@ -110,10 +134,12 @@ export function DeviceDialog({
           </section>
         </DialogBody>
         <DialogFooter>
-          <Button variant="secondary" onClick={() => goTo("welcome")}>
-            <PlugZap aria-hidden="true" className="size-3.5" />
-            Connection setup
-          </Button>
+          {!isWelcome ? (
+            <Button variant="secondary" onClick={() => goTo("welcome")}>
+              <PlugZap aria-hidden="true" className="size-3.5" />
+              Connection setup
+            </Button>
+          ) : null}
           <Button variant="primary" onClick={() => goTo("logs")}>
             <Monitor aria-hidden="true" className="size-3.5" />
             Open demo workspace

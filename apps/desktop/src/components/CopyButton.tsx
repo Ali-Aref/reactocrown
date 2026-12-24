@@ -1,7 +1,7 @@
 import { Copy } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
-import { IconButton } from "@/components/Kbd";
+import { IconButton } from "@/components/ui/icon-button";
 
 export function CopyButton({
   text,

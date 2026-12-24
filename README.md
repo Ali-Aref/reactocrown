@@ -55,6 +55,10 @@ pnpm dev:web
 | `pnpm test:contracts` / `test:integration` | Sprint 02+    | Cross-language contract and integration suites                 |
 | `pnpm bench` / `pnpm build:sdk`            | Sprint 02+/13 | Benchmarks and SDK packaging                                   |
 
+\* `pnpm build:desktop` runs the full Tauri build; Sprint 01 verified the
+release binary with `tauri build --no-bundle`. Full local bundle targets
+(deb/rpm/AppImage) were not exercised yet and remain Sprint 13 release work.
+
 ## Keyboard shortcuts (Sprint 01)
 
 | Shortcut           | Action                                                                     |

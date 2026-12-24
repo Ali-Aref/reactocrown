@@ -1,12 +1,14 @@
 {
   "identifier": "default",
-  "description": "Minimal capabilities for the main ReactoCrown window. No filesystem, shell, HTTP or opener permissions are granted to the webview.",
+  "description": "Minimal capabilities for the main ReactoCrown window: drag, minimize, maximize and close plus window-event listening. No filesystem, shell, HTTP, opener or process permissions are granted to the webview.",
   "windows": ["main"],
   "permissions": [
-    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
     "core:window:allow-close",
     "core:window:allow-is-maximized"
   ]

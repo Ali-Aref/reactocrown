@@ -103,7 +103,12 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
         </nav>
         <div className="mt-auto flex shrink-0 flex-col items-center gap-1 pt-2">
           <Tooltip side="right" content={`Server not started · Port ${port}`}>
-            <span className="flex size-8 items-center justify-center rounded-[4px] text-muted">
+            <span
+              role="status"
+              tabIndex={0}
+              aria-label={`Server not started · Port ${port}`}
+              className="flex size-8 items-center justify-center rounded-[4px] text-muted outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
+            >
               <StatusDot tone="warning" />
             </span>
           </Tooltip>

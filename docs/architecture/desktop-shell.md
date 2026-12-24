@@ -57,10 +57,12 @@ On Linux the preferences file lives at:
 
 ## Tauri security configuration
 
-- `apps/desktop/src-tauri/capabilities/default.json` grants only `core:default`
-  plus window drag/minimize/toggle-maximize/close/is-maximized permissions required
-  by the custom title bar. No filesystem, shell, HTTP, opener, dialog or
-  process plugins are installed.
+- `apps/desktop/src-tauri/capabilities/default.json` uses an explicit allow-list:
+  `core:event:allow-listen`, `core:event:allow-unlisten` and window permissions
+  for start-dragging, minimize, toggle-maximize, internal-toggle-maximize,
+  close and is-maximized — only what the custom title bar and resize listener
+  use. `core:default` is not granted. No filesystem, shell, HTTP, opener,
+  dialog or process plugins are installed.
 - Production CSP: `default-src 'self'`; `script-src 'self'`; `style-src 'self'
 'unsafe-inline'` (required for React/Radix style attributes); `img-src 'self'
 data:`; `font-src 'self' data:`; `connect-src 'self' ipc: http://ipc.localhost`;
@@ -84,9 +86,11 @@ data:`; `font-src 'self' data:`; `connect-src 'self' ipc: http://ipc.localhost`;
   switched on `data-theme`; `system` subscribes to `prefers-color-scheme` via
   `useSyncExternalStore`; cached theme applies before React mounts to avoid a
   flash.
-- **Shared UI** (`components/`): Button, Input, Select, Switch, Tabs, Tooltip,
-  Dialog, Badge, Kbd, Logo, StatusDot, JsonView, CodeBlock, FieldList,
-  EmptyState, PageHeader, DemoNotice, TechnicalBadges and ResizableInspector.
+- **Shared UI** (`components/`): primitives (Button, Input, Select, Switch,
+  Tabs, Tooltip, Dialog, Badge, Kbd, IconButton) live under `components/ui/`;
+  presentation components include Logo, StatusDot, JsonView, CodeBlock,
+  CopyButton, FieldList, EmptyState, PageHeader, DemoFixtureBadge,
+  TechnicalBadges and ResizableInspector.
 - **Fixtures** (`features/demo/`): everything fictional lives under this folder
   and is imported only by the two demo screens and sidebar counts. Filtering and
   summary math are pure functions with unit tests. Removing a fixture integration

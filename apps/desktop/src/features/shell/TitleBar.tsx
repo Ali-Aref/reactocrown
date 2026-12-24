@@ -1,6 +1,6 @@
 import { Lock, Search } from "lucide-react";
 import { useRouteStore } from "@/app/router";
-import { Kbd } from "@/components/Kbd";
+import { Kbd } from "@/components/ui/kbd";
 import { Logo } from "@/components/Logo";
 import { WindowControls } from "@/features/shell/WindowControls";
 import { useWindowControls } from "@/features/shell/use-window-controls";

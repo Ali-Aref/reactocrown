@@ -7,7 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { DemoRequest } from "@/features/demo/demo-data";
 import { copyText } from "@/lib/clipboard";
 import { formatBytes, formatDuration, formatFullTimestamp } from "@/lib/format";
-import type { RequestState } from "@/lib/technical";
+import { httpStatusTone, type RequestState, type StatusTone } from "@/lib/technical";
 import { cn } from "@/lib/utils";
 
 const SECTION_LABEL =
@@ -83,6 +83,29 @@ function getRequestIssue(request: DemoRequest): RequestIssue | null {
   };
 }
 
+const STATUS_TONE_CLASS: Record<StatusTone, string> = {
+  success: "text-success",
+  info: "text-info",
+  warning: "text-warning",
+  error: "text-error",
+  debug: "text-debug",
+  neutral: "text-secondary",
+  muted: "text-muted",
+};
+
+function statusValueClass(request: DemoRequest): string {
+  if (request.state === "failed") {
+    return "text-error";
+  }
+  if (request.state === "pending" || request.status === null) {
+    return "text-secondary";
+  }
+  if (request.state === "cancelled") {
+    return "text-muted";
+  }
+  return STATUS_TONE_CLASS[httpStatusTone(request.status)];
+}
+
 function statusText(request: DemoRequest): string {
   if (request.status !== null) {
     return String(request.status);
@@ -142,16 +165,17 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
   const issue = getRequestIssue(request);
   const completionLabel = getCompletionLabel(request, endTime);
   const statusValue = statusText(request);
-  const statusClass =
-    request.state === "failed" || (request.status !== null && request.status >= 500)
-      ? "text-error"
-      : request.status !== null && request.status >= 400
-        ? "text-warning"
-        : request.state === "pending"
-          ? "text-secondary"
-          : request.state === "cancelled"
-            ? "text-muted"
-            : "text-success";
+  const statusClass = statusValueClass(request);
+  const endFieldLabel = request.state === "success" ? "Completed" : "Ended";
+  const endFieldValue = endTime
+    ? formatFullTimestamp(endTime)
+    : request.state === "pending"
+      ? "Still pending"
+      : request.state === "failed"
+        ? "Failed"
+        : request.state === "cancelled"
+          ? "Cancelled"
+          : "Not completed";
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -222,14 +246,7 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
                       : "Not reported",
                 },
                 { label: "Started", value: formatFullTimestamp(request.startTime) },
-                {
-                  label: "Completed",
-                  value: endTime
-                    ? formatFullTimestamp(endTime)
-                    : request.state === "pending"
-                      ? "Still pending"
-                      : "Not completed",
-                },
+                { label: endFieldLabel, value: endFieldValue },
                 { label: "State", value: STATE_LABELS[request.state] },
                 { label: "Request ID", value: request.id },
               ]}
@@ -320,14 +337,7 @@ export function RequestDetail({ request }: { request: DemoRequest }) {
               align="right"
               fields={[
                 { label: "Started", value: formatFullTimestamp(request.startTime) },
-                {
-                  label: "Completed",
-                  value: endTime
-                    ? formatFullTimestamp(endTime)
-                    : request.state === "pending"
-                      ? "Still pending"
-                      : "Not completed",
-                },
+                { label: endFieldLabel, value: endFieldValue },
                 { label: "Total duration", value: formatDuration(request.durationMs) },
               ]}
             />

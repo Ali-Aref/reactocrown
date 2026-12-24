@@ -128,8 +128,9 @@ unavailable` and `Sprint 02` preview badges. The Figma "Restart server"
   Windows/macOS JS checks + Rust tests configured, not yet executed).
 - Documentation: `README.md`, `docs/prerequisites.md`,
   `docs/architecture/desktop-shell.md`, this report.
-- `LICENSE` is an explicit unlicensed/owner-pending placeholder; manifests are
-  `private`/`UNLICENSED`. License selection remains with the owner.
+- `LICENSE` is the MIT License selected by the owner; package manifests are
+  `private` with `MIT` license metadata and the Settings About screen shows
+  `MIT License`.
 
 ### Frontend (`apps/desktop/src`)
 
@@ -165,7 +166,7 @@ unavailable` and `Sprint 02` preview badges. The Figma "Restart server"
   disabled cURL/export with Sprint 04 tooltips, dock/resize/close.
 - `features/settings/SettingsPage.tsx`: Appearance (theme cards, sidebar switch,
   inspector position/size reset), Connection (port + derived address), About
-  (version, runtime, licenses/attributions, pending license), and clear
+  (version, runtime, MIT license and third-party attributions), and clear
   Sprint 12 states for General, Capture & performance, Privacy & security and
   Keyboard shortcuts.
 - `features/palette/CommandPalette.tsx`: navigation, workspace actions, layout
@@ -192,11 +193,13 @@ unavailable` and `Sprint 02` preview badges. The Figma "Restart server"
   normalization (clamps, invalid port reset, unsupported future schema
   rejection); 64 KiB file limit; corrupt/oversize/invalid errors with safe user
   messages; atomic write via temp file + rename; `0600` permissions on Unix;
-  Tauri commands `load_preferences` / `save_preferences`. 10 unit tests.
+  Tauri commands `load_preferences` / `save_preferences`. 11 unit tests.
 - `tauri.conf.json`: productName ReactoCrown, identifier
   `dev.reactocrown.desktop`, window 1440×900/min 1024×700, decorations off,
-  CSP + devCsp, bundle metadata/icons. `capabilities/default.json` grants only
-  core defaults plus drag/minimize/toggle-maximize/close/is-maximized.
+  CSP + devCsp, bundle metadata/icons. `capabilities/default.json` uses an
+  explicit allow-list instead of `core:default`: `core:event:allow-listen`,
+  `core:event:allow-unlisten` and window permissions for start-dragging,
+  minimize, toggle-maximize, internal-toggle-maximize, close and is-maximized.
 - `icons/`: regenerated desktop icons from the approved crown mark
   (`icon.svg`/`icon.png` + Tauri platform icon set); unused Android/iOS icon
   folders removed.
@@ -237,8 +240,9 @@ No Reactotron dependency, source, protocol, icon or naming is present.
 This machine had no Rust toolchain and no system `-dev` packages for WebKitGTK/
 GTK (no passwordless admin). To verify native compilation without changing
 system configuration, I installed Rust 1.100.1 with `rustup` in the user account
-and built against a userland-extracted copy of the standard Ubuntu development
-packages (`/tmp/opencode/sysroot`) via `PKG_CONFIG_SYSROOT_DIR`/`PKG_CONFIG_PATH`.
+and built against a temporary userland-extracted copy of the standard Ubuntu
+development packages outside the repository via `PKG_CONFIG_SYSROOT_DIR` and
+`PKG_CONFIG_PATH`.
 No system packages, sudo settings or security policies were modified. The
 repository documentation lists the normal `apt-get install` prerequisites for a
 developer machine and CI; none of the temporary sysroot paths are committed to
@@ -265,9 +269,9 @@ Verification commands:
 pnpm format:check
 pnpm lint
 pnpm typecheck
-pnpm test:ui           # Vitest (12 files / 51 tests)
+pnpm test:ui           # Vitest (13 files / 59 tests)
 pnpm rust:check        # cargo fmt --check + cargo clippy -D warnings
-pnpm test              # pnpm test:ui + cargo test --workspace (10 Rust tests)
+pnpm test              # pnpm test:ui + cargo test --workspace (11 Rust tests)
 pnpm check             # format + lint + typecheck + rust:check
 pnpm build:web
 pnpm --filter @reactocrown/desktop tauri build --no-bundle   # verified release binary
@@ -299,10 +303,10 @@ need the documented apt packages.
 | `pnpm format:check`                                          | Pass — "All matched files use Prettier code style"                                                                                                                                                                                                                                                                                                                                      |
 | `pnpm lint`                                                  | Pass — 0 errors, 0 warnings (ESLint 9.39.5)                                                                                                                                                                                                                                                                                                                                             |
 | `pnpm typecheck`                                             | Pass — `tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit` via Turbo                                                                                                                                                                                                                                                                                                  |
-| `pnpm test:ui`                                               | Pass — 12 test files, 51 tests                                                                                                                                                                                                                                                                                                                                                          |
+| `pnpm test:ui`                                               | Pass — 13 test files, 59 tests                                                                                                                                                                                                                                                                                                                                                          |
 | `cargo fmt --all -- --check`                                 | Pass                                                                                                                                                                                                                                                                                                                                                                                    |
 | `cargo clippy --workspace --all-targets -- -D warnings`      | Pass — 0 warnings                                                                                                                                                                                                                                                                                                                                                                       |
-| `cargo test --workspace`                                     | Pass — 10 tests; main/doc test binaries have 0 tests                                                                                                                                                                                                                                                                                                                                    |
+| `cargo test -p reactocrown`                                  | Pass — 11 tests; main/doc test binaries have 0 tests                                                                                                                                                                                                                                                                                                                                    |
 | `pnpm build:web`                                             | Pass — Vite 7.3.8; JS 533.92 kB raw / 162.44 kB gzip, CSS 52.83 kB / 18.51 kB gzip; fonts emitted as separate woff2 assets. Rollup warns JS chunk >500 kB (not treated as an error; code splitting can follow when more routes load real feature code)                                                                                                                                  |
 | `pnpm --filter @reactocrown/desktop tauri build --no-bundle` | Pass — release binary `target/release/reactocrown` 4.0 MB; clean compile ~1m59s, final rebuild ~44s                                                                                                                                                                                                                                                                                     |
 | `pnpm dev:desktop`                                           | Pass — Vite ready on `127.0.0.1:1420`, debug Tauri window opened (first run compiled debug app in ~2s after dependencies existed; window found after ~4s including tooling). Verified with X11 GDK backend because the desktop's Wayland session screen was not capturable via X11 screenshot tooling at that moment; a normal Wayland launch also started the process and Vite server. |
@@ -313,13 +317,41 @@ need the documented apt packages.
 Tests cover: schema defaults/normalization/port parsing, fixture filters and
 summary math, formatting/theme helpers, ResizableInspector keyboard/pointer/dock
 behavior, JsonView safe rendering, PortField validation and toasts, welcome copy
-and truthfulness checks, Logs search/source/level/selection/copy/Escape/dock,
-Network summary collapse/search/method/status/type/tab states/pending/failed/
-redacted/304/copy/Escape/dock, Settings theme live-system switching/sidebar/
-inspector/port/about/planned states, and App integration for first-launch →
-demo, separate Logs/Network routes, device dialog/workspace switching, theme and
-layout persistence across remount, keyboard shortcuts, command palette and live
-system theme changes.
+and truthfulness checks, Logs search/source/level/selection/copy/Escape/dock and
+closing an inspector whose selected row is filtered out, Network summary
+collapse/search/method/status/type/tab states/pending/failed/redacted/304/copy/
+Escape/dock and filtered-row selection handling, Settings theme live-system
+switching/sidebar/inspector/port/about/planned states, Tauri IPC adapter
+success/failure/cache-ordering paths (mocked runtime bridge), and App
+integration for first-launch → demo, separate Logs/Network routes, first-launch
+device dialog state, workspace switching, theme and layout persistence across
+remount, keyboard shortcuts, command palette, collapsed-sidebar status
+accessibility and live system theme changes.
+
+### Post-review hardening
+
+A follow-up review pass tightened several details within Sprint 01 scope:
+
+- Narrowed Tauri capabilities from `core:default` to an explicit allow-list of
+  event-listen/unlisten and window drag/minimize/maximize/close/is-maximized
+  permissions (including `internal-toggle-maximize` for title-bar double-click).
+- The inspector now closes automatically when the current filter hides the
+  selected Log or Network row instead of showing a hidden item.
+- The device dialog distinguishes first-launch setup ("No workspace open") from
+  the fictional demo workspace instead of always claiming the demo workspace is
+  active.
+- Collapsed-sidebar server status is keyboard-focusable with an accessible
+  label; `Kbd` and `IconButton` primitives now live under `components/ui/`;
+  duplicate fixture badges were consolidated into `DemoFixtureBadge`.
+- In Tauri mode the localStorage mirror is only updated after the native save
+  succeeds, so a failed write cannot leave a mismatched fast-start cache.
+- Added tests for IPC success/failure paths, filtered-row inspector closing,
+  first-launch device dialog state, collapsed status accessibility and private
+  Unix preference-file permissions. Verified on a clean Sprint 01 worktree:
+  13 Vitest files / 59 tests passed, 11 Rust tests passed, clippy with
+  `-D warnings` and rustfmt checks passed. The release binary was rebuilt and
+  launched after capability narrowing; pre-seeded light/demo/port-9191
+  preferences loaded from the Rust store and rendered the expected workspace.
 
 Skipped/unavailable: Windows/macOS native runs, GitHub Actions execution, full
 installer bundling (`pnpm build:desktop`), real device/Expo testing (not part of
@@ -378,7 +410,7 @@ unavailable` statuses. Confirm there is no Timeline, Image Overlay or
    Dark, Light and System; for System, change the OS appearance and confirm the
    app updates live. Toggle `Collapse sidebar`, change inspector position to
    Bottom, reset inspector size, and inspect Connection (port/address) and About
-   (version, license pending, attributions). Click General, Capture &
+   (version, MIT License, attributions). Click General, Capture &
    performance, Privacy & security and Keyboard shortcuts and confirm each shows
    a clear "arrives in Sprint 12" state rather than fake controls.
 8. **Persistence across restart.** Choose Light theme, collapse sidebar, set
@@ -503,7 +535,6 @@ work and are not measurable in Sprint 01; no benchmark claims are made.
   storage/query/navigation/commands, no import/export, no capture/privacy
   settings (all remain later-sprint work or visible planned states). Logs/
   Network are in-memory fixture shells, not functional inspectors yet.
-- **License:** pending owner choice; no open-source license was applied.
 - **Memory target missed** as described above; owner acceptance/decision needed
   on platform-aware budget or further optimization.
 - **Large JS chunk warning** from Vite (533.92 kB raw); not a functional failure,

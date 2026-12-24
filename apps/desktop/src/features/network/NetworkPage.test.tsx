@@ -73,9 +73,11 @@ describe("NetworkPage demo shell", () => {
     renderNetworkPage();
 
     const search = screen.getByRole("textbox", { name: "Filter demo requests" });
+    expect(screen.getByRole("complementary", { name: "Request detail" })).toBeInTheDocument();
     await user.type(search, "orders");
     expect(dataRows()).toHaveLength(1);
     expect(screen.getByText("/v1/orders/preview")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Request detail" })).toBeInTheDocument();
 
     await user.clear(search);
     expect(dataRows()).toHaveLength(10);
@@ -83,6 +85,7 @@ describe("NetworkPage demo shell", () => {
     await user.click(screen.getByRole("combobox", { name: "Filter by method" }));
     await user.click(await screen.findByRole("option", { name: "POST" }));
     expect(dataRows()).toHaveLength(2);
+    expect(screen.getByRole("complementary", { name: "Request detail" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("combobox", { name: "Filter by method" }));
     await user.click(await screen.findByRole("option", { name: "All methods" }));
@@ -91,6 +94,7 @@ describe("NetworkPage demo shell", () => {
     expect(dataRows()).toHaveLength(3);
     expect(screen.getByText("/v1/cart/items/42")).toBeInTheDocument();
     expect(screen.getByText("/v1/orders/preview")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Request detail" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("combobox", { name: "Filter by status" }));
     await user.click(await screen.findByRole("option", { name: "All statuses" }));
@@ -98,12 +102,15 @@ describe("NetworkPage demo shell", () => {
     await user.click(await screen.findByRole("option", { name: "XHR" }));
     expect(dataRows()).toHaveLength(1);
     expect(screen.getByText("/v1/profile/theme")).toBeInTheDocument();
+    // The selected JSON request is hidden by the XHR filter, so the inspector closes.
+    expect(screen.queryByRole("complementary", { name: "Request detail" })).not.toBeInTheDocument();
 
     await user.type(search, "does-not-exist");
     expect(screen.getByText("No demo requests match these filters")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(dataRows()).toHaveLength(10);
     expect(search).toHaveValue("");
+    expect(screen.queryByRole("complementary", { name: "Request detail" })).not.toBeInTheDocument();
   });
 
   it("switches inspector tabs and inspects pending, failed, redacted and oversized states", async () => {

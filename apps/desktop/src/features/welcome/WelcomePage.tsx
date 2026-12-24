@@ -125,7 +125,7 @@ export function WelcomePage() {
 
   return (
     <div className="flex h-full min-h-0">
-      <aside className="flex h-full w-[440px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-border bg-sidebar px-[22px] pb-4 pt-5 max-[1180px]:w-[392px]">
+      <aside className="flex h-full w-[440px] shrink-0 flex-col gap-3 overflow-y-auto border-r border-border bg-sidebar px-[22px] pb-4 pt-5">
         <div className="flex items-center gap-3">
           <span className="flex size-[50px] shrink-0 items-center justify-center rounded-[8px] border tint-primary text-primary">
             <LogoMark className="size-[30px]" />
@@ -220,7 +220,7 @@ export function WelcomePage() {
           </p>
         </section>
 
-        <div className="mt-auto flex items-center gap-1.5 whitespace-nowrap pt-2 font-mono text-[9px] leading-[14px] text-muted">
+        <div className="mt-auto flex items-center gap-1 whitespace-nowrap pt-2 font-mono text-[10px] leading-[14px] text-muted">
           <Lock aria-hidden="true" className="size-3 shrink-0" />
           <span>ReactoCrown v{__APP_VERSION__} · works offline · data stays on this machine</span>
         </div>
