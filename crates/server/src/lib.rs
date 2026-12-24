@@ -22,9 +22,10 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use reactocrown_core::{now_ms, Core};
 use reactocrown_protocol::{
-    parse_client_message, AckPayload, Capability, ClientMessage, RejectionCode, ServerInfo,
-    ServerMessage, StateEditResultPayload, StateResyncPayload, StorageOperation,
-    StorageRequestPayload, StorageResponsePayload, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS,
+    parse_client_message, AckPayload, Capability, ClientMessage, QueryAction, QueryOperation,
+    QueryRequestPayload, QueryResponsePayload, RejectionCode, ServerInfo, ServerMessage,
+    StateEditResultPayload, StateResyncPayload, StorageOperation, StorageRequestPayload,
+    StorageResponsePayload, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS,
     DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS, MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
 };
@@ -381,6 +382,96 @@ impl PendingStorageRequests {
     }
 }
 
+const MAX_PENDING_QUERY_REQUESTS: usize = 32;
+
+struct PendingQueryRequest {
+    session_id: String,
+    operation: QueryOperation,
+    query_id: Option<String>,
+    mutation_id: Option<String>,
+    action: Option<QueryAction>,
+    reply: oneshot::Sender<QueryResponsePayload>,
+}
+
+#[derive(Default)]
+struct PendingQueryRequests {
+    requests: Mutex<HashMap<String, PendingQueryRequest>>,
+}
+
+impl PendingQueryRequests {
+    fn insert(
+        &self,
+        request_id: String,
+        session_id: String,
+        payload: &QueryRequestPayload,
+        reply: oneshot::Sender<QueryResponsePayload>,
+    ) -> bool {
+        let mut requests = self.requests.lock().expect("pending query requests lock");
+        if requests.len() >= MAX_PENDING_QUERY_REQUESTS {
+            return false;
+        }
+        requests.insert(
+            request_id,
+            PendingQueryRequest {
+                session_id,
+                operation: payload.operation,
+                query_id: payload.query_id.clone(),
+                mutation_id: payload.mutation_id.clone(),
+                action: payload.action,
+                reply,
+            },
+        );
+        true
+    }
+
+    fn remove(&self, request_id: &str) -> Option<oneshot::Sender<QueryResponsePayload>> {
+        self.requests
+            .lock()
+            .expect("pending query requests lock")
+            .remove(request_id)
+            .map(|entry| entry.reply)
+    }
+
+    fn resolve(&self, payload: &QueryResponsePayload) -> bool {
+        let sender = {
+            let mut requests = self.requests.lock().expect("pending query requests lock");
+            let Some(entry) = requests.get(&payload.request_id) else {
+                return false;
+            };
+            if entry.operation != payload.operation {
+                return false;
+            }
+            match entry.operation {
+                QueryOperation::Resync => {}
+                QueryOperation::GetQuery => {
+                    if payload.query_id != entry.query_id {
+                        return false;
+                    }
+                }
+                QueryOperation::GetMutation => {
+                    if payload.mutation_id != entry.mutation_id {
+                        return false;
+                    }
+                }
+                QueryOperation::Action => {
+                    if payload.query_id != entry.query_id || payload.action != entry.action {
+                        return false;
+                    }
+                }
+            }
+            requests
+                .remove(&payload.request_id)
+                .map(|entry| entry.reply)
+        };
+        sender.is_some_and(|reply| reply.send(payload.clone()).is_ok())
+    }
+
+    fn fail_session(&self, session_id: &str) {
+        let mut requests = self.requests.lock().expect("pending query requests lock");
+        requests.retain(|_, entry| entry.session_id != session_id);
+    }
+}
+
 struct AppState {
     core: Arc<Core>,
     config: Arc<ServerConfig>,
@@ -389,6 +480,7 @@ struct AppState {
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
+    pending_query: Arc<PendingQueryRequests>,
     cancel: CancellationToken,
 }
 
@@ -411,6 +503,7 @@ pub struct ServerControl {
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
+    pending_query: Arc<PendingQueryRequests>,
     cancel: CancellationToken,
 }
 
@@ -541,6 +634,44 @@ impl ServerControl {
             }
         }
     }
+
+    /// Sends one bounded query inspection request to a connected session and
+    /// waits for the correlated response. Requests are never retried.
+    pub async fn request_query(
+        &self,
+        session_id: &str,
+        mut payload: QueryRequestPayload,
+        timeout: Duration,
+    ) -> Result<QueryResponsePayload, ServerActionError> {
+        if !self.registry.contains(session_id) {
+            return Err(ServerActionError::NotConnected);
+        }
+        let request_id = new_message_id("query");
+        payload.request_id = request_id.clone();
+        let (reply, receiver) = oneshot::channel();
+        if !self
+            .pending_query
+            .insert(request_id.clone(), session_id.to_string(), &payload, reply)
+        {
+            return Err(ServerActionError::SendFailed);
+        }
+        let message = ServerMessage::query_request(request_id.clone(), now_ms(), payload.clone());
+        if !self.registry.send(session_id, message) {
+            let _ = self.pending_query.remove(&request_id);
+            return Err(ServerActionError::NotConnected);
+        }
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => {
+                let _ = self.pending_query.remove(&request_id);
+                Err(ServerActionError::ResponseLost)
+            }
+            Err(_) => {
+                let _ = self.pending_query.remove(&request_id);
+                Err(ServerActionError::Timeout)
+            }
+        }
+    }
 }
 
 pub struct ServerHandle {
@@ -594,6 +725,7 @@ pub async fn start_server(
     let registry = Arc::new(ConnectionRegistry::default());
     let pending_actions = Arc::new(PendingStateActions::default());
     let pending_storage = Arc::new(PendingStorageRequests::default());
+    let pending_query = Arc::new(PendingQueryRequests::default());
     let config = Arc::new(config);
     let state = Arc::new(AppState {
         core,
@@ -606,6 +738,7 @@ pub async fn start_server(
         registry: registry.clone(),
         pending_actions: pending_actions.clone(),
         pending_storage: pending_storage.clone(),
+        pending_query: pending_query.clone(),
         cancel: cancel.clone(),
     });
 
@@ -630,6 +763,7 @@ pub async fn start_server(
         registry,
         pending_actions,
         pending_storage,
+        pending_query,
         cancel: cancel.clone(),
     };
     Ok(ServerHandle {
@@ -661,6 +795,7 @@ struct SessionGuard {
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
+    pending_query: Arc<PendingQueryRequests>,
 }
 
 impl Drop for SessionGuard {
@@ -669,6 +804,7 @@ impl Drop for SessionGuard {
             self.registry.remove(session_id);
             self.pending_actions.fail_session(session_id);
             self.pending_storage.fail_session(session_id);
+            self.pending_query.fail_session(session_id);
             self.core.disconnect_session(session_id);
         }
         self.connection_count.fetch_sub(1, Ordering::SeqCst);
@@ -738,6 +874,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         registry: state.registry.clone(),
         pending_actions: state.pending_actions.clone(),
         pending_storage: state.pending_storage.clone(),
+        pending_query: state.pending_query.clone(),
     };
     let ip = addr.ip();
 
@@ -1085,6 +1222,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
                                     }
                                     Ok(ClientMessage::StorageResponse { payload, .. }) => {
                                         state.pending_storage.resolve(payload);
+                                    }
+                                    Ok(ClientMessage::QueryResponse { payload, .. }) => {
+                                        state.pending_query.resolve(payload.as_ref());
                                     }
                                     Ok(ClientMessage::Hello { .. }) => {
                                         let message = "Duplicate handshake rejected.";

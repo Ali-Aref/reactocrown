@@ -29,6 +29,18 @@ import {
   useProfileStore,
 } from "./src/stores";
 import {
+  createPlaygroundQueryExtension,
+  disposePlaygroundQueryObservers,
+  resetPlaygroundQueries,
+  runFailedMutation,
+  runFailedQuery,
+  runInactiveQuery,
+  runSlowQuery,
+  runStaleQuery,
+  runSuccessfulMutation,
+  runSuccessfulQuery,
+} from "./src/queries";
+import {
   addPlaygroundStorageExtraKey,
   createPlaygroundStorageExtension,
   rotatePlaygroundStorageSecrets,
@@ -133,16 +145,19 @@ export default function App() {
   const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
   const [captureBodies, setCaptureBodies] = useState(false);
   const [storageMutations, setStorageMutations] = useState(false);
+  const [queryActions, setQueryActions] = useState(false);
   const [deviceProfile, setDeviceProfile] = useState<PlaygroundDeviceProfile>("a");
   const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
   const [networkMessage, setNetworkMessage] = useState<string | null>(null);
   const [stateMessage, setStateMessage] = useState<string | null>(null);
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
+  const [queryMessage, setQueryMessage] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const clientRef = useRef<ReactoCrownClient | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const stateTeardownRef = useRef<(() => void) | null>(null);
   const storageTeardownRef = useRef<(() => void) | null>(null);
+  const queryTeardownRef = useRef<(() => void) | null>(null);
   const burstCancelRef = useRef(false);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const labSequenceRef = useRef(0);
@@ -170,6 +185,14 @@ export default function App() {
         // Extension teardown already isolates failures; keep unmount safe.
       }
       storageTeardownRef.current = null;
+      try {
+        queryTeardownRef.current?.();
+      } catch {
+        // Extension teardown already isolates failures; keep unmount safe.
+      }
+      queryTeardownRef.current = null;
+      disposePlaygroundQueryObservers();
+      resetPlaygroundQueries();
       clientRef.current?.disconnect();
       clientRef.current = null;
     };
@@ -215,17 +238,26 @@ export default function App() {
         // Isolated teardown of the previous client's extension.
       }
       storageTeardownRef.current = null;
+      try {
+        queryTeardownRef.current?.();
+      } catch {
+        // Isolated teardown of the previous client's extension.
+      }
+      queryTeardownRef.current = null;
       const client = configureClient({
         url: serverUrl,
         token: trimmedToken,
         captureNetworkBodies: captureBodies,
         deviceProfile,
       });
-      // Register the first-party Zustand state and storage extensions before
-      // connecting so the handshake advertises `state` and `storage`.
+      // Register the first-party Zustand state, storage and TanStack Query
+      // extensions before connecting so the handshake advertises their capabilities.
       stateTeardownRef.current = client.use(createPlaygroundStateExtension());
       storageTeardownRef.current = client.use(
         createPlaygroundStorageExtension({ mutationsEnabled: storageMutations }),
+      );
+      queryTeardownRef.current = client.use(
+        createPlaygroundQueryExtension({ actionsEnabled: queryActions }),
       );
       unsubscribeRef.current?.();
       clientRef.current = client;
@@ -511,6 +543,14 @@ export default function App() {
       setStorageMessage(
         error instanceof Error ? error.message : "Synthetic storage action failed.",
       );
+    }
+  };
+
+  const runQueryLabAction = async (action: () => Promise<string> | string) => {
+    try {
+      setQueryMessage(await action());
+    } catch (error) {
+      setQueryMessage(error instanceof Error ? error.message : "Synthetic query action failed.");
     }
   };
 
@@ -1158,6 +1198,157 @@ export default function App() {
 
         <View style={styles.card}>
           <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Query lab · Sprint 08</Text>
+            <Badge label="TANSTACK QUERY" color={C.info} background="#17263A" />
+          </View>
+          <Text style={styles.bodyText}>
+            Registers the real QueryClient through{" "}
+            <Text style={styles.inlineCode}>@reactocrown/react-query</Text>. Queries and mutations
+            run against the local fixture API; cached data, errors and variables are fetched lazily
+            and redacted before leaving the app.
+          </Text>
+          <Pressable
+            testID="query-actions-toggle"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: queryActions }}
+            accessibilityLabel="Enable allowlisted query cache actions for the playground QueryClient"
+            onPress={() => setQueryActions((value) => !value)}
+            disabled={isConnected || isBusy}
+            style={({ pressed }) => [
+              styles.toggleRow,
+              queryActions && styles.toggleRowActive,
+              (isConnected || isBusy) && styles.disabledButton,
+              pressed && styles.pressedButton,
+            ]}
+          >
+            <View style={styles.toggleText}>
+              <Text style={styles.toggleTitle}>Enable test query cache actions (next connect)</Text>
+              <Text style={styles.helperText}>
+                Off by default. When enabled, ReactoCrown can run confirmed refetch, invalidate,
+                reset or remove actions against only the attached QueryClient. Mutations are never
+                replayed.
+              </Text>
+            </View>
+            <Badge
+              label={queryActions ? "TEST ACTIONS ON" : "ACTIONS OFF"}
+              color={queryActions ? C.warning : C.muted}
+              background={queryActions ? "#2A2415" : C.elevated}
+            />
+          </Pressable>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="query-successful-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runSuccessfulQuery(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Successful query</Text>
+            </Pressable>
+            <Pressable
+              testID="query-slow-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runSlowQuery(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Slow query</Text>
+            </Pressable>
+            <Pressable
+              testID="query-failed-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runFailedQuery(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Failed query</Text>
+            </Pressable>
+            <Pressable
+              testID="query-stale-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runStaleQuery(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Stale query</Text>
+            </Pressable>
+            <Pressable
+              testID="query-inactive-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runInactiveQuery(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Inactive query</Text>
+            </Pressable>
+            <Pressable
+              testID="query-mutation-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runSuccessfulMutation(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Create mutation</Text>
+            </Pressable>
+            <Pressable
+              testID="query-failing-mutation-button"
+              accessibilityRole="button"
+              onPress={() => void runQueryLabAction(() => runFailedMutation(fixtureUrl))}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Failed mutation</Text>
+            </Pressable>
+          </View>
+          {queryMessage ? (
+            <Text testID="query-status" style={styles.helperText}>
+              {queryMessage}
+            </Text>
+          ) : (
+            <Text style={styles.helperText}>
+              Runs against the fixture API URL below. Open Queries in ReactoCrown to inspect cached
+              data, errors and configuration lazily; sensitive keys and values are masked.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Network lab · Sprint 04</Text>
             <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
           </View>
@@ -1388,9 +1579,10 @@ export default function App() {
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
-            <Row label="Capabilities" value="logs, network, state, storage" />
+            <Row label="Capabilities" value="logs, network, state, storage, queries" />
             <Row label="Zustand stores" value="playground-cart · playground-profile" />
             <Row label="Storage providers" value="playground-mmkv · playground-async-storage" />
+            <Row label="QueryClient" value="playground-react-query · TanStack Query v5" />
             <Row
               label="Instance"
               value={`Instance ${deviceProfile.toUpperCase()} · playground-instance-${deviceProfile}`}
@@ -1424,6 +1616,10 @@ export default function App() {
             7. For Storage: open Storage in ReactoCrown to inspect Playground MMKV and AsyncStorage,
             search and page keys, and open values. Toggle test mutations before Connect to exercise
             confirmed add/edit/delete/clear against synthetic keys only.
+            {"\n"}
+            8. For Queries: start the fixture API, use the Query lab buttons, then open Queries in
+            ReactoCrown to inspect query/mutation states and lazy cached details. Toggle test query
+            actions before Connect to exercise confirmed refetch/invalidate/reset/remove.
           </Text>
         </View>
 

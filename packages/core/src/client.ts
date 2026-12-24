@@ -21,6 +21,12 @@ import {
   type JsonValue,
   type LogEntryPayload,
   type LogLevel,
+  type MutationMetadataPayload,
+  type QueryIntegrationPayload,
+  type QueryMetadataPayload,
+  type QueryRemovedPayload,
+  type QueryRequestPayload,
+  type QueryResponsePayload,
   type RejectionCode,
   type ServerMessage,
   type StateChange,
@@ -44,6 +50,16 @@ import {
 } from "./network";
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
+import {
+  MAX_QUERY_RESPONSE_VALUE_BYTES,
+  buildQueryErrorMessage,
+  sanitizeMutationDetailPayload,
+  sanitizeMutationMetadataPayload,
+  sanitizeQueryDetailPayload,
+  sanitizeQueryIntegrationPayload,
+  sanitizeQueryMetadataPayload,
+  sanitizeQueryRemovedPayload,
+} from "./queries";
 import {
   sanitizeStorageListPage,
   sanitizeStorageProviderPayload,
@@ -518,14 +534,31 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   function buildEvent(type: "state.snapshot", payload: StateSnapshotPayload): Event;
   function buildEvent(type: "state.update", payload: StateUpdatePayload): Event;
   function buildEvent(type: "storage.provider", payload: StorageProviderPayload): Event;
+  function buildEvent(type: "query.integration", payload: QueryIntegrationPayload): Event;
+  function buildEvent(type: "query.query", payload: QueryMetadataPayload): Event;
+  function buildEvent(type: "query.mutation", payload: MutationMetadataPayload): Event;
+  function buildEvent(type: "query.removed", payload: QueryRemovedPayload): Event;
   function buildEvent(
-    type: "log.entry" | "device.info" | "state.snapshot" | "state.update" | "storage.provider",
+    type:
+      | "log.entry"
+      | "device.info"
+      | "state.snapshot"
+      | "state.update"
+      | "storage.provider"
+      | "query.integration"
+      | "query.query"
+      | "query.mutation"
+      | "query.removed",
     payload:
       | LogEntryPayload
       | DeviceInfoPayload
       | StateSnapshotPayload
       | StateUpdatePayload
-      | StorageProviderPayload,
+      | StorageProviderPayload
+      | QueryIntegrationPayload
+      | QueryMetadataPayload
+      | MutationMetadataPayload
+      | QueryRemovedPayload,
   ): Event {
     return {
       id: nextId("evt"),
@@ -1150,6 +1183,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       case "control.storage_request":
         dispatchExtensionAction(storageRequestToAction(message.payload));
         break;
+      case "control.query_request":
+        dispatchExtensionAction(queryRequestToAction(message.payload));
+        break;
       case "control.rejected": {
         const payload = message.payload;
         failTerminal(payload.message, payload.code, "rejected", true);
@@ -1592,11 +1628,197 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     };
   }
 
+  function queryRequestToAction(payload: QueryRequestPayload): ExtensionActionRequest {
+    if (payload.operation === "resync") {
+      return { type: "query.resync", payload: { requestId: payload.requestId } };
+    }
+    if (payload.operation === "get_query") {
+      return {
+        type: "query.detail",
+        payload: {
+          requestId: payload.requestId,
+          target: "query",
+          targetId: payload.queryId ?? "",
+        },
+      };
+    }
+    if (payload.operation === "get_mutation") {
+      return {
+        type: "query.detail",
+        payload: {
+          requestId: payload.requestId,
+          target: "mutation",
+          targetId: payload.mutationId ?? "",
+        },
+      };
+    }
+    return {
+      type: "query.action",
+      payload: {
+        requestId: payload.requestId,
+        queryId: payload.queryId ?? "",
+        action: payload.action ?? "refetch",
+      },
+    };
+  }
+
+  function sendQueryResponse(payload: QueryResponsePayload): void {
+    if (!enabled || currentStatus.state !== "connected" || !transport) {
+      return;
+    }
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: "control.query_response",
+      id: nextId("query-res"),
+      timestamp: now(),
+      payload,
+    };
+    try {
+      transport.send(serializeClientMessage(message));
+    } catch (error) {
+      handleTransportFailure(error);
+    }
+  }
+
+  function queryErrorResponse(
+    action: ExtensionActionRequest,
+    message: string,
+  ): QueryResponsePayload | null {
+    const error = boundedQueryError(message, "Query inspection request was rejected.");
+    if (action.type === "query.resync") {
+      return {
+        requestId: action.payload.requestId,
+        operation: "resync",
+        ok: false,
+        error,
+      };
+    }
+    if (action.type === "query.detail") {
+      if (action.payload.target === "query") {
+        return {
+          requestId: action.payload.requestId,
+          operation: "get_query",
+          ok: false,
+          queryId: action.payload.targetId,
+          error,
+        };
+      }
+      return {
+        requestId: action.payload.requestId,
+        operation: "get_mutation",
+        ok: false,
+        mutationId: action.payload.targetId,
+        error,
+      };
+    }
+    if (action.type === "query.action") {
+      return {
+        requestId: action.payload.requestId,
+        operation: "action",
+        ok: false,
+        queryId: action.payload.queryId,
+        action: action.payload.action,
+        error,
+      };
+    }
+    return null;
+  }
+
+  function boundedQueryError(raw: unknown, fallback: string): string {
+    const message =
+      typeof raw === "string" && raw.trim().length > 0
+        ? raw
+        : raw instanceof Error && raw.message.trim().length > 0
+          ? raw.message
+          : fallback;
+    return buildQueryErrorMessage(message, fallback, resolved.redactor);
+  }
+
+  function buildQueryResponse(
+    action: ExtensionActionRequest,
+    outcome: ExtensionActionOutcome | undefined,
+  ): QueryResponsePayload | null {
+    if (
+      action.type !== "query.resync" &&
+      action.type !== "query.detail" &&
+      action.type !== "query.action"
+    ) {
+      return null;
+    }
+    if (!outcome || outcome.ok !== true) {
+      const rawError =
+        outcome && outcome.ok === false && typeof outcome.error === "string"
+          ? outcome.error
+          : undefined;
+      return queryErrorResponse(action, rawError ?? "Query inspection request was rejected.");
+    }
+    if (action.type === "query.resync") {
+      return {
+        requestId: action.payload.requestId,
+        operation: "resync",
+        ok: true,
+      };
+    }
+    if (action.type === "query.detail") {
+      if (action.payload.target === "query") {
+        const detail = outcome.query
+          ? sanitizeQueryDetailPayload(
+              outcome.query,
+              resolved.redactor,
+              MAX_QUERY_RESPONSE_VALUE_BYTES,
+            )
+          : null;
+        if (!detail || detail.queryId !== action.payload.targetId) {
+          return queryErrorResponse(action, "Query detail response was invalid.");
+        }
+        return {
+          requestId: action.payload.requestId,
+          operation: "get_query",
+          ok: true,
+          queryId: action.payload.targetId,
+          query: detail,
+        };
+      }
+      const detail = outcome.mutation
+        ? sanitizeMutationDetailPayload(
+            outcome.mutation,
+            resolved.redactor,
+            MAX_QUERY_RESPONSE_VALUE_BYTES,
+          )
+        : null;
+      if (!detail || detail.mutationId !== action.payload.targetId) {
+        return queryErrorResponse(action, "Mutation detail response was invalid.");
+      }
+      return {
+        requestId: action.payload.requestId,
+        operation: "get_mutation",
+        ok: true,
+        mutationId: action.payload.targetId,
+        mutation: detail,
+      };
+    }
+    if (typeof outcome.changed !== "boolean") {
+      return queryErrorResponse(action, "Query action result was invalid.");
+    }
+    return {
+      requestId: action.payload.requestId,
+      operation: "action",
+      ok: true,
+      queryId: action.payload.queryId,
+      action: action.payload.action,
+      changed: outcome.changed,
+    };
+  }
+
   function dispatchExtensionAction(action: ExtensionActionRequest): void {
     const isStorageAction =
       action.type === "storage.list" ||
       action.type === "storage.get" ||
       action.type === "storage.mutate";
+    const isQueryAction =
+      action.type === "query.resync" ||
+      action.type === "query.detail" ||
+      action.type === "query.action";
     const record = Array.from(extensions.values()).find(
       (candidate) =>
         !candidate.stopped &&
@@ -1620,6 +1842,14 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         if (response) {
           sendStorageResponse(response);
         }
+      } else if (isQueryAction) {
+        const response = queryErrorResponse(
+          action,
+          "Query inspection is not supported by this application.",
+        );
+        if (response) {
+          sendQueryResponse(response);
+        }
       }
       return;
     }
@@ -1636,6 +1866,18 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         const response = buildStorageResponse(action, outcome);
         if (response) {
           sendStorageResponse(response);
+        }
+        return;
+      }
+      if (isQueryAction) {
+        // Flush descriptors published by the handler before the correlated
+        // response so live metadata reflects action results immediately.
+        if (currentStatus.state === "connected") {
+          flushAvailableBatches();
+        }
+        const response = buildQueryResponse(action, outcome);
+        if (response) {
+          sendQueryResponse(response);
         }
         return;
       }
@@ -1742,6 +1984,50 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
             return null;
           }
           const built = buildEvent("storage.provider", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "query.integration") {
+          const payload = sanitizeQueryIntegrationPayload(event.payload, resolved.redactor);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("query.integration", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "query.query") {
+          const payload = sanitizeQueryMetadataPayload(event.payload, resolved.redactor);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("query.query", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "query.mutation") {
+          const payload = sanitizeMutationMetadataPayload(event.payload, resolved.redactor);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("query.mutation", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "query.removed") {
+          const payload = sanitizeQueryRemovedPayload(event.payload);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("query.removed", payload);
           if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
             return null;
           }

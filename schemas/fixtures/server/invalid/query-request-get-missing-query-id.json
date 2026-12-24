@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "control.query_request",
+  "id": "query-bad-req-4",
+  "timestamp": 1766500000000,
+  "payload": {
+    "requestId": "query-get-1",
+    "operation": "get_query"
+  }
+}

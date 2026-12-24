@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "control.query_response",
+  "id": "query-bad-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "requestId": "query-get-1",
+    "operation": "get_query",
+    "ok": true,
+    "queryId": "q_abc123"
+  }
+}

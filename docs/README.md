@@ -26,6 +26,10 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   and `@reactocrown/async-storage` providers, lazy paginated keys/values,
   confirmed allowlisted mutations, storage protocol messages, SQLite migration
   5, Tauri commands, Storage UI and playground storage lab.
+- [TanStack Query inspector](architecture/query-inspector.md) —
+  `@reactocrown/react-query`, bounded query/mutation metadata, lazy bounded
+  details and redaction, allowlisted refetch/invalidate/reset/remove actions,
+  SQLite migration 6, Tauri commands and the Queries UI/playground lab.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -52,6 +56,8 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   extension lifecycle and state persistence.
 - [Sprint 07](sprints/sprint-07.md) — MMKV and AsyncStorage storage inspector,
   lazy paginated inspection, confirmed mutations and storage persistence.
+- [Sprint 08](sprints/sprint-08.md) — TanStack Query inspector, `@reactocrown/react-query`,
+  bounded cache metadata/details, allowlisted cache actions and playground lab.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ReactoCrownError, createReactoCrown } from "../../packages/react-native/src/index";
+import { QueryClient } from "@tanstack/react-query";
+import { createReactQueryExtension } from "../../packages/react-query/src/index";
 import { createZustandStateExtension } from "../../packages/zustand/src/index";
 import { createStorageExtension, type StorageProviderAdapter } from "../../packages/core/src/index";
 
@@ -22,11 +24,13 @@ interface ServerHarness {
   networkLines: string[];
   stateLines: string[];
   storageLines: string[];
+  queryLines: string[];
   waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForNetwork(timeoutMs?: number): Promise<string>;
   waitForStateCount(count: number, timeoutMs?: number): Promise<void>;
   waitForStorageCount(count: number, timeoutMs?: number): Promise<void>;
+  waitForQueryCount(count: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -54,6 +58,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     const networkLines: string[] = [];
     const stateLines: string[] = [];
     const storageLines: string[] = [];
+    const queryLines: string[] = [];
     const stateWaiters: Array<{
       count: number;
       resolve: () => void;
@@ -61,6 +66,12 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       timer: ReturnType<typeof setTimeout>;
     }> = [];
     const storageWaiters: Array<{
+      count: number;
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    const queryWaiters: Array<{
       count: number;
       resolve: () => void;
       reject: (error: Error) => void;
@@ -82,6 +93,16 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
         if (storageLines.length >= waiter.count) {
           clearTimeout(waiter.timer);
           storageWaiters.splice(index, 1);
+          waiter.resolve();
+        }
+      }
+    };
+    const notifyQueryWaiters = () => {
+      for (let index = queryWaiters.length - 1; index >= 0; index -= 1) {
+        const waiter = queryWaiters[index]!;
+        if (queryLines.length >= waiter.count) {
+          clearTimeout(waiter.timer);
+          queryWaiters.splice(index, 1);
           waiter.resolve();
         }
       }
@@ -130,6 +151,9 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       } else if (line === "STORAGE") {
         storageLines.push(line);
         notifyStorageWaiters();
+      } else if (line === "QUERY") {
+        queryLines.push(line);
+        notifyQueryWaiters();
       } else if (line.startsWith("READY ") && !harness) {
         try {
           const ready = JSON.parse(line.slice(6)) as ReadyInfo;
@@ -173,6 +197,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
             networkLines,
             stateLines,
             storageLines,
+            queryLines,
             waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
             waitForDevice: (predicate, timeoutMs) =>
               wait(deviceLines, deviceWaiters, predicate, timeoutMs),
@@ -243,6 +268,30 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
                   }, timeoutMs),
                 };
                 storageWaiters.push(waiter);
+              });
+            },
+            waitForQueryCount: (count, timeoutMs = 5000) => {
+              if (queryLines.length >= count) {
+                return Promise.resolve();
+              }
+              return new Promise<void>((resolveQuery, rejectQuery) => {
+                const waiter = {
+                  count,
+                  resolve: resolveQuery,
+                  reject: rejectQuery,
+                  timer: setTimeout(() => {
+                    const index = queryWaiters.indexOf(waiter);
+                    if (index >= 0) {
+                      queryWaiters.splice(index, 1);
+                    }
+                    rejectQuery(
+                      new Error(
+                        `Timed out waiting for ${count} query event line(s); saw ${queryLines.length}.`,
+                      ),
+                    );
+                  }, timeoutMs),
+                };
+                queryWaiters.push(waiter);
               });
             },
             stop: () =>
@@ -618,6 +667,53 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     } finally {
       unregister();
       client.disconnect();
+    }
+  });
+
+  it("registers a real TanStack QueryClient and publishes query metadata over a real socket", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: {
+        deviceName: "Query Integration Pixel",
+        appName: "Query Integration App",
+        platform: "android",
+      },
+      capabilities: ["logs"],
+      consoleCapture: false,
+      networkCapture: false,
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    const baseline = server.queryLines.length;
+    const unregister = client.use(createReactQueryExtension({ client: queryClient }));
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId &&
+          JSON.parse(line).capabilities.includes("queries"),
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "queries"]);
+      await queryClient.fetchQuery({
+        queryKey: ["integration", "tasks", { token: "raw-query-key-token" }],
+        queryFn: async () => ({ items: [{ id: "demo-1" }], password: "raw-query-data-password" }),
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await client.flush();
+      await server.waitForQueryCount(baseline + 1);
+      expect(server.queryLines.length).toBeGreaterThanOrEqual(baseline + 1);
+      expect(server.logLines.join("\n")).not.toContain("raw-query-key-token");
+      expect(server.logLines.join("\n")).not.toContain("raw-query-data-password");
+    } finally {
+      unregister();
+      client.disconnect();
+      queryClient.clear();
     }
   });
 

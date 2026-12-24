@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "control.query_request",
+  "id": "query-bad-req-3",
+  "timestamp": 1766500000000,
+  "payload": {
+    "requestId": "query-resync-1",
+    "operation": "resync",
+    "queryId": "q_abc123"
+  }
+}

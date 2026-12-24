@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 
 mod network;
 mod overview;
+mod query_inspector;
 mod redaction;
 mod state;
 mod storage_inspector;
@@ -45,6 +46,17 @@ use overview::query_session_overview;
 pub use overview::{
     ActivityBucket, HttpStatusCounts, SessionOverview, OVERVIEW_ACTIVITY_BUCKETS,
     OVERVIEW_ACTIVITY_BUCKET_MS, OVERVIEW_RECENT_LIMIT,
+};
+use query_inspector::{
+    apply_mutation_detail, apply_query_detail, apply_query_events, get_query_integration,
+    get_stored_mutation_detail, get_stored_query_detail, list_mutations, list_queries,
+};
+pub use query_inspector::{
+    sanitize_captured_query_event, CapturedMutationMetadata, CapturedQueryEvent,
+    CapturedQueryIntegration, CapturedQueryMetadata, CapturedQueryRemoved, MutationDetailRecord,
+    MutationSummary, QueryDetailRecord, QueryIntegrationSummary, QuerySummary,
+    DEFAULT_MAX_MUTATIONS_PER_SESSION, DEFAULT_MAX_QUERIES_PER_SESSION,
+    DEFAULT_MAX_QUERY_VALUE_BYTES, MAX_QUERY_VALUE_BYTES_CEILING,
 };
 pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
 use state::{apply_state_events, get_state_store_detail, list_state_stores};
@@ -125,6 +137,9 @@ pub struct StorageConfig {
     pub max_storage_value_bytes: usize,
     pub max_storage_preview_chars: usize,
     pub max_storage_export_keys: usize,
+    pub max_queries_per_session: usize,
+    pub max_mutations_per_session: usize,
+    pub max_query_value_bytes: usize,
 }
 
 impl Default for StorageConfig {
@@ -149,6 +164,9 @@ impl Default for StorageConfig {
             max_storage_value_bytes: DEFAULT_MAX_STORAGE_VALUE_BYTES,
             max_storage_preview_chars: 160,
             max_storage_export_keys: DEFAULT_MAX_STORAGE_EXPORT_KEYS,
+            max_queries_per_session: DEFAULT_MAX_QUERIES_PER_SESSION,
+            max_mutations_per_session: DEFAULT_MAX_MUTATIONS_PER_SESSION,
+            max_query_value_bytes: DEFAULT_MAX_QUERY_VALUE_BYTES,
         }
     }
 }
@@ -178,6 +196,11 @@ impl StorageConfig {
             .clamp(1024, MAX_STORAGE_VALUE_BYTES);
         self.max_storage_preview_chars = self.max_storage_preview_chars.clamp(32, 192);
         self.max_storage_export_keys = self.max_storage_export_keys.clamp(1, 20_000);
+        self.max_queries_per_session = self.max_queries_per_session.clamp(1, 1000);
+        self.max_mutations_per_session = self.max_mutations_per_session.clamp(1, 500);
+        self.max_query_value_bytes = self
+            .max_query_value_bytes
+            .clamp(1024, MAX_QUERY_VALUE_BYTES_CEILING);
         self
     }
 }
@@ -433,6 +456,43 @@ enum Command {
     InsertNetworkEvents(Vec<CapturedNetworkEvent>),
     InsertStateEvents(Vec<CapturedStateEvent>),
     InsertStorageProviders(Vec<CapturedStorageProvider>),
+    InsertQueryEvents(Vec<CapturedQueryEvent>),
+    GetQueryIntegration {
+        session_id: String,
+        reply: oneshot::Sender<Result<Option<QueryIntegrationSummary>, StorageError>>,
+    },
+    ListQueries {
+        session_id: String,
+        reply: oneshot::Sender<Result<Vec<QuerySummary>, StorageError>>,
+    },
+    ListMutations {
+        session_id: String,
+        reply: oneshot::Sender<Result<Vec<MutationSummary>, StorageError>>,
+    },
+    ApplyQueryDetail {
+        session_id: String,
+        detail: Box<reactocrown_protocol::QueryDetailPayload>,
+        received_at_ms: u64,
+        secrets: Vec<String>,
+        reply: oneshot::Sender<Result<bool, StorageError>>,
+    },
+    ApplyMutationDetail {
+        session_id: String,
+        detail: Box<reactocrown_protocol::MutationDetailPayload>,
+        received_at_ms: u64,
+        secrets: Vec<String>,
+        reply: oneshot::Sender<Result<bool, StorageError>>,
+    },
+    GetStoredQueryDetail {
+        session_id: String,
+        query_id: String,
+        reply: oneshot::Sender<Result<Option<QueryDetailRecord>, StorageError>>,
+    },
+    GetStoredMutationDetail {
+        session_id: String,
+        mutation_id: String,
+        reply: oneshot::Sender<Result<Option<MutationDetailRecord>, StorageError>>,
+    },
     ListStorageProviders {
         session_id: String,
         reply: oneshot::Sender<Result<Vec<StorageProviderSummary>, StorageError>>,
@@ -918,6 +978,63 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 6 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE query_integrations (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                actions_json TEXT NOT NULL DEFAULT '[]',
+                queries_truncated INTEGER NOT NULL DEFAULT 0,
+                mutations_truncated INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE query_entries (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                query_id TEXT NOT NULL,
+                query_key_json TEXT NOT NULL DEFAULT 'null',
+                status TEXT NOT NULL,
+                fetch_status TEXT NOT NULL,
+                stale INTEGER NOT NULL DEFAULT 0,
+                invalidated INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 0,
+                observer_count INTEGER NOT NULL DEFAULT 0,
+                data_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                error_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+                fetch_failure_count INTEGER NOT NULL DEFAULT 0,
+                has_data INTEGER NOT NULL DEFAULT 0,
+                has_error INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                detail_json TEXT,
+                detail_captured_at_ms INTEGER,
+                PRIMARY KEY(session_id, query_id)
+            );
+            CREATE INDEX query_entries_session_idx
+                ON query_entries(session_id, active DESC, updated_at_ms DESC, query_id);
+            CREATE TABLE mutation_entries (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                mutation_id TEXT NOT NULL,
+                mutation_key_json TEXT,
+                status TEXT NOT NULL,
+                paused INTEGER NOT NULL DEFAULT 0,
+                submitted_at_ms INTEGER NOT NULL DEFAULT 0,
+                failure_count INTEGER NOT NULL DEFAULT 0,
+                has_variables INTEGER NOT NULL DEFAULT 0,
+                has_data INTEGER NOT NULL DEFAULT 0,
+                has_error INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                detail_json TEXT,
+                detail_captured_at_ms INTEGER,
+                PRIMARY KEY(session_id, mutation_id)
+            );
+            CREATE INDEX mutation_entries_session_idx
+                ON mutation_entries(session_id, submitted_at_ms DESC, updated_at_ms DESC, mutation_id);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![6_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1257,6 +1374,108 @@ impl Storage {
         }
         let dropped = providers.len() as u64;
         self.enqueue(Command::InsertStorageProviders(providers), dropped);
+    }
+
+    pub fn insert_query_events(&self, events: Vec<CapturedQueryEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let dropped = events.len() as u64;
+        self.enqueue(Command::InsertQueryEvents(events), dropped);
+    }
+
+    pub async fn get_query_integration(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<QueryIntegrationSummary>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::GetQueryIntegration { session_id, reply })
+            .await
+    }
+
+    pub async fn list_queries(&self, session_id: &str) -> Result<Vec<QuerySummary>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ListQueries { session_id, reply })
+            .await
+    }
+
+    pub async fn list_mutations(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<MutationSummary>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ListMutations { session_id, reply })
+            .await
+    }
+
+    pub async fn apply_query_detail(
+        &self,
+        session_id: &str,
+        detail: &reactocrown_protocol::QueryDetailPayload,
+        received_at_ms: u64,
+        secrets: &[&str],
+    ) -> Result<bool, StorageError> {
+        let session_id = session_id.to_string();
+        let detail = Box::new(detail.clone());
+        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
+        self.request(|reply| Command::ApplyQueryDetail {
+            session_id,
+            detail,
+            received_at_ms,
+            secrets,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn apply_mutation_detail(
+        &self,
+        session_id: &str,
+        detail: &reactocrown_protocol::MutationDetailPayload,
+        received_at_ms: u64,
+        secrets: &[&str],
+    ) -> Result<bool, StorageError> {
+        let session_id = session_id.to_string();
+        let detail = Box::new(detail.clone());
+        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
+        self.request(|reply| Command::ApplyMutationDetail {
+            session_id,
+            detail,
+            received_at_ms,
+            secrets,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn get_stored_query_detail(
+        &self,
+        session_id: &str,
+        query_id: &str,
+    ) -> Result<Option<QueryDetailRecord>, StorageError> {
+        let session_id = session_id.to_string();
+        let query_id = query_id.to_string();
+        self.request(|reply| Command::GetStoredQueryDetail {
+            session_id,
+            query_id,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn get_stored_mutation_detail(
+        &self,
+        session_id: &str,
+        mutation_id: &str,
+    ) -> Result<Option<MutationDetailRecord>, StorageError> {
+        let session_id = session_id.to_string();
+        let mutation_id = mutation_id.to_string();
+        self.request(|reply| Command::GetStoredMutationDetail {
+            session_id,
+            mutation_id,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_storage_providers(
@@ -1628,6 +1847,125 @@ fn worker_loop(
                 if applied > 0 {
                     record_worker_success(&health, 1, 0);
                 }
+            }
+            Command::InsertQueryEvents(events) => {
+                let mut extra: Vec<CapturedQueryEvent> = Vec::new();
+                while events.len() + extra.len() < 256 {
+                    match receiver.try_recv() {
+                        Ok(Command::InsertQueryEvents(more)) => extra.extend(more),
+                        Ok(other) => {
+                            pending.push_back(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let mut all = events;
+                all.extend(extra);
+                let event_count = all.len() as u64;
+                let sanitized: Vec<CapturedQueryEvent> = all
+                    .into_iter()
+                    .map(|mut event| {
+                        sanitize_captured_query_event(&mut event, &config, &[]);
+                        event
+                    })
+                    .collect();
+                match apply_query_events(&mut connection, &config, sanitized) {
+                    Ok(applied) => {
+                        if applied > 0 {
+                            record_worker_success(&health, 1, 0);
+                        }
+                        let _ = applied;
+                    }
+                    Err(_) => {
+                        record_worker_error(
+                            &health,
+                            "Local query inspector could not save captured metadata.",
+                            event_count,
+                        );
+                    }
+                }
+            }
+            Command::GetQueryIntegration { session_id, reply } => {
+                let _ = reply.send(get_query_integration(&connection, &session_id));
+            }
+            Command::ListQueries { session_id, reply } => {
+                let _ = reply.send(list_queries(&connection, &session_id));
+            }
+            Command::ListMutations { session_id, reply } => {
+                let _ = reply.send(list_mutations(&connection, &session_id));
+            }
+            Command::ApplyQueryDetail {
+                session_id,
+                detail,
+                received_at_ms,
+                secrets,
+                reply,
+            } => {
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let result = apply_query_detail(
+                    &mut connection,
+                    &config,
+                    &session_id,
+                    &detail,
+                    received_at_ms,
+                    &secret_refs,
+                );
+                if result.is_ok() {
+                    record_worker_success(&health, 1, 0);
+                } else {
+                    record_worker_error(
+                        &health,
+                        "Local query inspector could not save cached query detail.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::ApplyMutationDetail {
+                session_id,
+                detail,
+                received_at_ms,
+                secrets,
+                reply,
+            } => {
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let result = apply_mutation_detail(
+                    &mut connection,
+                    &config,
+                    &session_id,
+                    &detail,
+                    received_at_ms,
+                    &secret_refs,
+                );
+                if result.is_ok() {
+                    record_worker_success(&health, 1, 0);
+                } else {
+                    record_worker_error(
+                        &health,
+                        "Local query inspector could not save cached mutation detail.",
+                        0,
+                    );
+                }
+                let _ = reply.send(result);
+            }
+            Command::GetStoredQueryDetail {
+                session_id,
+                query_id,
+                reply,
+            } => {
+                let _ = reply.send(get_stored_query_detail(&connection, &session_id, &query_id));
+            }
+            Command::GetStoredMutationDetail {
+                session_id,
+                mutation_id,
+                reply,
+            } => {
+                let _ = reply.send(get_stored_mutation_detail(
+                    &connection,
+                    &session_id,
+                    &mutation_id,
+                ));
             }
             Command::ListStorageProviders { session_id, reply } => {
                 let _ = reply.send(list_storage_providers(&connection, &session_id));
@@ -4595,7 +4933,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_five_creates_storage_tables_and_preserves_prior_tables() {
+    fn migration_six_creates_storage_and_query_tables_and_preserves_prior_tables() {
         let mut connection = Connection::open_in_memory().expect("open");
         run_migrations(&mut connection).expect("migrations");
         let version: i64 = connection
@@ -4603,13 +4941,16 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         for expected in [
             "device_aliases",
             "state_stores",
             "state_changes",
             "storage_providers",
             "storage_keys",
+            "query_integrations",
+            "query_entries",
+            "mutation_entries",
         ] {
             let table: Option<String> = connection
                 .query_row(
@@ -5121,5 +5462,320 @@ mod tests {
             .expect("page");
         assert!(empty.keys.is_empty());
         assert_eq!(empty.total_keys, 0);
+    }
+
+    fn query_metadata_fixture(
+        session_id: &str,
+        query_id: &str,
+        key: serde_json::Value,
+        updated_at_ms: u64,
+    ) -> CapturedQueryEvent {
+        CapturedQueryEvent::Query(CapturedQueryMetadata {
+            event_id: format!("evt-{query_id}"),
+            session_id: session_id.to_string(),
+            timestamp_ms: updated_at_ms,
+            received_at_ms: updated_at_ms,
+            query_id: query_id.to_string(),
+            query_key: key,
+            status: "success".to_string(),
+            fetch_status: "idle".to_string(),
+            stale: false,
+            invalidated: false,
+            active: true,
+            observer_count: 1,
+            data_updated_at: updated_at_ms,
+            error_updated_at: 0,
+            fetch_failure_count: 0,
+            has_data: true,
+            has_error: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn query_metadata_details_redaction_bounds_removals_and_isolation() {
+        use reactocrown_protocol::{
+            QueryConfigSummary, QueryDetailPayload, QueryFetchStatus, QueryStatus,
+        };
+        let config = StorageConfig {
+            max_queries_per_session: 2,
+            max_mutations_per_session: 1,
+            max_query_value_bytes: 1024,
+            ..StorageConfig::default()
+        };
+        let storage = Storage::open_in_memory(config).expect("open");
+        storage.upsert_session(metadata("sess-queries"));
+        storage.upsert_session(metadata("sess-other"));
+        let token = "rc_query_test_secret_token";
+
+        let integration = CapturedQueryEvent::Integration(CapturedQueryIntegration {
+            event_id: "evt-q-int".to_string(),
+            session_id: "sess-queries".to_string(),
+            timestamp_ms: 1_700_000_000_000,
+            received_at_ms: 1_700_000_000_001,
+            actions: vec![
+                "refetch".to_string(),
+                "refetch".to_string(),
+                "invalidate".to_string(),
+                "bogus".to_string(),
+            ],
+            queries_truncated: true,
+            mutations_truncated: false,
+        });
+        let query_a = query_metadata_fixture(
+            "sess-queries",
+            "q_aaa",
+            json!(["tasks", { "token": "raw-query-token" }]),
+            1_700_000_000_100,
+        );
+        let query_b = query_metadata_fixture(
+            "sess-queries",
+            "q_bbb",
+            json!(["profile"]),
+            1_700_000_000_200,
+        );
+        let query_c = query_metadata_fixture(
+            "sess-queries",
+            "q_ccc",
+            json!(["latest"]),
+            1_700_000_000_300,
+        );
+        let mutation = CapturedQueryEvent::Mutation(CapturedMutationMetadata {
+            event_id: "evt-m-1".to_string(),
+            session_id: "sess-queries".to_string(),
+            timestamp_ms: 1_700_000_000_310,
+            received_at_ms: 1_700_000_000_311,
+            mutation_id: "m_111".to_string(),
+            mutation_key: Some(json!(["createTask", { "password": "raw-mutation-key-secret" }])),
+            status: "success".to_string(),
+            paused: false,
+            submitted_at: 1_700_000_000_300,
+            failure_count: 1,
+            has_variables: true,
+            has_data: true,
+            has_error: false,
+        });
+        let mutation_old = CapturedQueryEvent::Mutation(CapturedMutationMetadata {
+            event_id: "evt-m-0".to_string(),
+            session_id: "sess-queries".to_string(),
+            timestamp_ms: 1_700_000_000_100,
+            received_at_ms: 1_700_000_000_101,
+            mutation_id: "m_000".to_string(),
+            mutation_key: Some(json!(["olderMutation"])),
+            status: "error".to_string(),
+            paused: false,
+            submitted_at: 1_700_000_000_100,
+            failure_count: 2,
+            has_variables: true,
+            has_data: false,
+            has_error: true,
+        });
+
+        let mut events = vec![
+            integration,
+            query_a,
+            query_b,
+            query_c,
+            mutation_old,
+            mutation,
+        ];
+        for event in &mut events {
+            sanitize_captured_query_event(event, &StorageConfig::default(), &[token]);
+        }
+        storage.insert_query_events(events);
+        storage.flush().await.expect("flush query events");
+
+        let integration_summary = storage
+            .get_query_integration("sess-queries")
+            .await
+            .expect("integration")
+            .expect("present");
+        assert_eq!(integration_summary.actions, vec!["refetch", "invalidate"]);
+        assert!(integration_summary.queries_truncated);
+        assert_eq!(integration_summary.captured_queries, 2);
+        assert_eq!(integration_summary.captured_mutations, 1);
+
+        let queries = storage.list_queries("sess-queries").await.expect("queries");
+        assert_eq!(queries.len(), 2);
+        let ids: Vec<&str> = queries
+            .iter()
+            .map(|query| query.query_id.as_str())
+            .collect();
+        assert!(ids.contains(&"q_bbb"));
+        assert!(ids.contains(&"q_ccc"));
+        assert!(!ids.contains(&"q_aaa"));
+        assert!(!queries.iter().any(|query| query.has_detail));
+        let serialized = serde_json::to_string(&queries).expect("serialize queries");
+        assert!(!serialized.contains("raw-query-token"));
+
+        let mutations = storage
+            .list_mutations("sess-queries")
+            .await
+            .expect("mutations");
+        assert_eq!(mutations.len(), 1);
+        assert_eq!(mutations[0].mutation_id, "m_111");
+        assert_eq!(mutations[0].failure_count, 1);
+        assert!(mutations[0].has_data);
+        assert!(!serde_json::to_string(&mutations)
+            .expect("serialize mutations")
+            .contains("raw-mutation-key-secret"));
+
+        let detail = QueryDetailPayload {
+            query_id: "q_ccc".to_string(),
+            query_key: json!(["latest", { "password": "raw-key-password" }]),
+            status: QueryStatus::Success,
+            fetch_status: QueryFetchStatus::Idle,
+            stale: true,
+            invalidated: true,
+            active: false,
+            observer_count: 2,
+            data_updated_at: 1_700_000_000_320,
+            error_updated_at: 0,
+            fetch_failure_count: 0,
+            has_data: true,
+            has_error: false,
+            data: json!({
+                "visible": "Synthetic title",
+                "password": "raw-cached-password",
+                "note": format!("paired with {token}"),
+            }),
+            data_truncated: false,
+            data_bytes: 0,
+            error: serde_json::Value::Null,
+            error_truncated: false,
+            config: QueryConfigSummary {
+                stale_time_ms: Some(1000),
+                gc_time_ms: Some(300000),
+                retry: Some(3),
+                refetch_on_window_focus: Some(true),
+                network_mode: Some(reactocrown_protocol::QueryNetworkMode::Online),
+            },
+            captured_at_ms: 1_700_000_000_330,
+        };
+        let applied = storage
+            .apply_query_detail(
+                "sess-queries",
+                &detail,
+                1_700_000_000_340,
+                &[token, "hidden-literal-secret"],
+            )
+            .await
+            .expect("apply detail");
+        assert!(applied);
+        storage.flush().await.expect("flush detail");
+
+        let stored = storage
+            .get_stored_query_detail("sess-queries", "q_ccc")
+            .await
+            .expect("detail query")
+            .expect("detail present");
+        assert_eq!(
+            stored.query_key,
+            json!(["latest", { "password": "[redacted]" }])
+        );
+        assert!(!stored.data_truncated);
+        assert!(stored.invalidated);
+        assert_eq!(stored.config.retry, Some(3));
+        let encoded = serde_json::to_string(&stored).expect("serialize detail");
+        assert!(!encoded.contains("raw-cached-password"));
+        assert!(!encoded.contains("raw-key-password"));
+        assert!(!encoded.contains(token));
+        assert!(encoded.contains("Synthetic title"));
+        assert!(storage
+            .get_stored_query_detail("sess-queries", "q_bbb")
+            .await
+            .expect("detail missing")
+            .is_none());
+
+        let mut large_detail = detail.clone();
+        large_detail.query_id = "q_bbb".to_string();
+        large_detail.query_key = json!(["profile"]);
+        large_detail.data = json!({ "large": "x".repeat(4000) });
+        storage
+            .apply_query_detail("sess-queries", &large_detail, 1_700_000_000_341, &[])
+            .await
+            .expect("apply large detail");
+        storage.flush().await.expect("flush large detail");
+        let truncated = storage
+            .get_stored_query_detail("sess-queries", "q_bbb")
+            .await
+            .expect("detail")
+            .expect("present");
+        assert!(truncated.data_truncated);
+        assert!(truncated.data_bytes <= 1024);
+        assert!(!serde_json::to_string(&truncated)
+            .expect("serialize")
+            .contains(&"x".repeat(500)));
+
+        // Mutation detail sanitizes variables/data/errors and stores lazily.
+        let mutation_detail = reactocrown_protocol::MutationDetailPayload {
+            mutation_id: "m_111".to_string(),
+            mutation_key: Some(json!(["createTask"])),
+            status: reactocrown_protocol::QueryMutationStatus::Success,
+            paused: false,
+            submitted_at: 1_700_000_000_300,
+            failure_count: 0,
+            has_variables: true,
+            has_data: true,
+            has_error: true,
+            variables: json!({ "title": "Synthetic", "password": "raw-variable-password" }),
+            variables_truncated: false,
+            variables_bytes: 0,
+            data: json!({ "id": "demo", "token": "raw-data-token" }),
+            data_truncated: false,
+            data_bytes: 0,
+            error: json!({ "message": "failed", "password": "raw-error-password" }),
+            error_truncated: false,
+            captured_at_ms: 1_700_000_000_335,
+        };
+        storage
+            .apply_mutation_detail("sess-queries", &mutation_detail, 1_700_000_000_345, &[])
+            .await
+            .expect("apply mutation detail");
+        storage.flush().await.expect("flush mutation detail");
+        let stored_mutation = storage
+            .get_stored_mutation_detail("sess-queries", "m_111")
+            .await
+            .expect("mutation detail")
+            .expect("present");
+        let encoded_mutation = serde_json::to_string(&stored_mutation).expect("serialize");
+        assert!(!encoded_mutation.contains("raw-variable-password"));
+        assert!(!encoded_mutation.contains("raw-data-token"));
+        assert!(!encoded_mutation.contains("raw-error-password"));
+        assert!(encoded_mutation.contains("Synthetic"));
+
+        // Removal tombstones delete only the targeted row.
+        storage.insert_query_events(vec![CapturedQueryEvent::Removed(CapturedQueryRemoved {
+            event_id: "evt-remove-q".to_string(),
+            session_id: "sess-queries".to_string(),
+            kind: "query".to_string(),
+            target_id: "q_ccc".to_string(),
+        })]);
+        storage.flush().await.expect("flush removed");
+        assert!(storage
+            .get_stored_query_detail("sess-queries", "q_ccc")
+            .await
+            .expect("detail after removal")
+            .is_none());
+        let remaining = storage.list_queries("sess-queries").await.expect("queries");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].query_id, "q_bbb");
+
+        // Other sessions are isolated and unknown sessions fail visibly.
+        assert!(storage
+            .list_queries("sess-other")
+            .await
+            .expect("other queries")
+            .is_empty());
+        assert!(storage
+            .get_query_integration("sess-other")
+            .await
+            .expect("other integration")
+            .is_none());
+        assert!(storage.list_queries("sess-missing").await.is_err());
+        assert!(storage.get_query_integration("sess-missing").await.is_err());
+        assert!(storage
+            .apply_query_detail("sess-missing", &detail, 1, &[])
+            .await
+            .is_err());
     }
 }

@@ -13,9 +13,9 @@ use std::time::Duration;
 use reactocrown_core::Core;
 use reactocrown_core::{now_ms, ConnectingClient, DeviceSnapshot, HandshakeFailure, LogPreview};
 use reactocrown_protocol::{
-    Capability, StateEditResultPayload, StorageOperation, StorageRequestPayload,
-    MAX_STATE_EDIT_TEXT_CHARS, MAX_STORAGE_KEY_CHARS, MAX_STORAGE_SEARCH_CHARS,
-    MAX_STORAGE_WRITE_STRING_CHARS, PROTOCOL_VERSION,
+    Capability, QueryAction, QueryOperation, QueryRequestPayload, StateEditResultPayload,
+    StorageOperation, StorageRequestPayload, MAX_STATE_EDIT_TEXT_CHARS, MAX_STORAGE_KEY_CHARS,
+    MAX_STORAGE_SEARCH_CHARS, MAX_STORAGE_WRITE_STRING_CHARS, PROTOCOL_VERSION,
 };
 use reactocrown_server::{
     start_server as start_loopback_server, ServerConfig, ServerControl, ServerHandle,
@@ -23,10 +23,11 @@ use reactocrown_server::{
 };
 use reactocrown_storage::{
     ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
-    LogSessionSummary, NetworkDetail, NetworkExportDocument, NetworkPage, NetworkQuery,
-    NetworkRequestExportDocument, SessionOverview, StateStoreDetail, StateStoreSummary, Storage,
-    StorageExportDocument, StorageHealth, StorageKeyDetail, StorageKeyPage, StorageKeyQuery,
-    StorageProviderSummary,
+    LogSessionSummary, MutationDetailRecord, MutationSummary, NetworkDetail, NetworkExportDocument,
+    NetworkPage, NetworkQuery, NetworkRequestExportDocument, QueryDetailRecord,
+    QueryIntegrationSummary, QuerySummary, SessionOverview, StateStoreDetail, StateStoreSummary,
+    Storage, StorageExportDocument, StorageHealth, StorageKeyDetail, StorageKeyPage,
+    StorageKeyQuery, StorageProviderSummary,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -129,6 +130,14 @@ pub struct StorageMutationResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryActionResult {
+    pub query_id: String,
+    pub action: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LiveUpdate {
     Snapshot {
@@ -149,6 +158,9 @@ pub enum LiveUpdate {
         events: u64,
     },
     Storage {
+        events: u64,
+    },
+    Queries {
         events: u64,
     },
 }
@@ -283,6 +295,23 @@ fn require_storage_capability(core: &Core, session_id: &str) -> Result<(), Strin
     if !core.session_has_capability(session_id, Capability::Storage) {
         return Err(
             "The connected application did not report storage inspection capability.".to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn validate_query_id(query_id: &str) -> Result<(), String> {
+    validate_identifier(query_id, "query")
+}
+
+fn require_queries_capability(core: &Core, session_id: &str) -> Result<(), String> {
+    if !core.is_session_connected(session_id) {
+        return Err("The selected device is not connected.".to_string());
+    }
+    if !core.session_has_capability(session_id, Capability::Queries) {
+        return Err(
+            "The connected application did not report TanStack Query inspection capability."
+                .to_string(),
         );
     }
     Ok(())
@@ -940,6 +969,257 @@ impl ServerManager {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn get_query_integration(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<QueryIntegrationSummary>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_query_integration(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn list_queries(&self, session_id: &str) -> Result<Vec<QuerySummary>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .list_queries(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn list_mutations(&self, session_id: &str) -> Result<Vec<MutationSummary>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .list_mutations(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn get_stored_query_detail(
+        &self,
+        session_id: &str,
+        query_id: &str,
+    ) -> Result<Option<QueryDetailRecord>, String> {
+        validate_session_id(session_id)?;
+        validate_query_id(query_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_stored_query_detail(session_id, query_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn get_stored_mutation_detail(
+        &self,
+        session_id: &str,
+        mutation_id: &str,
+    ) -> Result<Option<MutationDetailRecord>, String> {
+        validate_session_id(session_id)?;
+        validate_query_id(mutation_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_stored_mutation_detail(session_id, mutation_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn active_query_control(&self) -> Result<ServerControl, String> {
+        let runtime = self.runtime.lock().await;
+        runtime
+            .running
+            .as_ref()
+            .map(|running| running.control.clone())
+            .ok_or_else(|| "The local server is not running.".to_string())
+    }
+
+    pub async fn fetch_query_detail(
+        &self,
+        session_id: &str,
+        query_id: &str,
+    ) -> Result<QueryDetailRecord, String> {
+        validate_session_id(session_id)?;
+        validate_query_id(query_id)?;
+        require_queries_capability(&self.core, session_id)?;
+        let control = self.active_query_control().await?;
+        let response = control
+            .request_query(
+                session_id,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::GetQuery,
+                    query_id: Some(query_id.to_string()),
+                    mutation_id: None,
+                    action: None,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "Query detail could not be read.".to_string()));
+        }
+        let detail = response
+            .query
+            .ok_or_else(|| "The query detail response was invalid.".to_string())?;
+        if detail.query_id != query_id {
+            return Err("The query detail response did not match the selected query.".to_string());
+        }
+        let token = self.core.pairing_info().token;
+        let storage = self.require_storage()?;
+        storage
+            .apply_query_detail(session_id, &detail, now_ms(), &[token.as_str()])
+            .await
+            .map_err(|error| error.to_string())?;
+        storage.flush().await.map_err(|error| error.to_string())?;
+        storage
+            .get_stored_query_detail(session_id, query_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Query detail was not captured.".to_string())
+    }
+
+    pub async fn fetch_mutation_detail(
+        &self,
+        session_id: &str,
+        mutation_id: &str,
+    ) -> Result<MutationDetailRecord, String> {
+        validate_session_id(session_id)?;
+        validate_query_id(mutation_id)?;
+        require_queries_capability(&self.core, session_id)?;
+        let control = self.active_query_control().await?;
+        let response = control
+            .request_query(
+                session_id,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::GetMutation,
+                    query_id: None,
+                    mutation_id: Some(mutation_id.to_string()),
+                    action: None,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "Mutation detail could not be read.".to_string()));
+        }
+        let detail = response
+            .mutation
+            .ok_or_else(|| "The mutation detail response was invalid.".to_string())?;
+        if detail.mutation_id != mutation_id {
+            return Err(
+                "The mutation detail response did not match the selected mutation.".to_string(),
+            );
+        }
+        let token = self.core.pairing_info().token;
+        let storage = self.require_storage()?;
+        storage
+            .apply_mutation_detail(session_id, &detail, now_ms(), &[token.as_str()])
+            .await
+            .map_err(|error| error.to_string())?;
+        storage.flush().await.map_err(|error| error.to_string())?;
+        storage
+            .get_stored_mutation_detail(session_id, mutation_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Mutation detail was not captured.".to_string())
+    }
+
+    pub async fn request_query_resync(&self, session_id: &str) -> Result<(), String> {
+        validate_session_id(session_id)?;
+        require_queries_capability(&self.core, session_id)?;
+        let control = self.active_query_control().await?;
+        let response = control
+            .request_query(
+                session_id,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::Resync,
+                    query_id: None,
+                    mutation_id: None,
+                    action: None,
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "Query metadata resync failed.".to_string()));
+        }
+        if let Some(storage) = &self.storage {
+            storage.flush().await.map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub async fn perform_query_action(
+        &self,
+        session_id: &str,
+        query_id: &str,
+        action: &str,
+    ) -> Result<QueryActionResult, String> {
+        validate_session_id(session_id)?;
+        validate_query_id(query_id)?;
+        let parsed_action = QueryAction::parse(action)
+            .ok_or_else(|| "Unsupported query cache action.".to_string())?;
+        require_queries_capability(&self.core, session_id)?;
+        let storage = self.require_storage()?;
+        let integration = storage
+            .get_query_integration(session_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                "Query inspection integration metadata is unavailable for this session.".to_string()
+            })?;
+        if !integration
+            .actions
+            .iter()
+            .any(|allowed| allowed == parsed_action.as_str())
+        {
+            return Err(
+                "This query cache action is not enabled by the connected application.".to_string(),
+            );
+        }
+        let control = self.active_query_control().await?;
+        let response = control
+            .request_query(
+                session_id,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::Action,
+                    query_id: Some(query_id.to_string()),
+                    mutation_id: None,
+                    action: Some(parsed_action),
+                },
+                Duration::from_secs(5),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "The query cache action was rejected.".to_string()));
+        }
+        let changed = response.changed.unwrap_or(false);
+        storage.flush().await.map_err(|error| error.to_string())?;
+        Ok(QueryActionResult {
+            query_id: query_id.to_string(),
+            action: parsed_action.as_str().to_string(),
+            changed,
+        })
+    }
+
     pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
         let storage = self.require_storage()?;
         storage
@@ -1119,6 +1399,7 @@ impl ServerManager {
             let mut pending_network_events: u64 = 0;
             let mut pending_state_events: u64 = 0;
             let mut pending_storage_events: u64 = 0;
+            let mut pending_query_events: u64 = 0;
             let mut status_dirty = false;
             let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
@@ -1149,6 +1430,11 @@ impl ServerManager {
                             Ok(reactocrown_core::CoreEvent::Storage) => {
                                 pending_storage_events =
                                     pending_storage_events.saturating_add(1).min(1_000_000);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::Query) => {
+                                pending_query_events =
+                                    pending_query_events.saturating_add(1).min(1_000_000);
                                 status_dirty = true;
                             }
                             Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
@@ -1202,6 +1488,13 @@ impl ServerManager {
                             let events = pending_storage_events;
                             pending_storage_events = 0;
                             if channel.send(LiveUpdate::Storage { events }).is_err() {
+                                break;
+                            }
+                        }
+                        if pending_query_events > 0 {
+                            let events = pending_query_events;
+                            pending_query_events = 0;
+                            if channel.send(LiveUpdate::Queries { events }).is_err() {
                                 break;
                             }
                         }
@@ -1448,6 +1741,92 @@ pub async fn export_session_storage(
         truncated: document.truncated,
         exported_at_ms: document.exported_at_ms,
     })
+}
+
+#[tauri::command]
+pub async fn get_query_integration(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<QueryIntegrationSummary>, String> {
+    manager.get_query_integration(&session_id).await
+}
+
+#[tauri::command]
+pub async fn list_queries(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<QuerySummary>, String> {
+    manager.list_queries(&session_id).await
+}
+
+#[tauri::command]
+pub async fn list_mutations(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<MutationSummary>, String> {
+    manager.list_mutations(&session_id).await
+}
+
+#[tauri::command]
+pub async fn get_query_detail(
+    session_id: String,
+    query_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<QueryDetailRecord>, String> {
+    manager
+        .get_stored_query_detail(&session_id, &query_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_mutation_detail(
+    session_id: String,
+    mutation_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<MutationDetailRecord>, String> {
+    manager
+        .get_stored_mutation_detail(&session_id, &mutation_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn fetch_query_detail(
+    session_id: String,
+    query_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<QueryDetailRecord, String> {
+    manager.fetch_query_detail(&session_id, &query_id).await
+}
+
+#[tauri::command]
+pub async fn fetch_mutation_detail(
+    session_id: String,
+    mutation_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<MutationDetailRecord, String> {
+    manager
+        .fetch_mutation_detail(&session_id, &mutation_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn request_query_resync(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<(), String> {
+    manager.request_query_resync(&session_id).await
+}
+
+#[tauri::command]
+pub async fn perform_query_action(
+    session_id: String,
+    query_id: String,
+    action: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<QueryActionResult, String> {
+    manager
+        .perform_query_action(&session_id, &query_id, &action)
+        .await
 }
 
 #[tauri::command]

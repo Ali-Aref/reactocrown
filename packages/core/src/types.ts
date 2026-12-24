@@ -5,6 +5,13 @@ import type {
   JsonValue,
   LogEntryPayload,
   LogLevel,
+  MutationDetail,
+  MutationMetadataPayload,
+  QueryAction,
+  QueryDetail,
+  QueryIntegrationPayload,
+  QueryMetadataPayload,
+  QueryRemovedPayload,
   RejectionCode,
   StateSnapshotPayload,
   StateUpdatePayload,
@@ -153,6 +160,9 @@ export const EXTENSION_ACTION_TYPES = [
   "storage.list",
   "storage.get",
   "storage.mutate",
+  "query.resync",
+  "query.detail",
+  "query.action",
 ] as const;
 export type ExtensionActionType = (typeof EXTENSION_ACTION_TYPES)[number];
 
@@ -194,12 +204,31 @@ export interface StorageMutateActionPayload {
   value?: JsonValue;
 }
 
+export interface QueryResyncActionPayload {
+  requestId: string;
+}
+
+export interface QueryDetailActionPayload {
+  requestId: string;
+  target: "query" | "mutation";
+  targetId: string;
+}
+
+export interface QueryActionPayload {
+  requestId: string;
+  queryId: string;
+  action: QueryAction;
+}
+
 export interface ExtensionActionPayloadMap {
   "state.edit": StateEditActionPayload;
   "state.resync": StateResyncActionPayload;
   "storage.list": StorageListActionPayload;
   "storage.get": StorageGetActionPayload;
   "storage.mutate": StorageMutateActionPayload;
+  "query.resync": QueryResyncActionPayload;
+  "query.detail": QueryDetailActionPayload;
+  "query.action": QueryActionPayload;
 }
 
 export type ExtensionActionRequest =
@@ -207,7 +236,10 @@ export type ExtensionActionRequest =
   | { type: "state.resync"; payload: StateResyncActionPayload }
   | { type: "storage.list"; payload: StorageListActionPayload }
   | { type: "storage.get"; payload: StorageGetActionPayload }
-  | { type: "storage.mutate"; payload: StorageMutateActionPayload };
+  | { type: "storage.mutate"; payload: StorageMutateActionPayload }
+  | { type: "query.resync"; payload: QueryResyncActionPayload }
+  | { type: "query.detail"; payload: QueryDetailActionPayload }
+  | { type: "query.action"; payload: QueryActionPayload };
 
 export type ExtensionActionOutcome =
   | {
@@ -216,6 +248,8 @@ export type ExtensionActionOutcome =
       list?: StorageListPage;
       item?: StorageValueDetail;
       changed?: boolean;
+      query?: QueryDetail;
+      mutation?: MutationDetail;
     }
   | { ok: false; error: string };
 
@@ -233,7 +267,11 @@ export type PublishableEvent =
   | { type: "device.info"; payload: DeviceInfoPayload }
   | { type: "state.snapshot"; payload: StateSnapshotPayload }
   | { type: "state.update"; payload: StateUpdatePayload }
-  | { type: "storage.provider"; payload: StorageProviderPayload };
+  | { type: "storage.provider"; payload: StorageProviderPayload }
+  | { type: "query.integration"; payload: QueryIntegrationPayload }
+  | { type: "query.query"; payload: QueryMetadataPayload }
+  | { type: "query.mutation"; payload: MutationMetadataPayload }
+  | { type: "query.removed"; payload: QueryRemovedPayload };
 
 export interface ReactoCrownExtension {
   /** Unique extension name used to prevent duplicate registration. */

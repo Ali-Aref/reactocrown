@@ -81,6 +81,9 @@ async fn main() {
                 Ok(CoreEvent::Storage) => {
                     println!("STORAGE");
                 }
+                Ok(CoreEvent::Query) => {
+                    println!("QUERY");
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     println!("LAGGED {skipped}");
                 }

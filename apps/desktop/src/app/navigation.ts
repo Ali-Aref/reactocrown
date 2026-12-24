@@ -102,7 +102,6 @@ export const ROUTES: readonly RouteMeta[] = [
     label: "Queries",
     group: "Inspectors",
     icon: RefreshCw,
-    upcomingSprint: 8,
     summary:
       "Inspect TanStack Query queries and mutations, cached data and explicitly allowed cache actions.",
   },

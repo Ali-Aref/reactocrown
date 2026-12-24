@@ -1,0 +1,53 @@
+{
+  "v": 1,
+  "type": "control.query_response",
+  "id": "query-bad-5",
+  "timestamp": 1766500000000,
+  "payload": {
+    "requestId": "query-resync-1",
+    "operation": "resync",
+    "ok": true,
+    "query": {
+      "queryId": "q_abc123",
+      "queryKey": [
+        "tasks",
+        {
+          "status": "open"
+        }
+      ],
+      "status": "success",
+      "fetchStatus": "idle",
+      "stale": false,
+      "invalidated": false,
+      "active": true,
+      "observerCount": 1,
+      "dataUpdatedAt": 1766500000000,
+      "errorUpdatedAt": 0,
+      "fetchFailureCount": 0,
+      "hasData": true,
+      "hasError": false,
+      "data": {
+        "items": [
+          {
+            "id": "demo-1",
+            "title": "Synthetic task"
+          }
+        ],
+        "password": "[redacted]",
+        "total": 1
+      },
+      "dataTruncated": false,
+      "dataBytes": 124,
+      "error": null,
+      "errorTruncated": false,
+      "config": {
+        "staleTimeMs": 1000,
+        "gcTimeMs": 300000,
+        "retry": 3,
+        "refetchOnWindowFocus": true,
+        "networkMode": "online"
+      },
+      "capturedAtMs": 1766500000050
+    }
+  }
+}

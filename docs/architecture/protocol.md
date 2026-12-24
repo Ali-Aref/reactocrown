@@ -2,9 +2,11 @@
 
 Status: implemented in Sprint 02, extended additively for network lifecycle
 events in Sprint 04, Zustand state snapshots/diffs plus correlated state
-edit/resync control messages in Sprint 06, and storage provider metadata plus
-correlated storage list/get/mutation requests in Sprint 07. This document is
-the contract for the first-party Rust server and TypeScript SDK packages.
+edit/resync control messages in Sprint 06, storage provider metadata plus
+correlated storage list/get/mutation requests in Sprint 07, and TanStack Query
+metadata plus correlated query resync/detail/action requests in Sprint 08. This
+document is the contract for the first-party Rust server and TypeScript SDK
+packages.
 
 ## Source of truth and drift control
 
@@ -104,11 +106,11 @@ SDK client                                   ReactoCrown embedded server
   are validated against the known list (`logs`, `network`, `state`, `storage`,
   `queries`, `navigation`, `commands`) and bounded to 8 unique entries. v1
   defines log, device, network lifecycle, state snapshot/update and
-  storage.provider metadata events; other families are reserved. The SDK adds
-  `network` when `networkCapture` is enabled and adds extension capabilities
-  such as `state`/`storage` when an extension declares them; the server
-  rejects state/storage events from sessions that did not declare the matching
-  capability.
+  storage.provider and query metadata events; navigation/commands messages are
+  reserved for later sprints. The SDK adds `network` when `networkCapture` is
+  enabled and adds extension capabilities such as `state`/`storage`/`queries`
+  when an extension declares them; the server rejects state/storage/query
+  events from sessions that did not declare the matching capability.
 
 ### Envelope fields
 
@@ -122,25 +124,27 @@ Every message is `{ "v": 1, "type": string, "id": id, "timestamp": integer, "pay
 
 ### Client messages
 
-| `type`                      | Payload                                                                                                                                                                                                                                            |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `control.hello`             | `protocolVersion:1`, `client` metadata (`name`, `version` required; optional bounded `platform`, `deviceName`, `deviceId`, `appName`, `appVersion`, `osVersion`, `runtimeVersion`), `capabilities` (≤8 unique known), `pairingToken` (1–128 chars) |
-| `event.batch`               | `seq` (integer ≥1, monotonic per connection, starts at 1), `events` (≤100), optional `dropped` (integer 0–1,000,000)                                                                                                                               |
-| `control.ping`              | optional `nonce` (1–64 chars)                                                                                                                                                                                                                      |
-| `control.state_edit_result` | correlated response to `control.state_edit`: `requestId`, `storeId`, `path`, `ok`, optional `error` (required when `!ok`, ≤256 single-line chars, forbidden when `ok`), optional `revision`                                                        |
-| `control.storage_response`  | correlated response to `control.storage_request`: `requestId`, `providerId`, `operation`, `ok`, optional `error` (required with `!ok`), `list` (list ok), `item` (get ok), `changed` (mutation ok)                                                 |
+| `type`                      | Payload                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control.hello`             | `protocolVersion:1`, `client` metadata (`name`, `version` required; optional bounded `platform`, `deviceName`, `deviceId`, `appName`, `appVersion`, `osVersion`, `runtimeVersion`), `capabilities` (≤8 unique known), `pairingToken` (1–128 chars)                                                                                      |
+| `event.batch`               | `seq` (integer ≥1, monotonic per connection, starts at 1), `events` (≤100), optional `dropped` (integer 0–1,000,000)                                                                                                                                                                                                                    |
+| `control.ping`              | optional `nonce` (1–64 chars)                                                                                                                                                                                                                                                                                                           |
+| `control.state_edit_result` | correlated response to `control.state_edit`: `requestId`, `storeId`, `path`, `ok`, optional `error` (required when `!ok`, ≤256 single-line chars, forbidden when `ok`), optional `revision`                                                                                                                                             |
+| `control.storage_response`  | correlated response to `control.storage_request`: `requestId`, `providerId`, `operation`, `ok`, optional `error` (required with `!ok`), `list` (list ok), `item` (get ok), `changed` (mutation ok)                                                                                                                                      |
+| `control.query_response`    | correlated response to `control.query_request`: `requestId`, `operation` (`resync`, `get_query`, `get_mutation`, `action`), `ok`, optional `error` (required with `!ok`, ≤256 single-line chars), operation-specific `queryId`/`mutationId`/`action`, and `query` (get_query ok), `mutation` (get_mutation ok) or `changed` (action ok) |
 
 ### Server messages
 
-| `type`                    | Payload                                                                                                                                                                                                                                                                                                |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `control.welcome`         | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                              |
-| `control.ack`             | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                |
-| `control.pong`            | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                              |
-| `control.rejected`        | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                |
-| `control.state_edit`      | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically. |
-| `control.state_resync`    | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                 |
-| `control.storage_request` | `requestId`, `providerId`, `operation` (`list                                                                                                                                                                                                                                                          | get | add | edit | delete | clear`) and only operation-specific fields: list optional `search` (≤128)/`offset` (≤1,000,000)/`limit`(1–50); get/delete`key`(1–256 printable); add/edit`key`, `valueType` (`string | number | boolean`) and type-matched primitive `value`; clear none. Server caps 32 pending storage requests globally, times out after 5 s, ignores mismatched results and never retries automatically. |
+| `type`                    | Payload                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control.welcome`         | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                                                                 |
+| `control.ack`             | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                                                   |
+| `control.pong`            | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                                                                 |
+| `control.rejected`        | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                                                   |
+| `control.state_edit`      | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically.                                    |
+| `control.state_resync`    | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                                                    |
+| `control.storage_request` | `requestId`, `providerId`, `operation` (`list`                                                                                                                                                                                                                                                                                            | get | add | edit | delete | clear`) and only operation-specific fields: list optional `search` (≤128)/`offset` (≤1,000,000)/`limit`(1–50); get/delete`key`(1–256 printable); add/edit`key`, `valueType` (`string | number | boolean`) and type-matched primitive `value`; clear none. Server caps 32 pending storage requests globally, times out after 5 s, ignores mismatched results and never retries automatically. |
+| `control.query_request`   | `requestId`, `operation`: `resync` (no extra fields); `get_query` + `queryId`; `get_mutation` + `mutationId`; `action` + `queryId` + `action` (`refetch`/`invalidate`/`reset`/`remove`). Server caps 32 pending query requests globally, times out after 5 s, ignores mismatched target/action responses and never retries automatically. |
 
 ### Events (v1)
 
@@ -185,6 +189,22 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   only (never key values). See
   [storage-inspector.md](storage-inspector.md) for lazy pagination, sensitive
   masking, bounds, mutation allowlists and storage-layer details.
+- `query.integration`: `actions` (unique subset ≤4 of
+  `refetch|invalidate|reset|remove`) plus `queriesTruncated`/
+  `mutationsTruncated` tracking-cap flags. `query.query`: `queryId` (stable
+  hash of TanStack's serialized query identity), redacted `queryKey` (≤32
+  items/1024 chars per string), `status`, `fetchStatus`, `stale`,
+  `invalidated`, `active`, `observerCount` (≤64), `dataUpdatedAt`,
+  `errorUpdatedAt`, `fetchFailureCount`, `hasData` and `hasError`.
+  `query.mutation`: `mutationId`, optional redacted `mutationKey`, `status`,
+  `paused`, `submittedAt`, `failureCount`, `hasVariables`, `hasData` and
+  `hasError`. `query.removed`: `kind` (`query|mutation`) and `targetId`.
+  Query metadata events require the session's `queries` capability, never
+  include cached data, errors, mutation variables or full-cache copies, and
+  are bounded. Details are captured lazily over correlated
+  `control.query_response` payloads (data/error/variables strings ≤32,768
+  chars, containers ≤50 items, depth ≤8). See
+  [query-inspector.md](query-inspector.md).
 
 Network bodies are `{ "value": <bounded JSON/text>, "bytes"?: integer,
 "truncated"?: boolean }`; omitted reasons are `capture_disabled`, `empty`,
@@ -260,10 +280,11 @@ in [network-capture.md](network-capture.md).
   headers by default, bodies only with explicit opt-in and bounded/redacted
   before queueing; pairing credentials are removed as literal secrets. State
   and storage events follow the same pre-queue sanitization: state snapshots/
-  diffs and storage provider metadata/listed previews/fetched values/detail
-  responses are bounded and redacted (sensitive storage keys masked to
-  `[redacted]` with explicit `masked` flags) before transmission, then redacted
-  again in Rust storage/export. Query and navigation inspectors arrive in later
+  diffs, storage provider metadata/listed previews/fetched values/detail
+  responses and TanStack Query keys/metadata/lazy details are bounded and
+  redacted (sensitive storage/query keys masked to `[redacted]` with explicit
+  `masked` flags where applicable) before transmission, then redacted again in
+  Rust storage/export. Navigation and command inspectors arrive in later
   sprints.
 - The desktop preferences file still contains only local UI preferences. The
   pairing token is never persisted. Safe serialization bounds depth, object

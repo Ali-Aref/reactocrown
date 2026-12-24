@@ -7,6 +7,7 @@ import { LogsPage } from "@/features/logs/LogsPage";
 import { NetworkPage } from "@/features/network/NetworkPage";
 import { OverviewPage } from "@/features/overview/OverviewPage";
 import { CommandPalette } from "@/features/palette/CommandPalette";
+import { QueriesPage } from "@/features/queries/QueriesPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { StatePage } from "@/features/state/StatePage";
 import { StoragePage } from "@/features/storage/StoragePage";
@@ -17,7 +18,7 @@ import { useKeyboardShortcuts } from "@/features/shell/use-keyboard-shortcuts";
 import { UpcomingPage } from "@/features/upcoming/UpcomingPage";
 import { WelcomePage } from "@/features/welcome/WelcomePage";
 
-const UPCOMING_ROUTE_IDS = new Set(["queries", "navigation", "commands", "sessions"]);
+const UPCOMING_ROUTE_IDS = new Set(["navigation", "commands", "sessions"]);
 
 function RouteContent() {
   const route = useRouteStore((state) => state.route);
@@ -39,6 +40,9 @@ function RouteContent() {
   }
   if (route === "storage") {
     return <StoragePage />;
+  }
+  if (route === "queries") {
+    return <QueriesPage />;
   }
   if (route === "settings") {
     return <SettingsPage />;

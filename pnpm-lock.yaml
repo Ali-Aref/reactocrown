@@ -335,9 +335,15 @@ importers:
       '@reactocrown/react-native':
         specifier: workspace:*
         version: link:../../packages/react-native
+      '@reactocrown/react-query':
+        specifier: workspace:*
+        version: link:../../packages/react-query
       '@reactocrown/zustand':
         specifier: workspace:*
         version: link:../../packages/zustand
+      '@tanstack/react-query':
+        specifier: 5.108.9
+        version: 5.108.9(@types/react@19.3.4)(react@19.3.0)
       axios:
         specifier: 1.7.9
         version: 1.7.9(debug@4.4.3(supports-color@7.2.0))
@@ -423,6 +429,22 @@ importers:
       react-native:
         specifier: 0.88.2
         version: 0.88.2(@babel/core@7.29.21(supports-color@7.2.0))(@types/react@19.3.4)(react@19.3.1)(supports-color@7.2.0)
+
+  packages/react-query:
+    dependencies:
+      '@reactocrown/core':
+        specifier: workspace:*
+        version: link:../core
+      '@reactocrown/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@tanstack/react-query':
+        specifier: 5.108.9
+        version: 5.108.9(@types/react@19.3.4)(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
 
   packages/zustand:
     dependencies:
@@ -6285,6 +6307,13 @@ snapshots:
       vite: 7.3.8(@types/node@26.6.12)(jiti@2.7.0)(lightningcss@1.33.0)(terser@5.51.4)
 
   '@tanstack/query-core@5.108.9': {}
+
+  '@tanstack/react-query@5.108.9(@types/react@19.3.4)(react@19.3.0)':
+    dependencies:
+      '@tanstack/query-core': 5.108.9
+      react: 19.3.0
+    optionalDependencies:
+      '@types/react': 19.3.4
 
   '@tanstack/react-query@5.108.9(@types/react@19.3.4)(react@19.3.1)':
     dependencies:

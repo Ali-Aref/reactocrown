@@ -43,6 +43,19 @@ export {
   type StorageReadOptions,
   type StorageWritableType,
 } from "./storage";
+export {
+  buildQueryErrorMessage,
+  buildQueryRedactor,
+  sanitizeMutationDetailPayload,
+  sanitizeMutationMetadataPayload,
+  sanitizeQueryDetailPayload,
+  sanitizeQueryIntegrationPayload,
+  sanitizeQueryKeyValue,
+  sanitizeQueryMetadataPayload,
+  sanitizeQueryRemovedPayload,
+  MAX_QUERY_RESPONSE_VALUE_BYTES,
+  type QueryBoundsConfig,
+} from "./queries";
 export { EXTENSION_ACTION_TYPES } from "./types";
 export type {
   BatchConfig,
@@ -56,6 +69,9 @@ export type {
   LogEntryInput,
   NetworkCaptureConfig,
   PublishableEvent,
+  QueryActionPayload,
+  QueryDetailActionPayload,
+  QueryResyncActionPayload,
   QueueConfig,
   ReactoCrownClient,
   ReactoCrownConfig,

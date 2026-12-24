@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "control.query_response",
+  "id": "query-res-resync-1",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "query-resync-1",
+    "operation": "resync",
+    "ok": true
+  }
+}

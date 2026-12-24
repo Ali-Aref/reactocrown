@@ -295,6 +295,28 @@
               "$ref": "common.schema.json#/$defs/storageRequestPayload"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.query_request"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "common.schema.json#/$defs/queryRequestPayload"
+            }
+          }
         }
       ]
     }

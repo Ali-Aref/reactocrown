@@ -111,6 +111,35 @@ export type StorageUnsupportedReason = (typeof STORAGE_UNSUPPORTED_REASONS)[numb
 export const STATE_CHANGE_KINDS = ["set", "delete"] as const;
 export type StateChangeKind = (typeof STATE_CHANGE_KINDS)[number];
 
+export const MAX_QUERY_KEY_STRING_CHARS = 1024;
+export const MAX_QUERY_KEY_ITEMS = 32;
+export const MAX_QUERY_VALUE_STRING_CHARS = 32768;
+export const MAX_QUERY_VALUE_ITEMS = 50;
+export const MAX_QUERY_ERROR_CHARS = 256;
+export const MAX_QUERY_OBSERVERS = 64;
+export const MAX_QUERY_FAILURE_COUNT = 1_000_000;
+
+export const QUERY_STATUSES = ["pending", "error", "success"] as const;
+export type QueryStatus = (typeof QUERY_STATUSES)[number];
+
+export const QUERY_FETCH_STATUSES = ["fetching", "paused", "idle"] as const;
+export type QueryFetchStatus = (typeof QUERY_FETCH_STATUSES)[number];
+
+export const QUERY_MUTATION_STATUSES = ["idle", "pending", "success", "error"] as const;
+export type QueryMutationStatus = (typeof QUERY_MUTATION_STATUSES)[number];
+
+export const QUERY_ACTIONS = ["refetch", "invalidate", "reset", "remove"] as const;
+export type QueryAction = (typeof QUERY_ACTIONS)[number];
+
+export const QUERY_OPERATIONS = ["resync", "get_query", "get_mutation", "action"] as const;
+export type QueryOperation = (typeof QUERY_OPERATIONS)[number];
+
+export const QUERY_REMOVED_KINDS = ["query", "mutation"] as const;
+export type QueryRemovedKind = (typeof QUERY_REMOVED_KINDS)[number];
+
+export const QUERY_NETWORK_MODES = ["online", "always", "offlineFirst"] as const;
+export type QueryNetworkMode = (typeof QUERY_NETWORK_MODES)[number];
+
 export const REJECTION_CODES = [
   "unauthorized",
   "unsupported_protocol",
@@ -333,6 +362,96 @@ export interface StorageResponsePayload {
   changed?: boolean;
 }
 
+export interface QueryIntegrationPayload {
+  actions: QueryAction[];
+  queriesTruncated: boolean;
+  mutationsTruncated: boolean;
+}
+
+export interface QueryMetadataPayload {
+  queryId: string;
+  queryKey: JsonValue;
+  status: QueryStatus;
+  fetchStatus: QueryFetchStatus;
+  stale: boolean;
+  invalidated: boolean;
+  active: boolean;
+  observerCount: number;
+  dataUpdatedAt: number;
+  errorUpdatedAt: number;
+  fetchFailureCount: number;
+  hasData: boolean;
+  hasError: boolean;
+}
+
+export interface MutationMetadataPayload {
+  mutationId: string;
+  mutationKey?: JsonValue;
+  status: QueryMutationStatus;
+  paused: boolean;
+  submittedAt: number;
+  failureCount: number;
+  hasVariables: boolean;
+  hasData: boolean;
+  hasError: boolean;
+}
+
+export interface QueryRemovedPayload {
+  kind: QueryRemovedKind;
+  targetId: string;
+}
+
+export interface QueryConfigSummary {
+  staleTimeMs?: number;
+  gcTimeMs?: number;
+  retry?: number;
+  refetchOnWindowFocus?: boolean;
+  networkMode?: QueryNetworkMode;
+}
+
+export interface QueryDetail extends QueryMetadataPayload {
+  data: JsonValue;
+  dataTruncated: boolean;
+  dataBytes: number;
+  error: JsonValue;
+  errorTruncated: boolean;
+  config: QueryConfigSummary;
+  capturedAtMs: number;
+}
+
+export interface MutationDetail extends MutationMetadataPayload {
+  variables: JsonValue;
+  variablesTruncated: boolean;
+  variablesBytes: number;
+  data: JsonValue;
+  dataTruncated: boolean;
+  dataBytes: number;
+  error: JsonValue;
+  errorTruncated: boolean;
+  capturedAtMs: number;
+}
+
+export interface QueryRequestPayload {
+  requestId: string;
+  operation: QueryOperation;
+  queryId?: string;
+  mutationId?: string;
+  action?: QueryAction;
+}
+
+export interface QueryResponsePayload {
+  requestId: string;
+  operation: QueryOperation;
+  ok: boolean;
+  error?: string;
+  queryId?: string;
+  mutationId?: string;
+  action?: QueryAction;
+  query?: QueryDetail;
+  mutation?: MutationDetail;
+  changed?: boolean;
+}
+
 export type Event =
   | {
       id: string;
@@ -387,6 +506,30 @@ export type Event =
       type: "storage.provider";
       timestamp: number;
       payload: StorageProviderPayload;
+    }
+  | {
+      id: string;
+      type: "query.integration";
+      timestamp: number;
+      payload: QueryIntegrationPayload;
+    }
+  | {
+      id: string;
+      type: "query.query";
+      timestamp: number;
+      payload: QueryMetadataPayload;
+    }
+  | {
+      id: string;
+      type: "query.mutation";
+      timestamp: number;
+      payload: MutationMetadataPayload;
+    }
+  | {
+      id: string;
+      type: "query.removed";
+      timestamp: number;
+      payload: QueryRemovedPayload;
     };
 
 export interface EventBatchPayload {
@@ -434,6 +577,13 @@ export type ClientMessage =
       id: string;
       timestamp: number;
       payload: StorageResponsePayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.query_response";
+      id: string;
+      timestamp: number;
+      payload: QueryResponsePayload;
     };
 
 export interface ServerInfo {
@@ -523,6 +673,13 @@ export type ServerMessage =
       id: string;
       timestamp: number;
       payload: StorageRequestPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.query_request";
+      id: string;
+      timestamp: number;
+      payload: QueryRequestPayload;
     };
 
 type UnknownRecord = Record<string, unknown>;
@@ -1600,6 +1757,487 @@ function validateStorageResponsePayload(value: unknown): asserts value is Storag
   }
 }
 
+function isQueryStatus(value: unknown): value is QueryStatus {
+  return typeof value === "string" && (QUERY_STATUSES as readonly string[]).includes(value);
+}
+
+function isQueryFetchStatus(value: unknown): value is QueryFetchStatus {
+  return typeof value === "string" && (QUERY_FETCH_STATUSES as readonly string[]).includes(value);
+}
+
+function isQueryMutationStatus(value: unknown): value is QueryMutationStatus {
+  return (
+    typeof value === "string" && (QUERY_MUTATION_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+function isQueryAction(value: unknown): value is QueryAction {
+  return typeof value === "string" && (QUERY_ACTIONS as readonly string[]).includes(value);
+}
+
+function isQueryOperation(value: unknown): value is QueryOperation {
+  return typeof value === "string" && (QUERY_OPERATIONS as readonly string[]).includes(value);
+}
+
+function isQueryRemovedKind(value: unknown): value is QueryRemovedKind {
+  return typeof value === "string" && (QUERY_REMOVED_KINDS as readonly string[]).includes(value);
+}
+
+function isQueryNetworkMode(value: unknown): value is QueryNetworkMode {
+  return typeof value === "string" && (QUERY_NETWORK_MODES as readonly string[]).includes(value);
+}
+
+function validateQueryJsonValue(
+  value: unknown,
+  depth: number,
+  maxStringChars: number,
+  maxItems: number,
+  context: string,
+): void {
+  if (depth > MAX_JSON_DEPTH) {
+    malformed(`${context} exceeds the maximum nesting depth.`);
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      malformed(`${context} number is invalid.`);
+    }
+    return;
+  }
+  if (typeof value === "string") {
+    if (charLength(value) > maxStringChars) {
+      malformed(`${context} text is too long.`);
+    }
+    return;
+  }
+  if (value === null || typeof value === "boolean") {
+    return;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > maxItems) {
+      malformed(`${context} has too many items.`);
+    }
+    for (const item of value) {
+      validateQueryJsonValue(item, depth + 1, maxStringChars, maxItems, context);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    const entries = Object.entries(value);
+    if (entries.length > maxItems) {
+      malformed(`${context} has too many properties.`);
+    }
+    for (const [, item] of entries) {
+      validateQueryJsonValue(item, depth + 1, maxStringChars, maxItems, context);
+    }
+    return;
+  }
+  malformed(`${context} contains an unsupported value.`);
+}
+
+function validateQueryKeyValue(value: unknown, context: string): void {
+  validateQueryJsonValue(
+    value,
+    0,
+    MAX_QUERY_KEY_STRING_CHARS,
+    MAX_QUERY_KEY_ITEMS,
+    `${context} key`,
+  );
+}
+
+function validateQueryMetadataRecord(record: UnknownRecord, context: string): void {
+  if (!isId(record.queryId)) {
+    malformed(`${context} queryId is invalid.`);
+  }
+  validateQueryKeyValue(record.queryKey, context);
+  if (!isQueryStatus(record.status)) {
+    malformed(`${context} status is invalid.`);
+  }
+  if (!isQueryFetchStatus(record.fetchStatus)) {
+    malformed(`${context} fetchStatus is invalid.`);
+  }
+  if (
+    typeof record.stale !== "boolean" ||
+    typeof record.invalidated !== "boolean" ||
+    typeof record.active !== "boolean" ||
+    !isIntegerInRange(record.observerCount, 0, MAX_QUERY_OBSERVERS) ||
+    !isIntegerInRange(record.dataUpdatedAt, 0, MAX_SAFE_INTEGER) ||
+    !isIntegerInRange(record.errorUpdatedAt, 0, MAX_SAFE_INTEGER) ||
+    !isIntegerInRange(record.fetchFailureCount, 0, MAX_QUERY_FAILURE_COUNT) ||
+    typeof record.hasData !== "boolean" ||
+    typeof record.hasError !== "boolean"
+  ) {
+    malformed(`${context} metadata is invalid.`);
+  }
+}
+
+const QUERY_METADATA_KEYS = [
+  "queryId",
+  "queryKey",
+  "status",
+  "fetchStatus",
+  "stale",
+  "invalidated",
+  "active",
+  "observerCount",
+  "dataUpdatedAt",
+  "errorUpdatedAt",
+  "fetchFailureCount",
+  "hasData",
+  "hasError",
+] as const;
+
+const MUTATION_METADATA_REQUIRED_KEYS = [
+  "mutationId",
+  "status",
+  "paused",
+  "submittedAt",
+  "failureCount",
+  "hasVariables",
+  "hasData",
+  "hasError",
+] as const;
+
+function validateMutationMetadataRecord(record: UnknownRecord, context: string): void {
+  if (!isId(record.mutationId)) {
+    malformed(`${context} mutationId is invalid.`);
+  }
+  if (record.mutationKey !== undefined) {
+    validateQueryKeyValue(record.mutationKey, context);
+  }
+  if (!isQueryMutationStatus(record.status)) {
+    malformed(`${context} status is invalid.`);
+  }
+  if (
+    typeof record.paused !== "boolean" ||
+    !isIntegerInRange(record.submittedAt, 0, MAX_SAFE_INTEGER) ||
+    !isIntegerInRange(record.failureCount, 0, MAX_QUERY_FAILURE_COUNT) ||
+    typeof record.hasVariables !== "boolean" ||
+    typeof record.hasData !== "boolean" ||
+    typeof record.hasError !== "boolean"
+  ) {
+    malformed(`${context} metadata is invalid.`);
+  }
+}
+
+function validateQueryMetadataPayload(value: unknown): asserts value is QueryMetadataPayload {
+  const record = requireRecord(value, "query.query payload");
+  assertExactKeys(record, QUERY_METADATA_KEYS, [], "query.query payload");
+  validateQueryMetadataRecord(record, "query.query payload");
+}
+
+function validateMutationMetadataPayload(value: unknown): asserts value is MutationMetadataPayload {
+  const record = requireRecord(value, "query.mutation payload");
+  assertExactKeys(
+    record,
+    MUTATION_METADATA_REQUIRED_KEYS,
+    ["mutationKey"],
+    "query.mutation payload",
+  );
+  validateMutationMetadataRecord(record, "query.mutation payload");
+}
+
+function validateQueryIntegrationPayload(value: unknown): asserts value is QueryIntegrationPayload {
+  const record = requireRecord(value, "query.integration payload");
+  assertExactKeys(
+    record,
+    ["actions", "queriesTruncated", "mutationsTruncated"],
+    [],
+    "query.integration payload",
+  );
+  if (!Array.isArray(record.actions) || record.actions.length > 4) {
+    malformed("query.integration actions are invalid.");
+  }
+  const seen = new Set<string>();
+  for (const action of record.actions) {
+    if (!isQueryAction(action) || seen.has(action)) {
+      malformed("query.integration actions are invalid.");
+    }
+    seen.add(action);
+  }
+  if (
+    typeof record.queriesTruncated !== "boolean" ||
+    typeof record.mutationsTruncated !== "boolean"
+  ) {
+    malformed("query.integration truncation flags are invalid.");
+  }
+}
+
+function validateQueryRemovedPayload(value: unknown): asserts value is QueryRemovedPayload {
+  const record = requireRecord(value, "query.removed payload");
+  assertExactKeys(record, ["kind", "targetId"], [], "query.removed payload");
+  if (!isQueryRemovedKind(record.kind) || !isId(record.targetId)) {
+    malformed("query.removed payload is invalid.");
+  }
+}
+
+function validateQueryConfigSummary(value: unknown, context: string): void {
+  const record = requireRecord(value, context);
+  assertExactKeys(
+    record,
+    [],
+    ["staleTimeMs", "gcTimeMs", "retry", "refetchOnWindowFocus", "networkMode"],
+    context,
+  );
+  for (const field of ["staleTimeMs", "gcTimeMs"] as const) {
+    if (record[field] !== undefined && !isIntegerInRange(record[field], 0, MAX_SAFE_INTEGER)) {
+      malformed(`${context} ${field} is invalid.`);
+    }
+  }
+  if (record.retry !== undefined && !isIntegerInRange(record.retry, 0, 100)) {
+    malformed(`${context} retry is invalid.`);
+  }
+  if (
+    record.refetchOnWindowFocus !== undefined &&
+    typeof record.refetchOnWindowFocus !== "boolean"
+  ) {
+    malformed(`${context} refetchOnWindowFocus is invalid.`);
+  }
+  if (record.networkMode !== undefined && !isQueryNetworkMode(record.networkMode)) {
+    malformed(`${context} networkMode is invalid.`);
+  }
+}
+
+function validateQueryDetailPayload(value: unknown, context: string): asserts value is QueryDetail {
+  const record = requireRecord(value, context);
+  assertExactKeys(
+    record,
+    [
+      ...QUERY_METADATA_KEYS,
+      "data",
+      "dataTruncated",
+      "dataBytes",
+      "error",
+      "errorTruncated",
+      "config",
+      "capturedAtMs",
+    ],
+    [],
+    context,
+  );
+  validateQueryMetadataRecord(record, context);
+  validateQueryJsonValue(
+    record.data,
+    0,
+    MAX_QUERY_VALUE_STRING_CHARS,
+    MAX_QUERY_VALUE_ITEMS,
+    `${context} data`,
+  );
+  validateQueryJsonValue(
+    record.error,
+    0,
+    MAX_QUERY_VALUE_STRING_CHARS,
+    MAX_QUERY_VALUE_ITEMS,
+    `${context} error`,
+  );
+  if (
+    typeof record.dataTruncated !== "boolean" ||
+    !isIntegerInRange(record.dataBytes, 0, 1_000_000_000) ||
+    typeof record.errorTruncated !== "boolean" ||
+    !isTimestamp(record.capturedAtMs)
+  ) {
+    malformed(`${context} detail fields are invalid.`);
+  }
+  validateQueryConfigSummary(record.config, `${context} config`);
+}
+
+function validateMutationDetailPayload(
+  value: unknown,
+  context: string,
+): asserts value is MutationDetail {
+  const record = requireRecord(value, context);
+  assertExactKeys(
+    record,
+    [
+      ...MUTATION_METADATA_REQUIRED_KEYS,
+      "variables",
+      "variablesTruncated",
+      "variablesBytes",
+      "data",
+      "dataTruncated",
+      "dataBytes",
+      "error",
+      "errorTruncated",
+      "capturedAtMs",
+    ],
+    ["mutationKey"],
+    context,
+  );
+  validateMutationMetadataRecord(record, context);
+  for (const field of ["variables", "data", "error"] as const) {
+    validateQueryJsonValue(
+      record[field],
+      0,
+      MAX_QUERY_VALUE_STRING_CHARS,
+      MAX_QUERY_VALUE_ITEMS,
+      `${context} ${field}`,
+    );
+  }
+  if (
+    typeof record.variablesTruncated !== "boolean" ||
+    !isIntegerInRange(record.variablesBytes, 0, 1_000_000_000) ||
+    typeof record.dataTruncated !== "boolean" ||
+    !isIntegerInRange(record.dataBytes, 0, 1_000_000_000) ||
+    typeof record.errorTruncated !== "boolean" ||
+    !isTimestamp(record.capturedAtMs)
+  ) {
+    malformed(`${context} detail fields are invalid.`);
+  }
+}
+
+function validateQueryRequestPayload(value: unknown): asserts value is QueryRequestPayload {
+  const record = requireRecord(value, "control.query_request payload");
+  if (!isId(record.requestId) || !isQueryOperation(record.operation)) {
+    malformed("control.query_request identifiers are invalid.");
+  }
+  const operation = record.operation;
+  if (operation === "resync") {
+    assertExactKeys(record, ["requestId", "operation"], [], "control.query_request payload");
+    return;
+  }
+  if (operation === "get_query") {
+    assertExactKeys(
+      record,
+      ["requestId", "operation", "queryId"],
+      [],
+      "control.query_request payload",
+    );
+    if (!isId(record.queryId)) {
+      malformed("control.query_request queryId is invalid.");
+    }
+    return;
+  }
+  if (operation === "get_mutation") {
+    assertExactKeys(
+      record,
+      ["requestId", "operation", "mutationId"],
+      [],
+      "control.query_request payload",
+    );
+    if (!isId(record.mutationId)) {
+      malformed("control.query_request mutationId is invalid.");
+    }
+    return;
+  }
+  assertExactKeys(
+    record,
+    ["requestId", "operation", "queryId", "action"],
+    [],
+    "control.query_request payload",
+  );
+  if (!isId(record.queryId) || !isQueryAction(record.action)) {
+    malformed("control.query_request action fields are invalid.");
+  }
+}
+
+function validateQueryResponsePayload(value: unknown): asserts value is QueryResponsePayload {
+  const record = requireRecord(value, "control.query_response payload");
+  if (
+    !isId(record.requestId) ||
+    !isQueryOperation(record.operation) ||
+    typeof record.ok !== "boolean"
+  ) {
+    malformed("control.query_response identifiers are invalid.");
+  }
+  const requireError = () => {
+    if (!isBoundedString(record.error, 1, MAX_QUERY_ERROR_CHARS) || !isSingleLine(record.error)) {
+      malformed("control.query_response error is invalid.");
+    }
+  };
+  const forbidError = () => {
+    if (record.error !== undefined) {
+      malformed("control.query_response must not include an error when ok.");
+    }
+  };
+  if (record.operation === "resync") {
+    assertExactKeys(
+      record,
+      ["requestId", "operation", "ok"],
+      ["error"],
+      "control.query_response payload",
+    );
+    if (record.ok) {
+      forbidError();
+    } else {
+      requireError();
+    }
+    return;
+  }
+  if (record.operation === "get_query") {
+    assertExactKeys(
+      record,
+      ["requestId", "operation", "ok", "queryId"],
+      ["error", "query"],
+      "control.query_response payload",
+    );
+    if (!isId(record.queryId)) {
+      malformed("control.query_response queryId is invalid.");
+    }
+    if (record.ok) {
+      forbidError();
+      if (record.query === undefined) {
+        malformed("control.query_response query result is missing.");
+      }
+      validateQueryDetailPayload(record.query, "control.query_response query");
+      if ((record.query as QueryDetail).queryId !== record.queryId) {
+        malformed("control.query_response query id mismatch.");
+      }
+    } else {
+      requireError();
+      if (record.query !== undefined) {
+        malformed("control.query_response failure must not include result data.");
+      }
+    }
+    return;
+  }
+  if (record.operation === "get_mutation") {
+    assertExactKeys(
+      record,
+      ["requestId", "operation", "ok", "mutationId"],
+      ["error", "mutation"],
+      "control.query_response payload",
+    );
+    if (!isId(record.mutationId)) {
+      malformed("control.query_response mutationId is invalid.");
+    }
+    if (record.ok) {
+      forbidError();
+      if (record.mutation === undefined) {
+        malformed("control.query_response mutation result is missing.");
+      }
+      validateMutationDetailPayload(record.mutation, "control.query_response mutation");
+      if ((record.mutation as MutationDetail).mutationId !== record.mutationId) {
+        malformed("control.query_response mutation id mismatch.");
+      }
+    } else {
+      requireError();
+      if (record.mutation !== undefined) {
+        malformed("control.query_response failure must not include result data.");
+      }
+    }
+    return;
+  }
+  assertExactKeys(
+    record,
+    ["requestId", "operation", "ok", "queryId", "action"],
+    ["error", "changed"],
+    "control.query_response payload",
+  );
+  if (!isId(record.queryId) || !isQueryAction(record.action)) {
+    malformed("control.query_response action fields are invalid.");
+  }
+  if (record.ok) {
+    forbidError();
+    if (typeof record.changed !== "boolean") {
+      malformed("control.query_response action result is invalid.");
+    }
+  } else {
+    requireError();
+    if (record.changed !== undefined) {
+      malformed("control.query_response failure must not include result data.");
+    }
+  }
+}
+
 function validateEvent(value: unknown): asserts value is Event {
   const record = requireRecord(value, "event");
   assertExactKeys(record, ["id", "type", "timestamp", "payload"], [], "event");
@@ -1624,6 +2262,14 @@ function validateEvent(value: unknown): asserts value is Event {
     validateStateUpdatePayload(record.payload);
   } else if (record.type === "storage.provider") {
     validateStorageProviderPayload(record.payload);
+  } else if (record.type === "query.integration") {
+    validateQueryIntegrationPayload(record.payload);
+  } else if (record.type === "query.query") {
+    validateQueryMetadataPayload(record.payload);
+  } else if (record.type === "query.mutation") {
+    validateMutationMetadataPayload(record.payload);
+  } else if (record.type === "query.removed") {
+    validateQueryRemovedPayload(record.payload);
   } else {
     malformed("Unknown event type.");
   }
@@ -1768,6 +2414,16 @@ export function parseClientMessage(raw: string): ClientMessage {
       id: envelope.id as string,
       timestamp: envelope.timestamp as number,
       payload: payload as StorageResponsePayload,
+    };
+  }
+  if (envelope.type === "control.query_response") {
+    validateQueryResponsePayload(payload);
+    return {
+      v: PROTOCOL_VERSION,
+      type: "control.query_response",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: payload as QueryResponsePayload,
     };
   }
   malformed("Unknown message type.");
@@ -1933,6 +2589,14 @@ export function parseServerMessage(raw: string): ServerMessage {
       ...base,
       type: "control.storage_request",
       payload: payload as StorageRequestPayload,
+    };
+  }
+  if (envelope.type === "control.query_request") {
+    validateQueryRequestPayload(payload);
+    return {
+      ...base,
+      type: "control.query_request",
+      payload: payload as QueryRequestPayload,
     };
   }
   malformed("Unknown message type.");

@@ -3,40 +3,44 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 07 — MMKV and AsyncStorage Storage
-inspector** of the approved MVP plan. It preserves the Sprint 02 loopback
-WebSocket server, canonical protocol v1, TypeScript core/React Native SDK and
-Expo playground, Sprint 03 SQLite log storage/Logs inspector, Sprint 04 Network
-Requests inspector, Sprint 05 multi-device switching/real Overview and Sprint
-06 Zustand State inspector/extension lifecycle, and adds:
+Expo. This repository is at **Sprint 08 — TanStack Query inspector** of the
+approved MVP plan. It preserves all earlier work: loopback WebSocket server,
+canonical protocol v1, TypeScript core/React Native SDK and Expo playground,
+SQLite log/network/state/storage persistence, Logs, Network Requests, State and
+Storage inspectors, multi-device switching and real Overview, and adds:
 
-- separate first-party `@reactocrown/mmkv` (peer `react-native-mmkv >=3 <5`) and
-  `@reactocrown/async-storage` (peer
-  `@react-native-async-storage/async-storage >=2 <4`) provider packages wrapping
-  explicitly supplied real storage instances;
-- the shared `@reactocrown/core` storage extension with capability-aware lazy
-  paginated key listing, value fetching, sensitive-key masking/redaction,
-  bounded previews/values/scan counts and explicit provider metadata;
-- additive protocol v1 `storage.provider` events and correlated
-  `control.storage_request`/`control.storage_response` list/get/mutation
-  messages with shared schemas, fixtures and Rust/TS validators;
-- SQLite migration 5 (`storage_providers`, bounded `storage_keys`) with
-  second-pass redaction, provider/session isolation, retention cascade,
-  persisted read-only history and a sanitized `reactocrown.storage.v1` export;
-- typed Tauri commands and the complete **Storage** inspector route (provider/
-  instance selector, searchable paged key/value preview/type/size table, lazy
-  raw/JSON detail, copy controls, sanitized export, confirmed add/edit/delete/
-  clear actions disabled by default until a provider explicitly allows keys/
-  types/operations, and honest demo/history/error/unsupported states);
-- real playground MMKV and AsyncStorage providers, synthetic sample keys and a
-  **Storage lab · Sprint 07** card with a next-connect mutation toggle.
+- independent first-party `@reactocrown/react-query` (peer
+  `@tanstack/react-query >=5 <6`, tested 5.108.9) attaching an explicitly
+  supplied `QueryClient` through public cache/query/observer APIs only;
+- bounded metadata-only query/mutation events with microtask-coalesced updates,
+  stable wire identities, sensitive key/value/error/variables redaction and
+  truncation flags, lazy bounded details and reliable teardown;
+- additive protocol v1 `query.integration`, `query.query`, `query.mutation`,
+  `query.removed` events plus correlated
+  `control.query_request`/`control.query_response` resync/detail/action
+  messages with shared schemas, fixtures and strict Rust/TS validators;
+- SQLite migration 6 (`query_integrations`, `query_entries`,
+  `mutation_entries`) with second-pass redaction, value bounds, pruning,
+  retention cascade, persisted lazy details and session isolation;
+- typed Tauri commands and the complete desktop **Queries** inspector route
+  (`#/queries`) with Queries/Mutations tabs, search and status/state filters,
+  status/fetch/stale/active/observer metadata, lazy Detail with cached data/
+  error/config and mutation variables/data/error tabs, resizable inspector,
+  explicit allowlisted refetch/invalidate/reset/remove actions (off by default,
+  confirmations for Reset/Remove, visible errors, no automatic retry), and
+  honest demo/history/missing-integration/error states; mutations are never
+  replayed;
+- a real playground `QueryClient` with successful, slow, failed, stale and
+  inactive queries plus create/failing mutations against the loopback fixture
+  API, and a **Query lab · Sprint 08** card with a next-connect test-action
+  toggle.
 
-Sprint 07 does **not** include Query/Navigation/Command inspectors (08–10), a
-full Sessions library/import (Sprint 11) or configurable settings/privacy/LAN
-controls (Sprint 12). Storage, logs, network and state data persist locally
-only; there is no Reactotron dependency, protocol or compatibility layer, no
-Redux adapter, no SecureStore reading, request replay, unified timeline or
-remote command execution.
+Sprint 08 does **not** include Navigation/Command inspectors (09–10), a full
+Sessions library/import (Sprint 11) or configurable settings/privacy/LAN
+controls (Sprint 12). Query, storage, logs, network and state data persist
+locally only; there is no Reactotron dependency, protocol or compatibility
+layer, no Redux adapter, no SecureStore reading, request/mutation replay,
+unified timeline or remote command execution.
 
 ## Quick start
 
@@ -122,7 +126,26 @@ If you save a different port in ReactoCrown, the embedded server restarts on
 that port; update the playground URL and `adb reverse` commands to match
 (both are shown with the current port in the UI).
 
-### 4. Multi-device switching and Overview
+### 4. TanStack Query inspector (Sprint 08)
+
+1. Start the fixture API (`pnpm dev:fixtures`) and forward port `7070` for a
+   USB/emulator device (`adb reverse tcp:7070 tcp:7070`).
+2. Rebuild/launch the playground dev client if native dependencies changed;
+   in the **Query lab · Sprint 08** card press **Successful query**, **Slow
+   query**, **Failed query**, **Stale query**, **Inactive query**, **Create
+   mutation** and **Failed mutation** (connection required). Sensitive
+   synthetic keys/values are masked before leaving the app.
+3. Open **Queries** in ReactoCrown: browse Queries/Mutations tabs, search,
+   filter by status/state, inspect rows for fresh/stale/fetching/error/inactive
+   states and observer counts, and select a row to lazily fetch its bounded
+   cache detail (or **Refresh** to request a fresh snapshot).
+4. Query cache actions are disabled by default. Disconnect, enable **Enable
+   test query cache actions (next connect)** in the playground, reconnect, and
+   exercise **Refetch**, **Invalidate**, **Reset** and **Remove from cache**;
+   Reset/Remove require confirmation and failures stay visible without retry.
+   Historical sessions remain read-only and never fetch live detail.
+
+### 5. Multi-device switching and Overview
 
 - In the playground, choose **Instance A** or **Instance B** before pressing
   Connect (stable synthetic IDs `playground-instance-a` / `-b`). Use a second
@@ -149,7 +172,7 @@ that port; update the playground URL and `adb reverse` commands to match
   device. Clicking a recent error or failed request opens the correct stored
   session and selected row in Logs or Network Requests.
 
-### 5. Zustand State inspector (Sprint 06)
+### 6. Zustand State inspector (Sprint 06)
 
 1. In the playground press **Connect** (the state extension is registered
    before connecting, so the device reports `logs, network, state`). Open
@@ -170,7 +193,7 @@ that port; update the playground URL and `adb reverse` commands to match
    types and edits on Cart Store are rejected without changing the app. Demo
    fixtures are clearly labeled, fictional and read-only.
 
-### 6. MMKV and AsyncStorage Storage inspector (Sprint 07)
+### 7. MMKV and AsyncStorage Storage inspector (Sprint 07)
 
 1. Rebuild/install the playground development client after the native storage
    dependencies were added (`pnpm playground:android`, or `pnpm dev:playground`
@@ -207,8 +230,21 @@ that port; update the playground URL and `adb reverse` commands to match
    `reactocrown.storage.v1` JSON file under the app-data `exports/` directory
    with mode `0600`.
 
-## What works in Sprint 07
+## What works in Sprint 08
 
+- **TanStack Query inspector and `@reactocrown/react-query`** (`packages/react-query`,
+  `packages/core`, `packages/protocol`, `crates/{protocol,core,storage,server}`,
+  `apps/desktop/src-tauri/src/server_manager.rs`, `apps/desktop/src/features/queries/`,
+  `apps/playground/src/queries.ts`, `docs/architecture/query-inspector.md`):
+  explicit `QueryClient` registration using public cache/observer APIs, bounded
+  redacted metadata events with microtask coalescing and stable hashed IDs,
+  lazy bounded query/mutation details, correlated resync/detail/action
+  messages, allowlisted refetch/invalidate/reset/remove actions off by default
+  with confirmations and no auto-retry, mutation read-only inspection, SQLite
+  migration 6 persistence/pruning/retention, typed Tauri commands, live query
+  count triggers, complete Queries/Mutations UI with filters/search/lazy
+  resizable detail and honest demo/history/missing-integration/error states,
+  and a real QueryClient playground Query lab with fixture-backed queries.
 - **Storage inspector and first-party storage extensions** (`packages/mmkv`,
   `packages/async-storage`, `packages/core`, `packages/protocol`,
   `crates/{protocol,core,storage,server}`,
@@ -415,13 +451,13 @@ apps/
   desktop/                 React + TypeScript frontend, Tauri v2 Rust backend
     src/app/               routing, providers, preferences store, toasts
     src/components/        shared UI primitives and approved shell pieces
-    src/features/          shell, welcome/connection setup, overview, logs, network, state, storage, devices, settings, …
+    src/features/          shell, welcome/connection setup, overview, logs, network, state, storage, queries, devices, settings, …
     src-tauri/             Tauri backend, preferences and embedded server manager
   playground/              Real Expo SDK 58 development-build test app
 crates/
   protocol/                Rust wire types, validators, fixture contract tests
   core/                    Sessions, pairing, event normalization, storage enqueue, bounded preview
-  storage/                 SQLite worker, migrations 1–5, sanitized log/network/state/storage persistence, cursor queries, export
+  storage/                 SQLite worker, migrations 1–6, sanitized log/network/state/storage/query persistence, cursor queries, export
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
@@ -430,6 +466,7 @@ packages/
   zustand/                 @reactocrown/zustand (first-party Zustand state inspection extension)
   mmkv/                    @reactocrown/mmkv (explicit MMKV storage provider)
   async-storage/           @reactocrown/async-storage (explicit AsyncStorage provider)
+  react-query/             @reactocrown/react-query (first-party TanStack Query inspector extension)
 schemas/
   v1/                      Canonical JSON Schema files (wire-contract source of truth)
   fixtures/                Shared valid/invalid client/server message fixtures
@@ -438,7 +475,7 @@ tools/
   synthetic-clients/       Deterministic 1–10 protocol client simulator (Sprint 05)
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, query-inspector.md, desktop-shell.md
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
   sprints/                 Sprint completion reports
@@ -464,7 +501,11 @@ system, with visual acceptance marked blocked in
 Figma connection/exports were available either; the Storage inspector was built
 from the approved design brief section 12 and the existing Figma-derived
 token/component system, with visual acceptance marked blocked in
-[`docs/sprints/sprint-07.md`](docs/sprints/sprint-07.md). No redesign was
+[`docs/sprints/sprint-07.md`](docs/sprints/sprint-07.md). In Sprint 08 no
+Figma connection/exports were available either; the TanStack Query inspector
+was built from the approved design brief section 13 and the existing
+Figma-derived token/component system, with visual acceptance marked blocked in
+[`docs/sprints/sprint-08.md`](docs/sprints/sprint-08.md). No redesign was
 invented beyond those documented states.
 
 ## Privacy and security posture
@@ -486,6 +527,13 @@ invented beyond those documented states.
   growth, and the UI exposes storage errors, dropped writes, SDK queue drops,
   coalesced preview updates, redaction, omission and truncation indicators
   instead of hiding them.
+- TanStack Query inspection is opt-in via the `queries` capability and sends
+  metadata-only events with redacted keys; cached data, errors and mutation
+  variables are captured lazily on explicit detail requests, redacted again in
+  the SDK and Rust storage, and bounded (32 KiB default/48 KiB ceiling per
+  value, 50 items, depth 8, 200 queries/100 mutations per session). Cache
+  actions are disabled by default, limited to the client's explicit allowlist,
+  require confirmation for Reset/Remove, and mutations are never replayed.
 - State inspection is opt-in via the `state` capability and redacts sensitive
   keys/paths and literal secrets before state events enter the SDK queue and
   again in storage; snapshots/diffs/history are bounded (24 KiB SDK snapshot,

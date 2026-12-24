@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "control.query_response",
+  "id": "query-res-error-1",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "query-action-2",
+    "operation": "action",
+    "ok": false,
+    "queryId": "q_abc123",
+    "action": "remove",
+    "error": "Query cache actions are disabled for this client."
+  }
+}

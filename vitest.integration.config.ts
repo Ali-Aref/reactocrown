@@ -7,6 +7,9 @@ export default defineConfig({
       "react-native": fileURLToPath(
         new URL("./packages/react-native/test/react-native-stub.ts", import.meta.url),
       ),
+      "@tanstack/react-query": fileURLToPath(
+        new URL("./packages/react-query/node_modules/@tanstack/react-query", import.meta.url),
+      ),
     },
   },
   test: {

@@ -572,6 +572,82 @@
               "$ref": "#/$defs/storageProviderPayload"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "query.integration"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/queryIntegrationPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "query.query"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/queryMetadataPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "query.mutation"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/mutationMetadataPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "query.removed"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/queryRemovedPayload"
+            }
+          }
         }
       ]
     },
@@ -1104,6 +1180,508 @@
         },
         "item": {
           "$ref": "#/$defs/storageValueDetail"
+        },
+        "changed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "queryStatus": {
+      "type": "string",
+      "enum": ["pending", "error", "success"]
+    },
+    "queryFetchStatus": {
+      "type": "string",
+      "enum": ["fetching", "paused", "idle"]
+    },
+    "queryMutationStatus": {
+      "type": "string",
+      "enum": ["idle", "pending", "success", "error"]
+    },
+    "queryAction": {
+      "type": "string",
+      "enum": ["refetch", "invalidate", "reset", "remove"]
+    },
+    "queryOperation": {
+      "type": "string",
+      "enum": ["resync", "get_query", "get_mutation", "action"]
+    },
+    "queryRemovedKind": {
+      "type": "string",
+      "enum": ["query", "mutation"]
+    },
+    "queryKeyValue": {
+      "description": "Bounded redacted query or mutation key value; strings max 1024 chars, depth max 8.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 1024
+        },
+        {
+          "type": "array",
+          "maxItems": 32
+        },
+        {
+          "type": "object",
+          "maxProperties": 32
+        }
+      ]
+    },
+    "queryJsonValue": {
+      "description": "Bounded redacted cached query/mutation value; strings max 32768 chars, items max 50, depth max 8.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 32768
+        },
+        {
+          "type": "array",
+          "maxItems": 50
+        },
+        {
+          "type": "object",
+          "maxProperties": 50
+        }
+      ]
+    },
+    "queryNetworkMode": {
+      "type": "string",
+      "enum": ["online", "always", "offlineFirst"]
+    },
+    "queryConfigSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "staleTimeMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "gcTimeMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "refetchOnWindowFocus": {
+          "type": "boolean"
+        },
+        "networkMode": {
+          "$ref": "#/$defs/queryNetworkMode"
+        }
+      }
+    },
+    "queryIntegrationPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actions", "queriesTruncated", "mutationsTruncated"],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/queryAction"
+          }
+        },
+        "queriesTruncated": {
+          "type": "boolean"
+        },
+        "mutationsTruncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "queryMetadataPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queryId",
+        "queryKey",
+        "status",
+        "fetchStatus",
+        "stale",
+        "invalidated",
+        "active",
+        "observerCount",
+        "dataUpdatedAt",
+        "errorUpdatedAt",
+        "fetchFailureCount",
+        "hasData",
+        "hasError"
+      ],
+      "properties": {
+        "queryId": {
+          "$ref": "#/$defs/id"
+        },
+        "queryKey": {
+          "$ref": "#/$defs/queryKeyValue"
+        },
+        "status": {
+          "$ref": "#/$defs/queryStatus"
+        },
+        "fetchStatus": {
+          "$ref": "#/$defs/queryFetchStatus"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "invalidated": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "observerCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "dataUpdatedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "errorUpdatedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "fetchFailureCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "hasData": {
+          "type": "boolean"
+        },
+        "hasError": {
+          "type": "boolean"
+        }
+      }
+    },
+    "mutationMetadataPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mutationId",
+        "status",
+        "paused",
+        "submittedAt",
+        "failureCount",
+        "hasVariables",
+        "hasData",
+        "hasError"
+      ],
+      "properties": {
+        "mutationId": {
+          "$ref": "#/$defs/id"
+        },
+        "mutationKey": {
+          "$ref": "#/$defs/queryKeyValue"
+        },
+        "status": {
+          "$ref": "#/$defs/queryMutationStatus"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "submittedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "failureCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "hasVariables": {
+          "type": "boolean"
+        },
+        "hasData": {
+          "type": "boolean"
+        },
+        "hasError": {
+          "type": "boolean"
+        }
+      }
+    },
+    "queryRemovedPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "targetId"],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/queryRemovedKind"
+        },
+        "targetId": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "queryDetailPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queryId",
+        "queryKey",
+        "status",
+        "fetchStatus",
+        "stale",
+        "invalidated",
+        "active",
+        "observerCount",
+        "dataUpdatedAt",
+        "errorUpdatedAt",
+        "fetchFailureCount",
+        "hasData",
+        "hasError",
+        "data",
+        "dataTruncated",
+        "dataBytes",
+        "error",
+        "errorTruncated",
+        "config",
+        "capturedAtMs"
+      ],
+      "properties": {
+        "queryId": {
+          "$ref": "#/$defs/id"
+        },
+        "queryKey": {
+          "$ref": "#/$defs/queryKeyValue"
+        },
+        "status": {
+          "$ref": "#/$defs/queryStatus"
+        },
+        "fetchStatus": {
+          "$ref": "#/$defs/queryFetchStatus"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "invalidated": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "observerCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "dataUpdatedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "errorUpdatedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "fetchFailureCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "hasData": {
+          "type": "boolean"
+        },
+        "hasError": {
+          "type": "boolean"
+        },
+        "data": {
+          "$ref": "#/$defs/queryJsonValue"
+        },
+        "dataTruncated": {
+          "type": "boolean"
+        },
+        "dataBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "error": {
+          "$ref": "#/$defs/queryJsonValue"
+        },
+        "errorTruncated": {
+          "type": "boolean"
+        },
+        "config": {
+          "$ref": "#/$defs/queryConfigSummary"
+        },
+        "capturedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        }
+      }
+    },
+    "mutationDetailPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mutationId",
+        "status",
+        "paused",
+        "submittedAt",
+        "failureCount",
+        "hasVariables",
+        "hasData",
+        "hasError",
+        "variables",
+        "variablesTruncated",
+        "variablesBytes",
+        "data",
+        "dataTruncated",
+        "dataBytes",
+        "error",
+        "errorTruncated",
+        "capturedAtMs"
+      ],
+      "properties": {
+        "mutationId": {
+          "$ref": "#/$defs/id"
+        },
+        "mutationKey": {
+          "$ref": "#/$defs/queryKeyValue"
+        },
+        "status": {
+          "$ref": "#/$defs/queryMutationStatus"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "submittedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "failureCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "hasVariables": {
+          "type": "boolean"
+        },
+        "hasData": {
+          "type": "boolean"
+        },
+        "hasError": {
+          "type": "boolean"
+        },
+        "variables": {
+          "$ref": "#/$defs/queryJsonValue"
+        },
+        "variablesTruncated": {
+          "type": "boolean"
+        },
+        "variablesBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "data": {
+          "$ref": "#/$defs/queryJsonValue"
+        },
+        "dataTruncated": {
+          "type": "boolean"
+        },
+        "dataBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "error": {
+          "$ref": "#/$defs/queryJsonValue"
+        },
+        "errorTruncated": {
+          "type": "boolean"
+        },
+        "capturedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        }
+      }
+    },
+    "queryRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "operation"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "operation": {
+          "$ref": "#/$defs/queryOperation"
+        },
+        "queryId": {
+          "$ref": "#/$defs/id"
+        },
+        "mutationId": {
+          "$ref": "#/$defs/id"
+        },
+        "action": {
+          "$ref": "#/$defs/queryAction"
+        }
+      }
+    },
+    "queryResponsePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "operation", "ok"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "operation": {
+          "$ref": "#/$defs/queryOperation"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "queryId": {
+          "$ref": "#/$defs/id"
+        },
+        "mutationId": {
+          "$ref": "#/$defs/id"
+        },
+        "action": {
+          "$ref": "#/$defs/queryAction"
+        },
+        "query": {
+          "$ref": "#/$defs/queryDetailPayload"
+        },
+        "mutation": {
+          "$ref": "#/$defs/mutationDetailPayload"
         },
         "changed": {
           "type": "boolean"

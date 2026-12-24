@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "type": "control.query_response",
+  "id": "query-res-mutation-1",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "query-mutation-1",
+    "operation": "get_mutation",
+    "ok": true,
+    "mutationId": "m_def456",
+    "mutation": {
+      "mutationId": "m_def456",
+      "mutationKey": ["createTask"],
+      "status": "success",
+      "paused": false,
+      "submittedAt": 1766500000000,
+      "failureCount": 0,
+      "hasVariables": true,
+      "hasData": true,
+      "hasError": false,
+      "variables": {
+        "title": "Synthetic created task",
+        "password": "[redacted]"
+      },
+      "variablesTruncated": false,
+      "variablesBytes": 74,
+      "data": {
+        "id": "demo-2",
+        "title": "Synthetic created task"
+      },
+      "dataTruncated": false,
+      "dataBytes": 58,
+      "error": null,
+      "errorTruncated": false,
+      "capturedAtMs": 1766500000060
+    }
+  }
+}

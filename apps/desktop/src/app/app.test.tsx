@@ -139,6 +139,22 @@ describe("ReactoCrown app integration", () => {
     );
   });
 
+  it("opens the complete Queries inspector route with the fictional demo fixture", async () => {
+    const user = userEvent.setup();
+    await renderDemoApp();
+    const sidebar = screen.getByRole("complementary", { name: "Primary navigation" });
+    await user.click(within(sidebar).getByRole("link", { name: /^Queries/ }));
+    await screen.findByRole("heading", { name: "Queries", level: 1 });
+    expect(screen.getByTestId("queries-table")).toBeInTheDocument();
+    expect(screen.getAllByText(/Demo fixture/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/fictional TanStack Query cache/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/not-yet-implemented/i)).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: /^Queries/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   it("opens the device dialog and switches workspaces without losing the persisted workspace", async () => {
     const user = userEvent.setup();
     await renderDemoApp();

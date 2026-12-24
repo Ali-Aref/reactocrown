@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "control.query_response",
+  "id": "query-res-action-1",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "query-action-1",
+    "operation": "action",
+    "ok": true,
+    "queryId": "q_abc123",
+    "action": "invalidate",
+    "changed": true
+  }
+}

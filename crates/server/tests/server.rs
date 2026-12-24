@@ -1174,3 +1174,190 @@ async fn storage_requests_correlate_validate_mismatches_timeout_and_disconnect()
     );
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn query_requests_correlate_validate_mismatches_timeout_and_disconnect() {
+    use reactocrown_protocol::{
+        QueryAction, QueryOperation, QueryRequestPayload, QueryResponsePayload,
+    };
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut hello = hello_message(&token);
+    if let ClientMessage::Hello { payload, .. } = &mut hello {
+        payload.capabilities.push(Capability::Queries);
+    }
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello).await;
+    let session_id = match recv_server(&mut client).await {
+        ServerMessage::Welcome { payload, .. } => payload.session_id,
+        other => panic!("expected welcome, got {other:?}"),
+    };
+    assert!(core.session_has_capability(&session_id, Capability::Queries));
+    let control = handle.control();
+
+    let request_control = control.clone();
+    let request_session = session_id.clone();
+    let request = tokio::spawn(async move {
+        request_control
+            .request_query(
+                &request_session,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::Action,
+                    query_id: Some("q_abc123".to_string()),
+                    mutation_id: None,
+                    action: Some(QueryAction::Refetch),
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    let request_id = match recv_server(&mut client).await {
+        ServerMessage::QueryRequest { id, payload, .. } => {
+            assert_eq!(payload.request_id, id);
+            assert_eq!(payload.operation, QueryOperation::Action);
+            assert_eq!(payload.query_id.as_deref(), Some("q_abc123"));
+            assert_eq!(payload.action, Some(QueryAction::Refetch));
+            payload.request_id
+        }
+        other => panic!("expected query request, got {other:?}"),
+    };
+
+    // A response for the wrong target is ignored; the request stays pending.
+    send_json(
+        &mut client,
+        &ClientMessage::QueryResponse {
+            v: PROTOCOL_VERSION,
+            id: "query-res-mismatch".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: Box::new(QueryResponsePayload {
+                request_id: request_id.clone(),
+                operation: QueryOperation::Action,
+                ok: true,
+                error: None,
+                query_id: Some("q_other".to_string()),
+                mutation_id: None,
+                action: Some(QueryAction::Refetch),
+                query: None,
+                mutation: None,
+                changed: Some(true),
+            }),
+        },
+    )
+    .await;
+    send_json(
+        &mut client,
+        &ClientMessage::QueryResponse {
+            v: PROTOCOL_VERSION,
+            id: "query-res-ok".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: Box::new(QueryResponsePayload {
+                request_id,
+                operation: QueryOperation::Action,
+                ok: true,
+                error: None,
+                query_id: Some("q_abc123".to_string()),
+                mutation_id: None,
+                action: Some(QueryAction::Refetch),
+                query: None,
+                mutation: None,
+                changed: Some(true),
+            }),
+        },
+    )
+    .await;
+    let outcome = request.await.expect("task joined").expect("query result");
+    assert!(outcome.ok);
+    assert_eq!(outcome.operation, QueryOperation::Action);
+    assert_eq!(outcome.changed, Some(true));
+
+    assert_eq!(
+        control
+            .request_query(
+                "sess_missing",
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::Resync,
+                    query_id: None,
+                    mutation_id: None,
+                    action: None,
+                },
+                Duration::from_millis(50),
+            )
+            .await
+            .unwrap_err(),
+        ServerActionError::NotConnected
+    );
+
+    let timeout_control = control.clone();
+    let timeout_session = session_id.clone();
+    let timeout_request = tokio::spawn(async move {
+        timeout_control
+            .request_query(
+                &timeout_session,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::GetQuery,
+                    query_id: Some("q_timeout".to_string()),
+                    mutation_id: None,
+                    action: None,
+                },
+                Duration::from_millis(80),
+            )
+            .await
+    });
+    match recv_server(&mut client).await {
+        ServerMessage::QueryRequest { payload, .. } => {
+            assert_eq!(payload.operation, QueryOperation::GetQuery);
+            assert_eq!(payload.query_id.as_deref(), Some("q_timeout"));
+        }
+        other => panic!("expected query get request, got {other:?}"),
+    }
+    assert_eq!(
+        timeout_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::Timeout
+    );
+    send_json(
+        &mut client,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-after-query-timeout".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload { nonce: None },
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::Pong { .. }
+    ));
+
+    // Disconnecting fails a pending query request instead of hanging.
+    let pending_control = control.clone();
+    let pending_session = session_id.clone();
+    let pending_request = tokio::spawn(async move {
+        pending_control
+            .request_query(
+                &pending_session,
+                QueryRequestPayload {
+                    request_id: String::new(),
+                    operation: QueryOperation::Resync,
+                    query_id: None,
+                    mutation_id: None,
+                    action: None,
+                },
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::QueryRequest { .. }
+    ));
+    client.close(None).await.expect("close client");
+    assert_eq!(
+        pending_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::ResponseLost
+    );
+    handle.shutdown().await;
+}

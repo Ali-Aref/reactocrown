@@ -98,6 +98,21 @@ pub const MAX_STORAGE_VALUE_ITEMS: usize = 50;
 /// Maximum paginated storage key offset accepted on the wire.
 pub const MAX_STORAGE_KEY_OFFSET: u64 = 1_000_000;
 
+/// Maximum characters for strings inside a query or mutation key.
+pub const MAX_QUERY_KEY_STRING_CHARS: usize = 1024;
+/// Maximum items or properties inside a query or mutation key.
+pub const MAX_QUERY_KEY_ITEMS: usize = 32;
+/// Maximum characters for strings inside captured cached query/mutation values.
+pub const MAX_QUERY_VALUE_STRING_CHARS: usize = 32768;
+/// Maximum items or properties inside captured cached query/mutation values.
+pub const MAX_QUERY_VALUE_ITEMS: usize = 50;
+/// Maximum characters for query action rejection messages.
+pub const MAX_QUERY_ERROR_CHARS: usize = 256;
+/// Maximum observers reported for one query.
+pub const MAX_QUERY_OBSERVERS: u64 = 64;
+/// Maximum retry/failure counter accepted on the wire.
+pub const MAX_QUERY_FAILURE_COUNT: u64 = 1_000_000;
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
     #[error("Frame exceeds the maximum size of {MAX_FRAME_BYTES} bytes.")]
@@ -788,6 +803,302 @@ pub struct StorageResponsePayload {
     pub changed: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryStatus {
+    Pending,
+    Error,
+    Success,
+}
+
+impl QueryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Error => "error",
+            Self::Success => "success",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "error" => Some(Self::Error),
+            "success" => Some(Self::Success),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryFetchStatus {
+    Fetching,
+    Paused,
+    Idle,
+}
+
+impl QueryFetchStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fetching => "fetching",
+            Self::Paused => "paused",
+            Self::Idle => "idle",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "fetching" => Some(Self::Fetching),
+            "paused" => Some(Self::Paused),
+            "idle" => Some(Self::Idle),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryMutationStatus {
+    Idle,
+    Pending,
+    Success,
+    Error,
+}
+
+impl QueryMutationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Pending => "pending",
+            Self::Success => "success",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "idle" => Some(Self::Idle),
+            "pending" => Some(Self::Pending),
+            "success" => Some(Self::Success),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryAction {
+    Refetch,
+    Invalidate,
+    Reset,
+    Remove,
+}
+
+impl QueryAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refetch => "refetch",
+            Self::Invalidate => "invalidate",
+            Self::Reset => "reset",
+            Self::Remove => "remove",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "refetch" => Some(Self::Refetch),
+            "invalidate" => Some(Self::Invalidate),
+            "reset" => Some(Self::Reset),
+            "remove" => Some(Self::Remove),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryOperation {
+    Resync,
+    GetQuery,
+    GetMutation,
+    Action,
+}
+
+impl QueryOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resync => "resync",
+            Self::GetQuery => "get_query",
+            Self::GetMutation => "get_mutation",
+            Self::Action => "action",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryRemovedKind {
+    Query,
+    Mutation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueryNetworkMode {
+    Online,
+    Always,
+    OfflineFirst,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryIntegrationPayload {
+    pub actions: Vec<QueryAction>,
+    pub queries_truncated: bool,
+    pub mutations_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryMetadataPayload {
+    pub query_id: String,
+    pub query_key: Value,
+    pub status: QueryStatus,
+    pub fetch_status: QueryFetchStatus,
+    pub stale: bool,
+    pub invalidated: bool,
+    pub active: bool,
+    pub observer_count: u32,
+    pub data_updated_at: u64,
+    pub error_updated_at: u64,
+    pub fetch_failure_count: u64,
+    pub has_data: bool,
+    pub has_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MutationMetadataPayload {
+    pub mutation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation_key: Option<Value>,
+    pub status: QueryMutationStatus,
+    pub paused: bool,
+    pub submitted_at: u64,
+    pub failure_count: u64,
+    pub has_variables: bool,
+    pub has_data: bool,
+    pub has_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryRemovedPayload {
+    pub kind: QueryRemovedKind,
+    pub target_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryConfigSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_time_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc_time_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refetch_on_window_focus: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_mode: Option<QueryNetworkMode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryDetailPayload {
+    pub query_id: String,
+    pub query_key: Value,
+    pub status: QueryStatus,
+    pub fetch_status: QueryFetchStatus,
+    pub stale: bool,
+    pub invalidated: bool,
+    pub active: bool,
+    pub observer_count: u32,
+    pub data_updated_at: u64,
+    pub error_updated_at: u64,
+    pub fetch_failure_count: u64,
+    pub has_data: bool,
+    pub has_error: bool,
+    pub data: Value,
+    pub data_truncated: bool,
+    pub data_bytes: u64,
+    pub error: Value,
+    pub error_truncated: bool,
+    pub config: QueryConfigSummary,
+    pub captured_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MutationDetailPayload {
+    pub mutation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation_key: Option<Value>,
+    pub status: QueryMutationStatus,
+    pub paused: bool,
+    pub submitted_at: u64,
+    pub failure_count: u64,
+    pub has_variables: bool,
+    pub has_data: bool,
+    pub has_error: bool,
+    pub variables: Value,
+    pub variables_truncated: bool,
+    pub variables_bytes: u64,
+    pub data: Value,
+    pub data_truncated: bool,
+    pub data_bytes: u64,
+    pub error: Value,
+    pub error_truncated: bool,
+    pub captured_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryRequestPayload {
+    pub request_id: String,
+    pub operation: QueryOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<QueryAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueryResponsePayload {
+    pub request_id: String,
+    pub operation: QueryOperation,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<QueryAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<QueryDetailPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation: Option<MutationDetailPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -845,6 +1156,30 @@ pub enum Event {
         timestamp: u64,
         payload: StorageProviderPayload,
     },
+    #[serde(rename = "query.integration")]
+    QueryIntegration {
+        id: String,
+        timestamp: u64,
+        payload: QueryIntegrationPayload,
+    },
+    #[serde(rename = "query.query")]
+    QueryMetadata {
+        id: String,
+        timestamp: u64,
+        payload: QueryMetadataPayload,
+    },
+    #[serde(rename = "query.mutation")]
+    MutationMetadata {
+        id: String,
+        timestamp: u64,
+        payload: MutationMetadataPayload,
+    },
+    #[serde(rename = "query.removed")]
+    QueryRemoved {
+        id: String,
+        timestamp: u64,
+        payload: QueryRemovedPayload,
+    },
 }
 
 impl Event {
@@ -858,7 +1193,11 @@ impl Event {
             | Self::NetworkCancel { id, .. }
             | Self::StateSnapshot { id, .. }
             | Self::StateUpdate { id, .. }
-            | Self::StorageProvider { id, .. } => id,
+            | Self::StorageProvider { id, .. }
+            | Self::QueryIntegration { id, .. }
+            | Self::QueryMetadata { id, .. }
+            | Self::MutationMetadata { id, .. }
+            | Self::QueryRemoved { id, .. } => id,
         }
     }
 
@@ -872,7 +1211,11 @@ impl Event {
             | Self::NetworkCancel { timestamp, .. }
             | Self::StateSnapshot { timestamp, .. }
             | Self::StateUpdate { timestamp, .. }
-            | Self::StorageProvider { timestamp, .. } => *timestamp,
+            | Self::StorageProvider { timestamp, .. }
+            | Self::QueryIntegration { timestamp, .. }
+            | Self::QueryMetadata { timestamp, .. }
+            | Self::MutationMetadata { timestamp, .. }
+            | Self::QueryRemoved { timestamp, .. } => *timestamp,
         }
     }
 
@@ -887,6 +1230,10 @@ impl Event {
             Self::StateSnapshot { .. } => "state.snapshot",
             Self::StateUpdate { .. } => "state.update",
             Self::StorageProvider { .. } => "storage.provider",
+            Self::QueryIntegration { .. } => "query.integration",
+            Self::QueryMetadata { .. } => "query.query",
+            Self::MutationMetadata { .. } => "query.mutation",
+            Self::QueryRemoved { .. } => "query.removed",
         }
     }
 }
@@ -945,6 +1292,13 @@ pub enum ClientMessage {
         timestamp: u64,
         payload: StorageResponsePayload,
     },
+    #[serde(rename = "control.query_response")]
+    QueryResponse {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: Box<QueryResponsePayload>,
+    },
 }
 
 impl ClientMessage {
@@ -954,7 +1308,8 @@ impl ClientMessage {
             | Self::EventBatch { id, .. }
             | Self::Ping { id, .. }
             | Self::StateEditResult { id, .. }
-            | Self::StorageResponse { id, .. } => id,
+            | Self::StorageResponse { id, .. }
+            | Self::QueryResponse { id, .. } => id,
         }
     }
 
@@ -965,6 +1320,7 @@ impl ClientMessage {
             Self::Ping { .. } => "control.ping",
             Self::StateEditResult { .. } => "control.state_edit_result",
             Self::StorageResponse { .. } => "control.storage_response",
+            Self::QueryResponse { .. } => "control.query_response",
         }
     }
 }
@@ -1086,6 +1442,13 @@ pub enum ServerMessage {
         timestamp: u64,
         payload: StorageRequestPayload,
     },
+    #[serde(rename = "control.query_request")]
+    QueryRequest {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: QueryRequestPayload,
+    },
 }
 
 impl ServerMessage {
@@ -1178,6 +1541,19 @@ impl ServerMessage {
         }
     }
 
+    pub fn query_request(
+        id: impl Into<String>,
+        timestamp: u64,
+        payload: QueryRequestPayload,
+    ) -> Self {
+        Self::QueryRequest {
+            v: PROTOCOL_VERSION,
+            id: id.into(),
+            timestamp,
+            payload,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Welcome { id, .. }
@@ -1186,7 +1562,8 @@ impl ServerMessage {
             | Self::Rejected { id, .. }
             | Self::StateEdit { id, .. }
             | Self::StateResync { id, .. }
-            | Self::StorageRequest { id, .. } => id,
+            | Self::StorageRequest { id, .. }
+            | Self::QueryRequest { id, .. } => id,
         }
     }
 }
@@ -1822,6 +2199,325 @@ fn validate_storage_response(payload: &StorageResponsePayload) -> Result<(), Pro
 
 /// Validates one event after deserialization, including bounds not expressible
 /// in JSON Schema (nesting depth and serialized event size).
+fn validate_query_json_value(
+    value: &Value,
+    max_string_chars: usize,
+    max_items: usize,
+    context: &'static str,
+) -> Result<(), ProtocolError> {
+    if json_depth(value) > MAX_JSON_DEPTH {
+        return Err(ProtocolError::NestedTooDeep);
+    }
+    match value {
+        Value::String(text) if text.chars().count() > max_string_chars => {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+        Value::Array(items) => {
+            if items.len() > max_items {
+                return Err(ProtocolError::InvalidPayload(context));
+            }
+            for item in items {
+                validate_query_json_value(item, max_string_chars, max_items, context)?;
+            }
+        }
+        Value::Object(map) => {
+            if map.len() > max_items {
+                return Err(ProtocolError::InvalidPayload(context));
+            }
+            for item in map.values() {
+                validate_query_json_value(item, max_string_chars, max_items, context)?;
+            }
+        }
+        Value::Number(number) if !number.as_f64().is_some_and(f64::is_finite) => {
+            return Err(ProtocolError::InvalidPayload(context));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_query_key(value: &Value) -> Result<(), ProtocolError> {
+    validate_query_json_value(
+        value,
+        MAX_QUERY_KEY_STRING_CHARS,
+        MAX_QUERY_KEY_ITEMS,
+        "query key",
+    )
+}
+
+fn validate_query_metadata_fields(payload: &QueryMetadataPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.query_id)
+        || payload.observer_count as u64 > MAX_QUERY_OBSERVERS
+        || payload.data_updated_at > MAX_SAFE_INTEGER
+        || payload.error_updated_at > MAX_SAFE_INTEGER
+        || payload.fetch_failure_count > MAX_QUERY_FAILURE_COUNT
+    {
+        return Err(ProtocolError::InvalidPayload("query metadata"));
+    }
+    validate_query_key(&payload.query_key)
+}
+
+fn validate_mutation_metadata_fields(
+    payload: &MutationMetadataPayload,
+) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.mutation_id)
+        || payload.submitted_at > MAX_SAFE_INTEGER
+        || payload.failure_count > MAX_QUERY_FAILURE_COUNT
+    {
+        return Err(ProtocolError::InvalidPayload("query mutation metadata"));
+    }
+    if let Some(key) = &payload.mutation_key {
+        validate_query_key(key)?;
+    }
+    Ok(())
+}
+
+fn validate_query_config(config: &QueryConfigSummary) -> Result<(), ProtocolError> {
+    if config
+        .stale_time_ms
+        .is_some_and(|value| value > MAX_SAFE_INTEGER)
+        || config
+            .gc_time_ms
+            .is_some_and(|value| value > MAX_SAFE_INTEGER)
+        || config.retry.is_some_and(|value| value > 100)
+    {
+        return Err(ProtocolError::InvalidPayload("query config"));
+    }
+    Ok(())
+}
+
+fn validate_query_integration(payload: &QueryIntegrationPayload) -> Result<(), ProtocolError> {
+    if payload.actions.len() > 4 {
+        return Err(ProtocolError::InvalidPayload("query.integration"));
+    }
+    for (index, action) in payload.actions.iter().enumerate() {
+        if payload.actions[..index].contains(action) {
+            return Err(ProtocolError::InvalidPayload("query.integration"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_query_removed(payload: &QueryRemovedPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.target_id) {
+        return Err(ProtocolError::InvalidPayload("query.removed"));
+    }
+    Ok(())
+}
+
+fn validate_query_detail_payload(payload: &QueryDetailPayload) -> Result<(), ProtocolError> {
+    validate_query_metadata_fields(&QueryMetadataPayload {
+        query_id: payload.query_id.clone(),
+        query_key: payload.query_key.clone(),
+        status: payload.status,
+        fetch_status: payload.fetch_status,
+        stale: payload.stale,
+        invalidated: payload.invalidated,
+        active: payload.active,
+        observer_count: payload.observer_count,
+        data_updated_at: payload.data_updated_at,
+        error_updated_at: payload.error_updated_at,
+        fetch_failure_count: payload.fetch_failure_count,
+        has_data: payload.has_data,
+        has_error: payload.has_error,
+    })?;
+    validate_query_json_value(
+        &payload.data,
+        MAX_QUERY_VALUE_STRING_CHARS,
+        MAX_QUERY_VALUE_ITEMS,
+        "query detail data",
+    )?;
+    validate_query_json_value(
+        &payload.error,
+        MAX_QUERY_VALUE_STRING_CHARS,
+        MAX_QUERY_VALUE_ITEMS,
+        "query detail error",
+    )?;
+    if payload.data_bytes > 1_000_000_000 || !is_valid_timestamp(payload.captured_at_ms) {
+        return Err(ProtocolError::InvalidPayload("query detail"));
+    }
+    validate_query_config(&payload.config)
+}
+
+fn validate_mutation_detail_payload(payload: &MutationDetailPayload) -> Result<(), ProtocolError> {
+    validate_mutation_metadata_fields(&MutationMetadataPayload {
+        mutation_id: payload.mutation_id.clone(),
+        mutation_key: payload.mutation_key.clone(),
+        status: payload.status,
+        paused: payload.paused,
+        submitted_at: payload.submitted_at,
+        failure_count: payload.failure_count,
+        has_variables: payload.has_variables,
+        has_data: payload.has_data,
+        has_error: payload.has_error,
+    })?;
+    for value in [&payload.variables, &payload.data, &payload.error] {
+        validate_query_json_value(
+            value,
+            MAX_QUERY_VALUE_STRING_CHARS,
+            MAX_QUERY_VALUE_ITEMS,
+            "mutation detail value",
+        )?;
+    }
+    if payload.variables_bytes > 1_000_000_000
+        || payload.data_bytes > 1_000_000_000
+        || !is_valid_timestamp(payload.captured_at_ms)
+    {
+        return Err(ProtocolError::InvalidPayload("mutation detail"));
+    }
+    Ok(())
+}
+
+fn validate_query_request(payload: &QueryRequestPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id) {
+        return Err(ProtocolError::InvalidPayload("control.query_request"));
+    }
+    match payload.operation {
+        QueryOperation::Resync => {
+            if payload.query_id.is_some()
+                || payload.mutation_id.is_some()
+                || payload.action.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_request"));
+            }
+        }
+        QueryOperation::GetQuery => {
+            if payload.mutation_id.is_some()
+                || payload.action.is_some()
+                || !payload.query_id.as_deref().is_some_and(is_valid_id)
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_request"));
+            }
+        }
+        QueryOperation::GetMutation => {
+            if payload.query_id.is_some()
+                || payload.action.is_some()
+                || !payload.mutation_id.as_deref().is_some_and(is_valid_id)
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_request"));
+            }
+        }
+        QueryOperation::Action => {
+            if payload.mutation_id.is_some()
+                || !payload.query_id.as_deref().is_some_and(is_valid_id)
+                || payload.action.is_none()
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_request"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_query_response_error(payload: &QueryResponsePayload) -> Result<(), ProtocolError> {
+    if payload.ok {
+        if payload.error.is_some() {
+            return Err(ProtocolError::InvalidPayload("control.query_response"));
+        }
+        return Ok(());
+    }
+    let error = payload
+        .error
+        .as_deref()
+        .ok_or(ProtocolError::InvalidPayload("control.query_response"))?;
+    if !check_chars(error, 1, MAX_QUERY_ERROR_CHARS) || !is_single_line(error) {
+        return Err(ProtocolError::InvalidPayload("control.query_response"));
+    }
+    if payload.query.is_some() || payload.mutation.is_some() || payload.changed.is_some() {
+        return Err(ProtocolError::InvalidPayload("control.query_response"));
+    }
+    Ok(())
+}
+
+fn validate_query_response(payload: &QueryResponsePayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id) {
+        return Err(ProtocolError::InvalidPayload("control.query_response"));
+    }
+    match payload.operation {
+        QueryOperation::Resync => {
+            if payload.query_id.is_some()
+                || payload.mutation_id.is_some()
+                || payload.action.is_some()
+                || payload.query.is_some()
+                || payload.mutation.is_some()
+                || payload.changed.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+            validate_query_response_error(payload)?;
+        }
+        QueryOperation::GetQuery => {
+            let query_id = payload
+                .query_id
+                .as_deref()
+                .ok_or(ProtocolError::InvalidPayload("control.query_response"))?;
+            if !is_valid_id(query_id)
+                || payload.mutation_id.is_some()
+                || payload.action.is_some()
+                || payload.mutation.is_some()
+                || payload.changed.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+            validate_query_response_error(payload)?;
+            if payload.ok {
+                let query = payload
+                    .query
+                    .as_ref()
+                    .ok_or(ProtocolError::InvalidPayload("control.query_response"))?;
+                if query.query_id != query_id {
+                    return Err(ProtocolError::InvalidPayload("control.query_response"));
+                }
+                validate_query_detail_payload(query)?;
+            } else if payload.query.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+        }
+        QueryOperation::GetMutation => {
+            let mutation_id = payload
+                .mutation_id
+                .as_deref()
+                .ok_or(ProtocolError::InvalidPayload("control.query_response"))?;
+            if !is_valid_id(mutation_id)
+                || payload.query_id.is_some()
+                || payload.action.is_some()
+                || payload.query.is_some()
+                || payload.changed.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+            validate_query_response_error(payload)?;
+            if payload.ok {
+                let mutation = payload
+                    .mutation
+                    .as_ref()
+                    .ok_or(ProtocolError::InvalidPayload("control.query_response"))?;
+                if mutation.mutation_id != mutation_id {
+                    return Err(ProtocolError::InvalidPayload("control.query_response"));
+                }
+                validate_mutation_detail_payload(mutation)?;
+            } else if payload.mutation.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+        }
+        QueryOperation::Action => {
+            if !payload.query_id.as_deref().is_some_and(is_valid_id)
+                || payload.action.is_none()
+                || payload.mutation_id.is_some()
+                || payload.mutation.is_some()
+                || payload.query.is_some()
+            {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+            validate_query_response_error(payload)?;
+            if payload.ok != payload.changed.is_some() {
+                return Err(ProtocolError::InvalidPayload("control.query_response"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_event(event: &Event) -> Result<(), ProtocolError> {
     if !is_valid_id(event.id()) || !is_valid_timestamp(event.timestamp()) {
         return Err(ProtocolError::InvalidPayload("event identity"));
@@ -1912,6 +2608,10 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
         Event::StateSnapshot { payload, .. } => validate_state_snapshot(payload)?,
         Event::StateUpdate { payload, .. } => validate_state_update(payload)?,
         Event::StorageProvider { payload, .. } => validate_storage_provider(payload)?,
+        Event::QueryIntegration { payload, .. } => validate_query_integration(payload)?,
+        Event::QueryMetadata { payload, .. } => validate_query_metadata_fields(payload)?,
+        Event::MutationMetadata { payload, .. } => validate_mutation_metadata_fields(payload)?,
+        Event::QueryRemoved { payload, .. } => validate_query_removed(payload)?,
     }
     let encoded = serde_json::to_vec(event).map_err(|_| ProtocolError::InvalidPayload("event"))?;
     if encoded.len() > MAX_EVENT_BYTES {
@@ -2053,6 +2753,17 @@ pub fn parse_client_message(raw: &str) -> Result<ClientMessage, ProtocolError> {
                 payload,
             })
         }
+        "control.query_response" => {
+            let payload: QueryResponsePayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.query_response"))?;
+            validate_query_response(&payload)?;
+            Ok(ClientMessage::QueryResponse {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload: Box::new(payload),
+            })
+        }
         _ => Err(ProtocolError::UnknownMessageType),
     }
 }
@@ -2186,6 +2897,17 @@ pub fn parse_server_message(raw: &str) -> Result<ServerMessage, ProtocolError> {
                 .map_err(|_| ProtocolError::InvalidPayload("control.storage_request"))?;
             validate_storage_request(&payload)?;
             Ok(ServerMessage::StorageRequest {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
+        "control.query_request" => {
+            let payload: QueryRequestPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.query_request"))?;
+            validate_query_request(&payload)?;
+            Ok(ServerMessage::QueryRequest {
                 v: PROTOCOL_VERSION,
                 id: envelope.id,
                 timestamp: envelope.timestamp,

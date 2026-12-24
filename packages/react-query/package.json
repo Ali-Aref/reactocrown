@@ -1,0 +1,27 @@
+{
+  "name": "@reactocrown/react-query",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "First-party TanStack Query inspection extension for ReactoCrown",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@reactocrown/core": "workspace:*",
+    "@reactocrown/protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "@tanstack/react-query": ">=5.0.0 <6"
+  },
+  "devDependencies": {
+    "@tanstack/react-query": "5.108.9",
+    "react": "19.3.1"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

@@ -1,4 +1,4 @@
-# Desktop shell architecture (through Sprint 07)
+# Desktop shell architecture (through Sprint 08)
 
 ## Runtime shape
 
@@ -18,11 +18,15 @@ Tauri window (native OS WebView)
               ├── list_storage_providers / query_storage_keys /
               │   refresh_storage_keys / get_storage_key_detail /
               │   fetch_storage_value / mutate_storage / export_session_storage
+        ├── get_query_integration / list_queries / list_mutations /
+              │   get_query_detail / get_mutation_detail / fetch_query_detail /
+              │   fetch_mutation_detail / request_query_resync /
+              │   perform_query_action
               └── list_log_sessions / query_logs / get_log_detail /
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
                           ├── crates/core: pairing, sessions, normalized capture
-                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–5)
+                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–6)
                           ├── crates/server: Tokio/Axum WebSocket loopback :9090
                           ├── crates/protocol: v1 wire types/validation
                           ├── reactocrown.sqlite3 + exports/ in app-data dir
@@ -31,6 +35,7 @@ Tauri window (native OS WebView)
 Expo dev-build playground (Android, development only)
   ├── @reactocrown/zustand → core state extension
   ├── @reactocrown/mmkv + @reactocrown/async-storage → core storage extension
+  ├── @reactocrown/react-query → core query extension (QueryClient)
   └── @reactocrown/react-native → @reactocrown/core → ws://127.0.0.1:9090
         └── adb reverse tcp:9090 tcp:9090 (USB/emulator loopback)
 ```
@@ -61,7 +66,7 @@ and security contract is in [protocol.md](protocol.md).
   explicit, typed actions. `features/connection/connection-ipc.ts` wraps every
   invoke/channel; `connection-store.ts` keeps only bounded live state
   (status snapshot, up to 200 preview logs, loss counters and coalesced
-  network/state/storage revision triggers) — never full history or credentials
+  network/state/storage/queries revision triggers) — never full history or credentials
   in localStorage. No path or raw file access is exposed to the webview.
 - **Web preview**: when running through plain Vite (not Tauri), the same schema
   is validated in TypeScript and persisted to `localStorage`. The Tauri file
@@ -115,8 +120,8 @@ data:`; `font-src 'self' data:`; `connect-src 'self' ipc: http://ipc.localhost`;
 - **Routing**: a small typed hash router (`app/router.ts`, `app/navigation.ts`)
   with route metadata, `hashchange`/`popstate` sync and workspace alignment.
   Each primary feature is a separate route (`#/logs`, `#/network-requests`,
-  `#/state`, `#/storage`, `#/welcome`, `#/settings`; remaining planned routes
-  render clear upcoming states).
+  `#/state`, `#/storage`, `#/queries`, `#/welcome`, `#/settings`; remaining
+  planned routes render clear upcoming states).
 - **Preferences store** (`app/preferences-store.ts`): Zustand store; guarded
   hydration, optimistic normalized updates, async persistence with error toasts.
 - **Theme** (`lib/theme.ts`, `lib/use-resolved-theme.ts`): semantic CSS variables
@@ -154,6 +159,41 @@ preferences store). It supports:
 | Native window smoke       | Sprint 01 report                               | Tauri release/dev binary launch on Linux                                                      |
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
+
+## Sprint 08 TanStack Query inspector boundaries
+
+- **Package (`packages/react-query`):** `@reactocrown/react-query` (peer
+  `@tanstack/react-query >=5 <6`, tested 5.108.9) attaches one explicitly
+  supplied `QueryClient` using public cache/query/observer APIs only. It
+  publishes bounded redacted metadata snapshots (`query.integration`,
+  `query.query`, `query.mutation`, `query.removed`), coalesces updates in a
+  microtask, hashes stable wire IDs from TanStack's query hash/mutation
+  identity, caps tracking (default 100 queries/50 mutations; ceilings 200/100),
+  lazily captures bounded details (`query.detail`), supports correlated
+  `query.resync` and allowlisted `query.action` (`refetch`/`invalidate`/`reset`/
+  `remove`, disabled by default) and unsubscribes cleanly on teardown.
+- **Protocol/server/storage:** additive query events and correlated
+  `control.query_request`/`control.query_response` messages with strict shared
+  schemas/fixtures; server pending query requests cap 32, 5 s timeout, mismatch
+  ignore, disconnect cleanup, no retry. SQLite migration 6 adds
+  `query_integrations`, `query_entries`, `mutation_entries` with second-pass
+  redaction, value-byte caps, per-session pruning, cascade retention and lazy
+  persisted detail. Query events require `queries` capability. See
+  [query-inspector.md](query-inspector.md).
+- **IPC/UI:** typed Tauri commands `get_query_integration`, `list_queries`,
+  `list_mutations`, `get_query_detail`, `get_mutation_detail`,
+  `fetch_query_detail`, `fetch_mutation_detail`, `request_query_resync`,
+  `perform_query_action`; live bridge emits coalesced `{kind:"queries",events}`
+  count triggers only. `/queries` renders Queries/Mutations tabs with
+  search/status/state filters, live refresh debounce, resizable lazy detail
+  inspector, cached data/error/config and mutation variables/data/error tabs,
+  explicit read-only/demo/history/missing-capability/error states, confirmation
+  dialogs for Reset/Remove and visible action errors. Demo fixtures are
+  fictional and isolated under `features/demo/demo-queries.ts`.
+- **Playground:** real `QueryClient` registered through
+  `@reactocrown/react-query`; Query lab creates successful, slow, failed,
+  stale and inactive queries plus create/failing mutations against the
+  loopback fixture API; next-connect toggle enables test cache actions.
 
 ## Sprint 07 Storage inspector boundaries
 

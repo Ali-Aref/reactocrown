@@ -18,9 +18,11 @@ use reactocrown_protocol::{
 use reactocrown_storage::{
     sanitize_captured_log, sanitize_captured_network_cancel, sanitize_captured_network_complete,
     sanitize_captured_network_failure, sanitize_captured_network_start,
-    sanitize_captured_state_event, sanitize_captured_storage_provider, CapturedLog,
+    sanitize_captured_query_event, sanitize_captured_state_event,
+    sanitize_captured_storage_provider, CapturedLog, CapturedMutationMetadata,
     CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
-    CapturedNetworkStart, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
+    CapturedNetworkStart, CapturedQueryEvent, CapturedQueryIntegration, CapturedQueryMetadata,
+    CapturedQueryRemoved, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
     CapturedStateUpdate, CapturedStorageProvider, SessionMetadata, Storage, StorageConfig,
     StorageHealth,
 };
@@ -154,6 +156,7 @@ pub enum CoreEvent {
     Network,
     State,
     Storage,
+    Query,
     DeviceUpdated(DeviceSnapshot),
     StatusChanged,
 }
@@ -646,6 +649,7 @@ impl Core {
         let mut captured_network: Vec<CapturedNetworkEvent> = Vec::new();
         let mut captured_state: Vec<CapturedStateEvent> = Vec::new();
         let mut captured_storage: Vec<CapturedStorageProvider> = Vec::new();
+        let mut captured_query: Vec<CapturedQueryEvent> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -926,6 +930,144 @@ impl Core {
                     sanitize_captured_storage_provider(&mut captured, &config, &[&pairing_token]);
                     captured_storage.push(captured);
                 }
+                Event::QueryIntegration {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Queries)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut event = CapturedQueryEvent::Integration(CapturedQueryIntegration {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        actions: payload
+                            .actions
+                            .iter()
+                            .map(|action| action.as_str().to_string())
+                            .collect(),
+                        queries_truncated: payload.queries_truncated,
+                        mutations_truncated: payload.mutations_truncated,
+                    });
+                    let config = StorageConfig::default();
+                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    captured_query.push(event);
+                }
+                Event::QueryMetadata {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Queries)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut event = CapturedQueryEvent::Query(CapturedQueryMetadata {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        query_id: payload.query_id,
+                        query_key: payload.query_key,
+                        status: payload.status.as_str().to_string(),
+                        fetch_status: payload.fetch_status.as_str().to_string(),
+                        stale: payload.stale,
+                        invalidated: payload.invalidated,
+                        active: payload.active,
+                        observer_count: u64::from(payload.observer_count),
+                        data_updated_at: payload.data_updated_at,
+                        error_updated_at: payload.error_updated_at,
+                        fetch_failure_count: payload.fetch_failure_count,
+                        has_data: payload.has_data,
+                        has_error: payload.has_error,
+                    });
+                    let config = StorageConfig::default();
+                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    captured_query.push(event);
+                }
+                Event::MutationMetadata {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Queries)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut event = CapturedQueryEvent::Mutation(CapturedMutationMetadata {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        mutation_id: payload.mutation_id,
+                        mutation_key: payload.mutation_key,
+                        status: payload.status.as_str().to_string(),
+                        paused: payload.paused,
+                        submitted_at: payload.submitted_at,
+                        failure_count: payload.failure_count,
+                        has_variables: payload.has_variables,
+                        has_data: payload.has_data,
+                        has_error: payload.has_error,
+                    });
+                    let config = StorageConfig::default();
+                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    captured_query.push(event);
+                }
+                Event::QueryRemoved {
+                    id,
+                    timestamp: _,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Queries)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut event = CapturedQueryEvent::Removed(CapturedQueryRemoved {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        kind: match payload.kind {
+                            reactocrown_protocol::QueryRemovedKind::Query => "query".to_string(),
+                            reactocrown_protocol::QueryRemovedKind::Mutation => {
+                                "mutation".to_string()
+                            }
+                        },
+                        target_id: payload.target_id,
+                    });
+                    let config = StorageConfig::default();
+                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    captured_query.push(event);
+                }
             }
         }
 
@@ -948,7 +1090,8 @@ impl Core {
         let has_network = !captured_network.is_empty();
         let has_state = !captured_state.is_empty();
         let has_storage = !captured_storage.is_empty();
-        if !previews.is_empty() || has_network || has_state || has_storage {
+        let has_query = !captured_query.is_empty();
+        if !previews.is_empty() || has_network || has_state || has_storage || has_query {
             state.last_event_at_ms = Some(now);
         }
         let updated_device = if device_updated {
@@ -974,6 +1117,9 @@ impl Core {
             if has_storage {
                 storage.insert_storage_providers(captured_storage);
             }
+            if has_query {
+                storage.insert_query_events(captured_query);
+            }
             if dropped > 0 {
                 storage.record_dropped(session_id, dropped);
             }
@@ -990,6 +1136,9 @@ impl Core {
         }
         if has_storage {
             let _ = self.events.send(CoreEvent::Storage);
+        }
+        if has_query {
+            let _ = self.events.send(CoreEvent::Query);
         }
         if let Some(device) = updated_device {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device));
@@ -2020,5 +2169,158 @@ mod tests {
             .is_empty());
         core.disconnect_session(&session_id).expect("disconnect");
         assert!(!core.session_has_capability(&session_id, Capability::Storage));
+    }
+
+    #[tokio::test]
+    async fn persists_query_metadata_with_capability_redaction_and_events() {
+        use reactocrown_protocol::{
+            MutationMetadataPayload, QueryAction, QueryFetchStatus, QueryIntegrationPayload,
+            QueryMetadataPayload, QueryMutationStatus, QueryStatus,
+        };
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage(storage.clone());
+        let token = core.pairing_info().token;
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::Queries])
+            .expect("register queries session");
+        assert!(core.session_has_capability(&session_id, Capability::Queries));
+        let mut events = core.subscribe();
+
+        let outcome = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![
+                        Event::QueryIntegration {
+                            id: "evt-query-int".to_string(),
+                            timestamp: now_ms(),
+                            payload: QueryIntegrationPayload {
+                                actions: vec![QueryAction::Refetch, QueryAction::Invalidate],
+                                queries_truncated: false,
+                                mutations_truncated: false,
+                            },
+                        },
+                        Event::QueryMetadata {
+                            id: "evt-query-meta".to_string(),
+                            timestamp: now_ms(),
+                            payload: QueryMetadataPayload {
+                                query_id: "q_core_query".to_string(),
+                                query_key: serde_json::json!([
+                                    "tasks",
+                                    {
+                                        "password": "raw-query-password",
+                                        "note": format!("paired with {token}")
+                                    }
+                                ]),
+                                status: QueryStatus::Success,
+                                fetch_status: QueryFetchStatus::Idle,
+                                stale: false,
+                                invalidated: false,
+                                active: true,
+                                observer_count: 2,
+                                data_updated_at: 1_700_000_000_000,
+                                error_updated_at: 0,
+                                fetch_failure_count: 0,
+                                has_data: true,
+                                has_error: false,
+                            },
+                        },
+                        Event::MutationMetadata {
+                            id: "evt-mutation-meta".to_string(),
+                            timestamp: now_ms(),
+                            payload: MutationMetadataPayload {
+                                mutation_id: "m_core_mutation".to_string(),
+                                mutation_key: Some(serde_json::json!([
+                                    "createTask",
+                                    { "token": "raw-mutation-token" }
+                                ])),
+                                status: QueryMutationStatus::Success,
+                                paused: false,
+                                submitted_at: 1_700_000_000_000,
+                                failure_count: 0,
+                                has_variables: true,
+                                has_data: true,
+                                has_error: false,
+                            },
+                        },
+                    ],
+                },
+            )
+            .expect("query batch accepted");
+        assert_eq!(outcome.accepted, 3);
+        assert_eq!(outcome.rejected, 0);
+        assert_eq!(events.try_recv().expect("query event"), CoreEvent::Query);
+        storage.flush().await.expect("flush queries");
+
+        let integration = storage
+            .get_query_integration(&session_id)
+            .await
+            .expect("integration")
+            .expect("present");
+        assert_eq!(integration.actions, vec!["refetch", "invalidate"]);
+        assert_eq!(integration.captured_queries, 1);
+        assert_eq!(integration.captured_mutations, 1);
+        let queries = storage.list_queries(&session_id).await.expect("queries");
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].query_id, "q_core_query");
+        let serialized_queries = serde_json::to_string(&queries).expect("serialize");
+        assert!(!serialized_queries.contains("raw-query-password"));
+        assert!(!serialized_queries.contains(&token));
+        let mutations = storage
+            .list_mutations(&session_id)
+            .await
+            .expect("mutations");
+        assert_eq!(mutations.len(), 1);
+        let serialized_mutations = serde_json::to_string(&mutations).expect("serialize");
+        assert!(!serialized_mutations.contains("raw-mutation-token"));
+
+        // Sessions without the queries capability are rejected and not stored.
+        let (logs_only, _, _) = core
+            .register_session(
+                ClientMetadata {
+                    device_id: Some("logs-only-query-device".to_string()),
+                    ..metadata()
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only");
+        let rejected = core
+            .handle_batch(
+                &logs_only,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::QueryMetadata {
+                        id: "evt-denied-query".to_string(),
+                        timestamp: now_ms(),
+                        payload: QueryMetadataPayload {
+                            query_id: "q_denied".to_string(),
+                            query_key: serde_json::json!(["denied"]),
+                            status: QueryStatus::Pending,
+                            fetch_status: QueryFetchStatus::Idle,
+                            stale: true,
+                            invalidated: false,
+                            active: false,
+                            observer_count: 0,
+                            data_updated_at: 0,
+                            error_updated_at: 0,
+                            fetch_failure_count: 0,
+                            has_data: false,
+                            has_error: false,
+                        },
+                    }],
+                },
+            )
+            .expect("batch handled");
+        assert_eq!(rejected.accepted, 0);
+        assert_eq!(rejected.rejected, 1);
+        storage.flush().await.expect("flush rejected");
+        assert!(storage
+            .list_queries(&logs_only)
+            .await
+            .expect("logs-only queries")
+            .is_empty());
     }
 }
