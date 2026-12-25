@@ -174,6 +174,7 @@ describe("server capture policy", () => {
     client.info("fourth");
     expect(client.status.queueSize).toBeLessThanOrEqual(2);
     expect(client.status.droppedEvents).toBeGreaterThanOrEqual(1);
+    client.disconnect();
   });
 
   it("keeps a stricter client queue even if the server policy is larger", async () => {
@@ -186,6 +187,7 @@ describe("server capture policy", () => {
     expect(client.status.queueSize).toBeLessThanOrEqual(1);
     expect(client.status.droppedEvents).toBeGreaterThanOrEqual(1);
     expect(client.status.server?.maxQueueEvents).toBe(500);
+    client.disconnect();
   });
 
   it("drops excluded endpoints and forces network bodies off", async () => {

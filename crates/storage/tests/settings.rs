@@ -86,6 +86,8 @@ async fn clear_all_data_removes_sessions_logs_network_and_aliases() {
     assert_eq!(result.deleted_sessions, 2);
     assert_eq!(result.deleted_logs, 2);
     assert_eq!(result.deleted_device_aliases, 1);
+    assert_eq!(result.deleted_applications, 1);
+    assert_eq!(result.deleted_devices, 2);
 
     let sessions = storage.list_sessions(10).await.expect("list");
     assert!(sessions.is_empty());

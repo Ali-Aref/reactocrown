@@ -240,6 +240,8 @@ describe("connection store desktop bridge", () => {
       deletedLogs: 10,
       deletedNetworkRequests: 3,
       deletedDeviceAliases: 1,
+      deletedApplications: 2,
+      deletedDevices: 2,
       clearedAtMs: Date.now(),
     });
     expect(await useConnectionStore.getState().clearAllLocalData()).toBe(true);

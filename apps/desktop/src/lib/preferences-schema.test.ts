@@ -58,10 +58,14 @@ describe("preferences schema", () => {
     expect(DEFAULT_INSPECTOR_HEIGHT).toBe(300);
   });
 
-  it("falls back to defaults for non-object input", () => {
+  it("falls back to defaults for non-object input without sharing mutable array defaults", () => {
     expect(normalizePreferences(null)).toEqual(DEFAULT_PREFERENCES);
     expect(normalizePreferences("dark")).toEqual(DEFAULT_PREFERENCES);
     expect(normalizePreferences([1, 2])).toEqual(DEFAULT_PREFERENCES);
+    const fallback = normalizePreferences(null);
+    fallback.redactionFields.push("mutated");
+    expect(DEFAULT_PREFERENCES.redactionFields).toEqual([]);
+    expect(normalizePreferences(null).redactionFields).toEqual([]);
   });
 
   it("normalizes invalid enum and boolean values", () => {

@@ -210,3 +210,67 @@ async fn redaction_policy_and_excluded_endpoints_apply_before_persistence() {
         .expect("network");
     assert!(network.rows.is_empty());
 }
+
+#[tokio::test]
+async fn clearing_disconnected_device_history_preserves_live_sessions() {
+    let core = Core::new();
+    let (first_session, _, _) = core
+        .register_session(metadata(), vec![Capability::Logs])
+        .expect("register first");
+    core.disconnect_session(&first_session);
+    let mut second_metadata = metadata();
+    second_metadata.device_id = Some("core-settings-device-live".to_string());
+    let (second_session, _, _) = core
+        .register_session(second_metadata, vec![Capability::Logs])
+        .expect("register second");
+    assert_eq!(core.snapshot().devices.len(), 2);
+    core.clear_disconnected_devices();
+    let devices = core.snapshot().devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].session_id, second_session);
+    assert!(core.is_session_connected(&second_session));
+}
+
+#[test]
+fn redaction_policy_is_normalized_and_revoked_identities_are_bounded() {
+    let core = Core::new();
+    core.set_redaction_policy(RedactionPolicy {
+        fields: vec![
+            " customerEmail ".to_string(),
+            "customerEmail".to_string(),
+            "bad\nfield".to_string(),
+            "x".repeat(100),
+        ],
+        headers: vec!["x-tenant-secret".to_string(), "x-tenant-secret".to_string()],
+        query_params: vec!["shareToken".to_string()],
+        excluded_endpoints: vec!["/v1/health".to_string(), " ".to_string()],
+    });
+    let policy = core.redaction_policy();
+    assert_eq!(policy.fields, vec!["customerEmail".to_string()]);
+    assert_eq!(policy.headers, vec!["x-tenant-secret".to_string()]);
+    assert_eq!(policy.query_params, vec!["shareToken".to_string()]);
+    assert_eq!(policy.excluded_endpoints, vec!["/v1/health".to_string()]);
+
+    for index in 0..reactocrown_core::MAX_REVOKED_IDENTITIES {
+        core.revoke_identity(&format!("device-{index}"))
+            .expect("revoke within bound");
+    }
+    assert_eq!(
+        core.revoked_identities().len(),
+        reactocrown_core::MAX_REVOKED_IDENTITIES
+    );
+    assert_eq!(
+        core.revoke_identity("device-overflow").unwrap_err(),
+        reactocrown_core::CoreError::RevocationLimitReached
+    );
+    assert!(core
+        .revoke_identity("bad\nidentity")
+        .expect("invalid is no-op")
+        .is_empty());
+    core.restore_identity("device-0");
+    assert!(!core.is_identity_revoked("device-0"));
+    // A slot is freed after restore and can be reused.
+    core.revoke_identity("device-new")
+        .expect("reuse freed slot");
+    assert!(core.is_identity_revoked("device-new"));
+}

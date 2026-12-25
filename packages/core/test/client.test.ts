@@ -189,6 +189,37 @@ describe("redaction and safe serialization", () => {
     expect(encoded).toContain("safe=1");
   });
 
+  it("sanitizes malformed and oversized redaction configuration safely", () => {
+    const malformed = {
+      fields: [" customerEmail ", "customerEmail", 42, "bad\nfield", "x".repeat(100)],
+      headers: "not-an-array",
+      queryParams: null,
+      secrets: ["", "valid-secret", null],
+    } as unknown as Parameters<typeof createRedactor>[0];
+    const redactor = createRedactor(malformed);
+    const value = safeSerialize(
+      {
+        customerEmail: "customer@example.test",
+        validSecret: "valid-secret",
+        safe: "visible",
+      },
+      { redactor },
+    );
+    const encoded = JSON.stringify(value);
+    expect(encoded).not.toContain("customer@example.test");
+    expect(encoded).not.toContain("valid-secret");
+    expect(encoded).toContain("visible");
+
+    const manyFields = Array.from({ length: 500 }, (_, index) => `field${index}`);
+    const bounded = createRedactor({
+      fields: manyFields,
+      secrets: Array.from({ length: 500 }, (_, index) => `secret-${index}`),
+    });
+    expect(bounded.isSensitiveKey("field0")).toBe(true);
+    expect(bounded.isSensitiveKey("field80")).toBe(false);
+    expect(bounded.redactString("secret-0 secret-80")).toContain("[redacted]");
+  });
+
   it("handles circular references, deep nesting, errors, large values and throwing getters", () => {
     const circular: Record<string, unknown> = { name: "root" };
     circular.self = circular;

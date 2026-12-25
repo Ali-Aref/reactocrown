@@ -40,6 +40,8 @@ pub const PREVIEW_CAPACITY: usize = 200;
 pub const PREVIEW_MESSAGE_CHARS: usize = 2048;
 /// Maximum retained device records (connected plus disconnected history).
 pub const MAX_DEVICE_RECORDS: usize = 32;
+/// Maximum revoked device identities retained for the current desktop run.
+pub const MAX_REVOKED_IDENTITIES: usize = 128;
 /// Maximum remembered event IDs per session for duplicate detection.
 pub const MAX_SEEN_EVENT_IDS: usize = 2048;
 /// Default pairing credential lifetime.
@@ -53,6 +55,8 @@ pub enum CoreError {
     UnknownSession,
     #[error("Server has reached the maximum number of connected devices.")]
     TooManyConnections,
+    #[error("Device revocation limit reached for this desktop run.")]
+    RevocationLimitReached,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +242,26 @@ pub struct RedactionPolicy {
     pub excluded_endpoints: Vec<String>,
 }
 
+fn normalize_redaction_list(values: Vec<String>, max_chars: usize) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for raw in values {
+        let cleaned = raw.trim();
+        if cleaned.is_empty()
+            || cleaned.chars().count() > max_chars
+            || cleaned.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if !result.iter().any(|item| item == cleaned) {
+            result.push(cleaned.to_string());
+        }
+        if result.len() >= 32 {
+            break;
+        }
+    }
+    result
+}
+
 pub struct Core {
     inner: Mutex<State>,
     events: broadcast::Sender<CoreEvent>,
@@ -366,8 +390,14 @@ impl Core {
     }
 
     pub fn set_redaction_policy(&self, policy: RedactionPolicy) {
+        let normalized = RedactionPolicy {
+            fields: normalize_redaction_list(policy.fields, 64),
+            headers: normalize_redaction_list(policy.headers, 64),
+            query_params: normalize_redaction_list(policy.query_params, 64),
+            excluded_endpoints: normalize_redaction_list(policy.excluded_endpoints, 256),
+        };
         if let Ok(mut current) = self.redaction_policy.lock() {
-            *current = policy;
+            *current = normalized;
         }
     }
 
@@ -408,13 +438,21 @@ impl Core {
     /// Revokes a device identity and returns any live session IDs that must be
     /// disconnected. Revoked identities are rejected on future handshakes until
     /// explicitly restored/re-authorized in the desktop app.
-    pub fn revoke_identity(&self, identity_key: &str) -> Vec<String> {
+    pub fn revoke_identity(&self, identity_key: &str) -> Result<Vec<String>, CoreError> {
         let revoked = identity_key.trim();
-        if revoked.is_empty() || revoked.chars().count() > 256 {
-            return Vec::new();
+        if revoked.is_empty()
+            || revoked.chars().count() > 256
+            || revoked.chars().any(char::is_control)
+        {
+            return Ok(Vec::new());
         }
         let mut state = self.inner.lock().expect("core state lock");
-        state.revoked_identities.insert(revoked.to_string());
+        if !state.revoked_identities.contains(revoked) {
+            if state.revoked_identities.len() >= MAX_REVOKED_IDENTITIES {
+                return Err(CoreError::RevocationLimitReached);
+            }
+            state.revoked_identities.insert(revoked.to_string());
+        }
         let sessions: Vec<String> = state
             .devices
             .iter()
@@ -425,7 +463,7 @@ impl Core {
             .collect();
         drop(state);
         let _ = self.events.send(CoreEvent::StatusChanged);
-        sessions
+        Ok(sessions)
     }
 
     pub fn restore_identity(&self, identity_key: &str) {
@@ -771,6 +809,21 @@ impl Core {
         };
         for session_id in sessions {
             self.disconnect_session(&session_id);
+        }
+    }
+
+    /// Removes disconnected device history while preserving any live sessions.
+    /// Used after explicit local-data deletion to avoid stale device metadata.
+    pub fn clear_disconnected_devices(&self) {
+        let mut state = self.inner.lock().expect("core state lock");
+        let before = state.devices.len();
+        state
+            .devices
+            .retain(|device| device.status == DeviceStatus::Connected);
+        let changed = state.devices.len() != before;
+        drop(state);
+        if changed {
+            let _ = self.events.send(CoreEvent::StatusChanged);
         }
     }
 
@@ -1140,9 +1193,9 @@ impl Core {
                         editable: payload.editable,
                         allowed_paths: payload.allowed_paths.unwrap_or_default(),
                     };
-                    let config = storage_config.clone();
+                    let config = &storage_config;
                     let mut event = CapturedStateEvent::Snapshot(captured);
-                    sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
+                    sanitize_captured_state_event(&mut event, config, &[&pairing_token]);
                     captured_state.push(event);
                 }
                 Event::StateUpdate {
@@ -1183,9 +1236,9 @@ impl Core {
                         revision: payload.revision,
                         changes,
                     };
-                    let config = storage_config.clone();
+                    let config = &storage_config;
                     let mut event = CapturedStateEvent::Update(captured);
-                    sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
+                    sanitize_captured_state_event(&mut event, config, &[&pairing_token]);
                     captured_state.push(event);
                 }
                 Event::StorageProvider {
@@ -1211,8 +1264,8 @@ impl Core {
                         now,
                         &payload,
                     );
-                    let config = storage_config.clone();
-                    sanitize_captured_storage_provider(&mut captured, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_storage_provider(&mut captured, config, &[&pairing_token]);
                     captured_storage.push(captured);
                 }
                 Event::QueryIntegration {
@@ -1244,8 +1297,8 @@ impl Core {
                         queries_truncated: payload.queries_truncated,
                         mutations_truncated: payload.mutations_truncated,
                     });
-                    let config = storage_config.clone();
-                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
                     captured_query.push(event);
                 }
                 Event::QueryMetadata {
@@ -1283,8 +1336,8 @@ impl Core {
                         has_data: payload.has_data,
                         has_error: payload.has_error,
                     });
-                    let config = storage_config.clone();
-                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
                     captured_query.push(event);
                 }
                 Event::MutationMetadata {
@@ -1318,8 +1371,8 @@ impl Core {
                         has_data: payload.has_data,
                         has_error: payload.has_error,
                     });
-                    let config = storage_config.clone();
-                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
                     captured_query.push(event);
                 }
                 Event::QueryRemoved {
@@ -1349,8 +1402,8 @@ impl Core {
                         },
                         target_id: payload.target_id,
                     });
-                    let config = storage_config.clone();
-                    sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
                     captured_query.push(event);
                 }
                 Event::NavigationIntegration {
@@ -1381,8 +1434,8 @@ impl Core {
                             tabs: payload.tabs,
                             params: payload.params,
                         });
-                    let config = storage_config.clone();
-                    sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_navigation_event(&mut event, config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
                 Event::NavigationState {
@@ -1443,8 +1496,8 @@ impl Core {
                         routes_truncated: payload.routes_truncated,
                         nodes,
                     });
-                    let config = storage_config.clone();
-                    sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_navigation_event(&mut event, config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
                 Event::NavigationAction {
@@ -1478,8 +1531,8 @@ impl Core {
                         stack_depth: payload.stack_depth,
                         action_timestamp_ms: payload.timestamp_ms,
                     });
-                    let config = storage_config.clone();
-                    sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
+                    let config = &storage_config;
+                    sanitize_captured_navigation_event(&mut event, config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
                 Event::CommandRegistry {

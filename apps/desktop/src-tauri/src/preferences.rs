@@ -373,8 +373,8 @@ pub async fn save_preferences(
 ) -> Result<AppPreferences, String> {
     let normalized = preferences.normalized();
     let path = preferences_path(&app).map_err(|error| error.user_message().to_string())?;
-    save_to_path(&path, &normalized).map_err(|error| error.user_message().to_string())?;
     manager.apply_preferences(&normalized).await?;
+    save_to_path(&path, &normalized).map_err(|error| error.user_message().to_string())?;
     Ok(normalized)
 }
 

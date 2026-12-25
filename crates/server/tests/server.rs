@@ -1660,7 +1660,9 @@ async fn revoked_device_identity_is_rejected_until_authorization_is_restored() {
     let (core, handle) = start(fast_config(0)).await;
     let token = core.pairing_info().token;
     let (client, session_id) = handshake(handle.port, &token).await;
-    let revoked_sessions = core.revoke_identity("emulator-5554");
+    let revoked_sessions = core
+        .revoke_identity("emulator-5554")
+        .expect("revoke identity");
     assert_eq!(revoked_sessions, vec![session_id.clone()]);
     assert!(core.is_identity_revoked("emulator-5554"));
     handle.control().disconnect_device(&session_id);

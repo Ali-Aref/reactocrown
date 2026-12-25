@@ -30,7 +30,7 @@ export function applyAppearance(preferences: AppPreferences): void {
   root.dataset.density = preferences.density;
   root.dataset.fontSize = preferences.fontSize;
   root.dataset.accent = preferences.accent;
-  const zoom = appearanceZoom(preferences);
+  const zoom = Number(appearanceZoom(preferences).toFixed(3));
   root.style.setProperty("--ui-zoom", zoom.toFixed(3));
   root.style.setProperty("--ui-zoom-inverse", (1 / zoom).toFixed(4));
 }

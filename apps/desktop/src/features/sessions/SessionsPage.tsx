@@ -14,6 +14,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
 import { pushToast } from "@/app/toast-store";
 import { purgeSessionQueries } from "@/app/query-client";
@@ -314,6 +315,10 @@ export function SessionsPage() {
       }
       if (useLogsSelectionStore.getState().context?.sessionId === targetId) {
         useLogsSelectionStore.getState().setContext(null);
+      }
+      const preferences = usePreferencesStore.getState();
+      if (preferences.hydrated && preferences.preferences.rememberedSessionId === targetId) {
+        preferences.update({ rememberedSessionId: null });
       }
       invalidateSessionMetadata();
       const remainingTotal = Math.max(0, total - 1);

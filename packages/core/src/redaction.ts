@@ -57,6 +57,48 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const MAX_CONFIGURED_KEYS = 64;
+const MAX_CONFIGURED_KEY_CHARS = 64;
+const MAX_CONFIGURED_SECRETS = 32;
+const MAX_SECRET_CHARS = 256;
+
+function normalizeConfigList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") {
+      continue;
+    }
+    const trimmed = item.trim();
+    let hasControl = false;
+    for (const char of trimmed) {
+      const code = char.charCodeAt(0);
+      if (code <= 0x1f || code === 0x7f) {
+        hasControl = true;
+        break;
+      }
+    }
+    if (
+      trimmed.length === 0 ||
+      Array.from(trimmed).length > MAX_CONFIGURED_KEY_CHARS ||
+      hasControl
+    ) {
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+    if (result.length >= MAX_CONFIGURED_KEYS) {
+      break;
+    }
+  }
+  return result;
+}
+
 export interface RedactorOptions extends RedactionConfig {
   /** Extra literals (for example the pairing credential) to mask in strings. */
   secrets?: string[];
@@ -77,25 +119,26 @@ export class Redactor {
    * additions without reinstalling hooks.
    */
   configure(options: RedactorOptions = {}): void {
-    const keys = [
-      ...DEFAULT_SENSITIVE_KEYS,
-      ...(options.fields ?? []),
-      ...(options.headers ?? []),
-      ...(options.queryParams ?? []),
-    ];
+    const fields = normalizeConfigList(options.fields);
+    const headers = normalizeConfigList(options.headers);
+    const queryParams = normalizeConfigList(options.queryParams);
+    const keys = [...DEFAULT_SENSITIVE_KEYS, ...fields, ...headers, ...queryParams];
     this.sensitiveKeys = new Set(keys.map(normalizeKey).filter((key) => key.length > 0));
+    const rawSecrets = Array.isArray(options.secrets) ? options.secrets : [];
     this.secrets = Array.from(
       new Set(
-        (options.secrets ?? [])
-          .filter((secret) => typeof secret === "string" && secret.length > 0)
+        rawSecrets
+          .filter(
+            (secret): secret is string =>
+              typeof secret === "string" &&
+              secret.length > 0 &&
+              Array.from(secret).length <= MAX_SECRET_CHARS,
+          )
+          .slice(0, MAX_CONFIGURED_SECRETS)
           .sort((a, b) => b.length - a.length),
       ),
     );
-    const textKeys = DEFAULT_QUERY_KEYS.concat(
-      options.queryParams ?? [],
-      options.fields ?? [],
-      options.headers ?? [],
-    );
+    const textKeys = Array.from(new Set(DEFAULT_QUERY_KEYS.concat(queryParams, fields, headers)));
     this.queryPattern = new RegExp(
       `(^|[?&\\s,;])((?:${textKeys.map((key) => escapeRegExp(key)).join("|")})=)([^&#\\s,;]+)`,
       "gi",

@@ -2932,8 +2932,8 @@ fn validate_navigation_state(payload: &NavigationStatePayload) -> Result<(), Pro
             }
         }
         if node.depth > MAX_NAVIGATION_DEPTH
-            || (node.stack_index.is_some() && node.stack_index.unwrap() > 1000)
-            || (node.tab_index.is_some() && node.tab_index.unwrap() > 1000)
+            || node.stack_index.is_some_and(|index| index > 1000)
+            || node.tab_index.is_some_and(|index| index > 1000)
         {
             return Err(ProtocolError::InvalidPayload("navigation.state"));
         }

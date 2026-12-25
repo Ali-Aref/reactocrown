@@ -182,14 +182,18 @@ fn redact_text_internal(text: &str, secrets: &[&str], extra_keys: &[String]) -> 
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
 
     let mut keys: Vec<&str> = TEXT_KEYS.to_vec();
-    keys.extend(
-        extra_keys
-            .iter()
-            .map(String::as_str)
-            .filter(|key| !key.is_empty()),
-    );
+    let mut seen_lower: std::collections::HashSet<String> =
+        keys.iter().map(|key| key.to_ascii_lowercase()).collect();
+    for key in extra_keys.iter().map(String::as_str) {
+        if key.is_empty() {
+            continue;
+        }
+        let lowered = key.to_ascii_lowercase();
+        if seen_lower.insert(lowered) {
+            keys.push(key);
+        }
+    }
     keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
-    keys.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     let lowered = text
         .as_bytes()
         .iter()

@@ -122,6 +122,16 @@ function packageJsonForWrite(manifest) {
   return `${JSON.stringify(cleaned, null, 2)}\n`;
 }
 
+function assertPublishableManifest(manifest, packageName) {
+  const serialized = JSON.stringify(manifest);
+  if (serialized.includes("workspace:")) {
+    throw new Error(`${packageName} still contains a workspace dependency range.`);
+  }
+  if (!manifest.exports?.["."]?.import || !manifest.exports?.["."]?.types) {
+    throw new Error(`${packageName} staging manifest is missing root import/types exports.`);
+  }
+}
+
 function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
@@ -208,10 +218,17 @@ for (const pkg of packages) {
   cpSync(distDir, join(packageStaging, "dist"), { recursive: true });
   cpSync(join(root, "LICENSE"), join(packageStaging, "LICENSE"));
   writeFileSync(join(packageStaging, "README.md"), createReadme(pkg.name));
-  writeFileSync(
-    join(packageStaging, "package.json"),
-    packageJsonForWrite(rewriteWorkspaceDependencies(manifest)),
-  );
+  const publishable = rewriteWorkspaceDependencies(manifest);
+  assertPublishableManifest(publishable, pkg.name);
+  const manifestText = packageJsonForWrite(publishable);
+  const writtenManifest = JSON.parse(manifestText);
+  if ("private" in writtenManifest) {
+    throw new Error(`${pkg.name} staging manifest must not contain a private field.`);
+  }
+  if (manifestText.includes("workspace:")) {
+    throw new Error(`${pkg.name} staging manifest still contains a workspace dependency range.`);
+  }
+  writeFileSync(join(packageStaging, "package.json"), manifestText);
 
   const before = new Set(readdirSync(tarballsDir));
   run("pnpm", ["pack", "--pack-destination", tarballsDir], { cwd: packageStaging });

@@ -178,28 +178,20 @@ describe("SettingsPage", () => {
     const payloadInput = screen.getByLabelText("Maximum structured payload");
     await user.clear(payloadInput);
     await user.type(payloadInput, "12");
-    const payloadRow = payloadInput.closest("div")?.parentElement?.parentElement;
-    if (!payloadRow) {
-      throw new Error("Payload row missing");
-    }
-    await user.click(within(payloadRow).getByRole("button", { name: "Apply" }));
+    await user.click(screen.getByRole("button", { name: "Apply Maximum structured payload" }));
     expect(usePreferencesStore.getState().preferences.maxPayloadKb).toBe(12);
 
     const retentionInput = screen.getByLabelText("Retention window");
     await user.clear(retentionInput);
     await user.type(retentionInput, "9");
-    await user.click(retentionInput.nextElementSibling?.nextElementSibling as HTMLElement);
+    await user.click(screen.getByRole("button", { name: "Apply Retention window" }));
     expect(usePreferencesStore.getState().preferences.retentionDays).toBe(9);
 
     const logsInput = screen.getByLabelText("Maximum logs per session");
     await user.clear(logsInput);
     await user.type(logsInput, "5");
-    const logsRow = logsInput.closest("div")?.parentElement?.parentElement;
-    if (!logsRow) {
-      throw new Error("Logs row missing");
-    }
-    await user.click(within(logsRow).getByRole("button", { name: "Apply" }));
-    expect(within(logsRow).getByRole("alert")).toHaveTextContent("between 100 and 1000000");
+    await user.click(screen.getByRole("button", { name: "Apply Maximum logs per session" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("between 100 and 1000000");
 
     await user.click(screen.getByRole("switch", { name: "Allow request/response body capture" }));
     expect(usePreferencesStore.getState().preferences.allowNetworkBodyCapture).toBe(false);

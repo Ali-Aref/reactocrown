@@ -305,7 +305,13 @@ function NumberSetting({
             className={cn("w-[104px] font-mono text-[12px]", error && "border-error")}
           />
           <span className="w-[58px] font-mono text-[10px] leading-4 text-muted">{unit}</span>
-          <Button variant="secondary" size="sm" disabled={disabled} onClick={submit}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disabled}
+            onClick={submit}
+            aria-label={`Apply ${title}`}
+          >
             Apply
           </Button>
         </div>
@@ -1109,6 +1115,7 @@ function PrivacySettings() {
     const cleared = await clearAllLocalData();
     setDeleting(false);
     if (cleared) {
+      update({ rememberedSessionId: null });
       setDeleteOpen(false);
     }
   };
@@ -1150,7 +1157,7 @@ function PrivacySettings() {
 
       <SettingsCard
         title="Custom redaction & exclusions"
-        description="Applied to new captures in the SDK (via capture policy) and in the Rust engine before SQLite/export."
+        description="Applied to new SDK captures via capture policy; logs and network events are also re-checked in the Rust engine before SQLite/export."
       >
         <div className="flex flex-col">
           <RuleListEditor
@@ -1426,9 +1433,9 @@ function AboutSettings() {
           fields={LICENSE_ITEMS.map(([name, license]) => ({ label: name, value: license }))}
         />
         <p className="mt-2 text-[11px] leading-4 text-muted">
-          Full license texts are distributed with the MIT license in this repository and in the
-          dependency notices generated in docs/licenses.md. No GPL/AGPL runtime dependencies are
-          included.
+          A dependency license summary is maintained in docs/licenses.md and the repository MIT
+          license is distributed with this project. Full third-party notices should be generated
+          before public binary distribution. No GPL/AGPL runtime dependencies are included.
         </p>
       </SettingsCard>
 

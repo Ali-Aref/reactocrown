@@ -79,6 +79,16 @@ export const MAX_EXCLUDED_ENDPOINT_CHARS = 256;
 export const PREFERENCES_STORAGE_KEY = "reactocrown.preferences.v1";
 export const THEME_CACHE_KEY = "reactocrown.theme-cache.v1";
 
+function clonePreferences(preferences: AppPreferences): AppPreferences {
+  return {
+    ...preferences,
+    redactionFields: [...preferences.redactionFields],
+    redactionHeaders: [...preferences.redactionHeaders],
+    redactionQueryParams: [...preferences.redactionQueryParams],
+    excludedEndpoints: [...preferences.excludedEndpoints],
+  };
+}
+
 export const DEFAULT_PREFERENCES: AppPreferences = {
   schemaVersion: PREFERENCES_SCHEMA_VERSION,
   theme: "dark",
@@ -225,11 +235,11 @@ function parseShortcut<T extends string>(value: unknown, allowed: readonly T[], 
  */
 export function normalizePreferences(input: unknown): AppPreferences {
   if (!isRecord(input)) {
-    return { ...DEFAULT_PREFERENCES };
+    return clonePreferences(DEFAULT_PREFERENCES);
   }
 
   if (typeof input.schemaVersion === "number" && input.schemaVersion > PREFERENCES_SCHEMA_VERSION) {
-    return { ...DEFAULT_PREFERENCES };
+    return clonePreferences(DEFAULT_PREFERENCES);
   }
 
   const port =

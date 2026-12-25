@@ -112,9 +112,11 @@ revoked. Re-authorize it in ReactoCrown." }` until
 - **LAN mode** — not implemented. No insecure LAN fallback exists and LAN
   controls are not shown. Physical devices use ADB reverse to loopback.
 - **Local data deletion** — `clear_all_local_data` refuses while devices are
-  connected, then deletes all sessions (cascading every feature table) and local
-  device aliases from SQLite. Preferences and the in-memory pairing credential
-  remain. UI copy states deletion is not a forensic erasure guarantee.
+  connected, then deletes all sessions (cascading every feature table), local
+  device aliases, application/device metadata rows and disconnected in-memory
+  device history. Preferences and the in-memory pairing credential remain, and
+  the remembered-session pointer is cleared. UI copy states deletion is not a
+  forensic erasure guarantee.
 
 ## Settings UI
 

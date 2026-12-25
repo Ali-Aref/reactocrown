@@ -268,11 +268,13 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
   if (typeof config.token !== "string") {
     throw new Error("ReactoCrown requires a pairing credential.");
   }
+  const toRedactionList = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
   const baseRedaction = {
-    fields: [...(config.redaction?.fields ?? [])],
-    headers: [...(config.redaction?.headers ?? [])],
-    queryParams: [...(config.redaction?.queryParams ?? [])],
-    secrets: [...(config.redaction?.secrets ?? []), config.token].filter(
+    fields: toRedactionList(config.redaction?.fields),
+    headers: toRedactionList(config.redaction?.headers),
+    queryParams: toRedactionList(config.redaction?.queryParams),
+    secrets: [...toRedactionList(config.redaction?.secrets), config.token].filter(
       (secret) => secret.length > 0,
     ),
   };

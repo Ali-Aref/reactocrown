@@ -114,10 +114,21 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
   if (option === undefined || option === false) {
     return { enabled: false, config: defaults };
   }
-  const requested = option === true ? {} : option;
+  const requested: NetworkCaptureConfig =
+    option === true || typeof option !== "object" || option === null ? {} : option;
   if (requested.enabled === false) {
     return { enabled: false, config: defaults };
   }
+  const excludedEndpoints = Array.isArray(requested.excludedEndpoints)
+    ? Array.from(
+        new Set(
+          requested.excludedEndpoints
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0 && item.length <= 256),
+        ),
+      ).slice(0, 32)
+    : [];
   return {
     enabled: true,
     config: {
@@ -145,11 +156,7 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
         32,
         2048,
       ),
-      excludedEndpoints: (requested.excludedEndpoints ?? [])
-        .filter((item): item is string => typeof item === "string")
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0 && item.length <= 256)
-        .slice(0, 32),
+      excludedEndpoints,
     },
   };
 }

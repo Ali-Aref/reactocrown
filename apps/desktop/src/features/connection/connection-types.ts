@@ -81,6 +81,8 @@ export interface ClearAllLocalDataResult {
   deletedLogs: number;
   deletedNetworkRequests: number;
   deletedDeviceAliases: number;
+  deletedApplications: number;
+  deletedDevices: number;
   clearedAtMs: number;
 }
 

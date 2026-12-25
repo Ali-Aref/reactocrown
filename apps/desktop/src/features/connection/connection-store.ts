@@ -329,7 +329,7 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
       const result = await invokeClearAllLocalData();
       pushToast({
         title: "Local captured data deleted",
-        description: `Removed ${result.deletedSessions} session(s), ${result.deletedLogs} log(s), ${result.deletedNetworkRequests} request(s) and ${result.deletedDeviceAliases} alias(es). Local SQLite deletion is not a forensic erasure guarantee.`,
+        description: `Removed ${result.deletedSessions} session(s), ${result.deletedLogs} log(s), ${result.deletedNetworkRequests} request(s), ${result.deletedApplications} application record(s), ${result.deletedDevices} device record(s) and ${result.deletedDeviceAliases} alias(es). Local SQLite deletion is not a forensic erasure guarantee.`,
         variant: "success",
       });
       return true;

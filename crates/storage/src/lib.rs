@@ -769,6 +769,8 @@ pub struct ClearAllDataResult {
     pub deleted_logs: u64,
     pub deleted_network_requests: u64,
     pub deleted_device_aliases: u64,
+    pub deleted_applications: u64,
+    pub deleted_devices: u64,
     pub cleared_at_ms: u64,
 }
 
@@ -3040,11 +3042,29 @@ fn worker_loop(
                     let deleted_device_aliases: i64 = connection
                         .query_row("SELECT COUNT(*) FROM device_aliases", [], |row| row.get(0))
                         .unwrap_or(0);
-                    connection
+                    let deleted_applications: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM applications", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    let deleted_devices: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM devices", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    let transaction = connection
+                        .transaction()
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    transaction
                         .execute("DELETE FROM sessions", [])
                         .map_err(|_| StorageError::WriteFailed)?;
-                    connection
+                    transaction
                         .execute("DELETE FROM device_aliases", [])
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    transaction
+                        .execute("DELETE FROM applications", [])
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    transaction
+                        .execute("DELETE FROM devices", [])
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    transaction
+                        .commit()
                         .map_err(|_| StorageError::WriteFailed)?;
                     session_counts.clear();
                     total_count = 0;
@@ -3055,6 +3075,8 @@ fn worker_loop(
                         deleted_logs: deleted_logs.max(0) as u64,
                         deleted_network_requests: deleted_network_requests.max(0) as u64,
                         deleted_device_aliases: deleted_device_aliases.max(0) as u64,
+                        deleted_applications: deleted_applications.max(0) as u64,
+                        deleted_devices: deleted_devices.max(0) as u64,
                         cleared_at_ms: now_ms(),
                     })
                 })();

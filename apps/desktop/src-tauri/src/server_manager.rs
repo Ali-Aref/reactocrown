@@ -825,27 +825,6 @@ impl ServerManager {
     /// remote policy (the policy message only narrows or adds redaction).
     pub async fn apply_preferences(&self, preferences: &AppPreferences) -> Result<(), String> {
         let normalized = preferences.clone().normalized();
-        self.core.set_pairing_ttl(Duration::from_secs(
-            u64::from(normalized.pairing_ttl_minutes) * 60,
-        ));
-        self.core.set_redaction_policy(RedactionPolicy {
-            fields: normalized.redaction_fields.clone(),
-            headers: normalized.redaction_headers.clone(),
-            query_params: normalized.redaction_query_params.clone(),
-            excluded_endpoints: normalized.excluded_endpoints.clone(),
-        });
-        let capture_policy = CapturePolicyPayload {
-            max_message_chars: normalized.max_message_chars as u64,
-            max_queue_events: normalized.sdk_max_queue_events as u64,
-            max_payload_bytes: (normalized.max_payload_kb as u64) * 1024,
-            redaction_fields: normalized.redaction_fields.clone(),
-            redaction_headers: normalized.redaction_headers.clone(),
-            redaction_query_params: normalized.redaction_query_params.clone(),
-            excluded_endpoints: normalized.excluded_endpoints.clone(),
-            allow_network_bodies: normalized.allow_network_body_capture,
-        };
-        self.core.set_capture_policy(capture_policy.clone());
-
         let config = StorageConfig {
             max_logs_per_session: normalized.max_logs_per_session,
             max_total_logs: normalized
@@ -869,6 +848,8 @@ impl ServerManager {
             max_import_bytes: normalized.max_import_mb.saturating_mul(1024 * 1024),
             ..StorageConfig::default()
         };
+        // Apply the fallible storage update first so a failure leaves the rest
+        // of the runtime policy untouched instead of partially applying rules.
         let updated = if let Some(storage) = &self.storage {
             storage
                 .update_config(config)
@@ -877,7 +858,27 @@ impl ServerManager {
         } else {
             config
         };
+        let capture_policy = CapturePolicyPayload {
+            max_message_chars: normalized.max_message_chars as u64,
+            max_queue_events: normalized.sdk_max_queue_events as u64,
+            max_payload_bytes: (normalized.max_payload_kb as u64) * 1024,
+            redaction_fields: normalized.redaction_fields.clone(),
+            redaction_headers: normalized.redaction_headers.clone(),
+            redaction_query_params: normalized.redaction_query_params.clone(),
+            excluded_endpoints: normalized.excluded_endpoints.clone(),
+            allow_network_bodies: normalized.allow_network_body_capture,
+        };
         self.core.set_storage_config(updated);
+        self.core.set_pairing_ttl(Duration::from_secs(
+            u64::from(normalized.pairing_ttl_minutes) * 60,
+        ));
+        self.core.set_redaction_policy(RedactionPolicy {
+            fields: normalized.redaction_fields.clone(),
+            headers: normalized.redaction_headers.clone(),
+            query_params: normalized.redaction_query_params.clone(),
+            excluded_endpoints: normalized.excluded_endpoints.clone(),
+        });
+        self.core.set_capture_policy(capture_policy.clone());
         let runtime = self.runtime.lock().await;
         if let Some(running) = &runtime.running {
             running.control.broadcast_capture_policy(capture_policy);
@@ -891,10 +892,13 @@ impl ServerManager {
 
     pub async fn revoke_device_identity(&self, identity_key: &str) -> Result<ServerStatus, String> {
         let key = identity_key.trim();
-        if key.is_empty() || key.chars().count() > 256 {
+        if key.is_empty() || key.chars().count() > 256 || key.chars().any(char::is_control) {
             return Err("Invalid device identity.".to_string());
         }
-        let sessions = self.core.revoke_identity(key);
+        let sessions = self
+            .core
+            .revoke_identity(key)
+            .map_err(|error| error.to_string())?;
         let runtime = self.runtime.lock().await;
         if let Some(running) = &runtime.running {
             for session_id in &sessions {
@@ -914,7 +918,7 @@ impl ServerManager {
         identity_key: &str,
     ) -> Result<ServerStatus, String> {
         let key = identity_key.trim();
-        if key.is_empty() || key.chars().count() > 256 {
+        if key.is_empty() || key.chars().count() > 256 || key.chars().any(char::is_control) {
             return Err("Invalid device identity.".to_string());
         }
         self.core.restore_identity(key);
@@ -937,6 +941,7 @@ impl ServerManager {
         if let Ok(mut aliases) = self.aliases.lock() {
             aliases.clear();
         }
+        self.core.clear_disconnected_devices();
         self.notify_status();
         Ok(result)
     }
