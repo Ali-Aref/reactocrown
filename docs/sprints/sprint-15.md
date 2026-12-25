@@ -16,6 +16,11 @@
 - **Desktop copy:** the omitted-body explanation and Settings capture-policy
   description reflect default-on bounded body capture; legacy stored
   `capture_disabled` rows explain how to re-enable capture.
+- **Streaming previews:** `text/event-stream` and unknown-length response bodies
+  are read from the response clone up to the byte cap with a 1.5 s read timeout
+  (flagged truncated when timed out) instead of being skipped immediately; the
+  original app stream is never consumed. Binary/unsupported bodies remain
+  flagged.
 - **Payload inspection UI:** Request Detail Payload and Response tabs show the
   full captured body in JSON or raw view, add Copy request payload / Copy
   response payload actions, and provide in-payload search that highlights all
@@ -29,6 +34,6 @@
 ## Verification
 
 - `pnpm check` — pass.
-- `pnpm test` — pass (desktop UI 30 files / 165 tests, SDK 16 files / 97 tests,
+- `pnpm test` — pass (desktop UI 30 files / 165 tests, SDK 16 files / 98 tests,
   Rust workspace tests).
 - `pnpm build:web` — pass.

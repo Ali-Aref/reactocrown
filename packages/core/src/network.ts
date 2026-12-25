@@ -35,6 +35,7 @@ const MAX_HEADER_BUDGET_BYTES = 8 * 1024;
 const MAX_ERROR_CHARS = 512;
 const MAX_STATUS_TEXT_CHARS = 128;
 const MAX_TIMING_MS = 3_600_000;
+const STREAMING_BODY_READ_TIMEOUT_MS = 1_500;
 
 export interface ResolvedNetworkCaptureConfig {
   fetch: boolean;
@@ -630,6 +631,33 @@ interface ResponseBodyRead {
   omitted?: NetworkBodyOmittedReason;
 }
 
+interface StreamReader {
+  read: () => Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel: () => Promise<void>;
+}
+
+async function readStreamChunk(
+  reader: StreamReader,
+  timeoutMs: number | null,
+): Promise<{ done: boolean; value?: Uint8Array } | { timedOut: true }> {
+  if (timeoutMs === null) {
+    return reader.read();
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function readBoundedResponseText(
   response: Response,
   maxBytes: number,
@@ -648,15 +676,11 @@ async function readBoundedResponseText(
     return { omitted: "unsupported" };
   }
   const contentType = clone.headers?.get?.("content-type")?.toLowerCase() ?? "";
-  if (contentType.includes("text/event-stream")) {
-    return { omitted: "streaming" };
-  }
+  const isEventStream = contentType.includes("text/event-stream");
+  const timeoutMs = isEventStream || contentLength === null ? STREAMING_BODY_READ_TIMEOUT_MS : null;
   const body = clone.body as
     | {
-        getReader?: () => {
-          read: () => Promise<{ done: boolean; value?: Uint8Array }>;
-          cancel: () => Promise<void>;
-        };
+        getReader?: () => StreamReader;
       }
     | null
     | undefined;
@@ -667,7 +691,18 @@ async function readBoundedResponseText(
       let total = 0;
       let truncated = false;
       while (total <= maxBytes) {
-        const { done, value } = await reader.read();
+        const read =
+          timeoutMs === null ? await reader.read() : await readStreamChunk(reader, timeoutMs);
+        if ("timedOut" in read) {
+          truncated = true;
+          try {
+            await reader.cancel();
+          } catch {
+            // The app still owns the original response stream.
+          }
+          break;
+        }
+        const { done, value } = read;
         if (done) {
           break;
         }
@@ -710,18 +745,50 @@ async function readBoundedResponseText(
       return { omitted: "read_error" };
     }
   }
-  if (typeof clone.text === "function" && contentLength !== null) {
+  if (typeof clone.text === "function") {
     try {
-      const text = await clone.text();
-      const size = stringByteLength(text);
-      if (size > maxBytes) {
-        return {
-          text: truncateStringToBytes(text, maxBytes),
-          bytesRead: size,
-          truncated: true,
-        };
+      const textPromise = clone.text();
+      if (timeoutMs === null) {
+        const text = await textPromise;
+        const size = stringByteLength(text);
+        if (size > maxBytes) {
+          return {
+            text: truncateStringToBytes(text, maxBytes),
+            bytesRead: size,
+            truncated: true,
+          };
+        }
+        return { text, bytesRead: size, truncated: false };
       }
-      return { text, bytesRead: size, truncated: false };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+      });
+      try {
+        const text = await Promise.race([textPromise, deadline]);
+        if (text === null) {
+          const cancelable = clone.body as { cancel?: () => Promise<void> } | null | undefined;
+          try {
+            await cancelable?.cancel?.();
+          } catch {
+            // The app still owns the original response stream.
+          }
+          return { omitted: "streaming" };
+        }
+        const size = stringByteLength(text);
+        if (size > maxBytes) {
+          return {
+            text: truncateStringToBytes(text, maxBytes),
+            bytesRead: size,
+            truncated: true,
+          };
+        }
+        return { text, bytesRead: size, truncated: false };
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      }
     } catch {
       return { omitted: "read_error" };
     }

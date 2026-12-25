@@ -86,13 +86,14 @@ No Reactotron message, field or compatibility mode exists.
   typed arrays and streams are skipped with explicit omitted reasons because
   reading arbitrary/streaming bodies in full is avoided.
 - Response body capture: uses `Response.clone()` when body capture is enabled
-  (default). It skips reading if Content-Length exceeds the cap, if the content
-  type is streaming, or if no bounded reader exists with unknown length. When a
-  cloned body stream is available it reads at most the configured byte cap and
-  cancels the clone reader; the original app response stream is never consumed.
-  Text is parsed as JSON when bounded and safe, otherwise kept as raw text.
-  XHR text/JSON responses already loaded by the app are bounded and flagged when
-  truncated; binary/blob/document response types are marked unsupported.
+  (default). It skips reading if Content-Length exceeds the cap. When a cloned
+  body stream is available it reads at most the configured byte cap and cancels
+  the clone reader; unknown-length/EventSource streams use a 1.5 s read timeout
+  and flag the preview truncated rather than waiting forever. The original app
+  response stream is never consumed. Text is parsed as JSON when bounded and
+  safe, otherwise kept as raw text. XHR text/JSON responses already loaded by
+  the app are bounded and flagged when truncated; binary/blob/document response
+  types are marked unsupported.
 - Fetch/XHR rejections map to `network.failure` (timeout flag only when actually
   timeout-like), abort-like rejections and XHR `abort` map to `network.cancel`.
   Errors are sanitized and bounded. Duration is measured from call/send to
@@ -107,8 +108,8 @@ No Reactotron message, field or compatibility mode exists.
   best-effort pattern/key redaction, not a guarantee for every secret shape.
 - Coverage limits: native networking modules, Axios through non-XHR custom
   adapters or native transports not backed by global fetch/XHR, binaries,
-  streams skipped above, and requests made before connect/after disconnect are
-  not captured. No automatic replay exists.
+  streams that yield no data before the read timeout, and requests made before
+  connect/after disconnect are not captured in full. No automatic replay exists.
 
 ## Local fixture HTTP API (`pnpm dev:fixtures`)
 

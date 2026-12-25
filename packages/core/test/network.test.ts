@@ -319,6 +319,37 @@ describe("@reactocrown/core network capture", () => {
     client.disconnect();
   });
 
+  it("captures a bounded text/event-stream response without consuming the app response", async () => {
+    const streamBody =
+      'data: {"chunk":1,"synthetic":true}\n\ndata: {"chunk":2,"synthetic":true}\n\n';
+    const originalResponse = new Response(streamBody, {
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+    });
+    const fakeFetch = vi.fn(async () => originalResponse);
+    globalThis.fetch = fakeFetch as unknown as typeof fetch;
+
+    const { client, transport } = await connectClient(
+      baseConfig({
+        networkCapture: { enabled: true, maxResponseBodyBytes: 256 },
+      }),
+    );
+
+    const returned = await globalThis.fetch("http://127.0.0.1:7070/v1/stream");
+    expect(returned).toBe(originalResponse);
+    expect(await returned.text()).toBe(streamBody);
+    await flushMicrotasks();
+    await client.flush();
+
+    const completes = networkEvents(transport.sent, "network.complete");
+    expect(completes).toHaveLength(1);
+    const payload = completes[0]!.payload as Record<string, unknown>;
+    expect(payload.responseBodyOmitted).toBeUndefined();
+    expect(payload.responseBody).toMatchObject({ value: streamBody });
+    expect(payload.responseSizeBytes).toBe(streamBody.length);
+    client.disconnect();
+  });
+
   it("maps fetch failures and aborts to correlated failure/cancel events", async () => {
     const abortError = Object.assign(new Error("The operation was aborted"), {
       name: "AbortError",
