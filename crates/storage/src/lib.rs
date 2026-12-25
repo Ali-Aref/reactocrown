@@ -20,6 +20,7 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
+mod command;
 mod navigation;
 mod network;
 mod overview;
@@ -28,6 +29,14 @@ mod redaction;
 mod state;
 mod storage_inspector;
 
+use command::{
+    apply_command_executions, apply_command_registries, get_command_registry, list_command_history,
+};
+pub use command::{
+    sanitize_captured_command_registry, sanitize_command_execution, CapturedCommandRegistry,
+    CommandExecutionRecord, CommandRegistryRecord, DEFAULT_MAX_COMMAND_HISTORY,
+    MAX_COMMAND_HISTORY_CEILING,
+};
 use navigation::{
     apply_navigation_events, get_navigation_integration, get_navigation_state,
     list_navigation_history,
@@ -155,6 +164,7 @@ pub struct StorageConfig {
     pub max_navigation_routes: usize,
     pub max_navigation_history: usize,
     pub max_navigation_param_bytes: usize,
+    pub max_command_history: usize,
 }
 
 impl Default for StorageConfig {
@@ -185,6 +195,7 @@ impl Default for StorageConfig {
             max_navigation_routes: DEFAULT_MAX_NAVIGATION_ROUTES,
             max_navigation_history: DEFAULT_MAX_NAVIGATION_HISTORY,
             max_navigation_param_bytes: DEFAULT_MAX_NAVIGATION_PARAM_BYTES,
+            max_command_history: DEFAULT_MAX_COMMAND_HISTORY,
         }
     }
 }
@@ -224,6 +235,9 @@ impl StorageConfig {
         self.max_navigation_param_bytes = self
             .max_navigation_param_bytes
             .clamp(256, MAX_NAVIGATION_PARAM_BYTES_CEILING);
+        self.max_command_history = self
+            .max_command_history
+            .clamp(1, MAX_COMMAND_HISTORY_CEILING);
         self
     }
 }
@@ -494,6 +508,18 @@ enum Command {
         limit: Option<u32>,
         offset: Option<u32>,
         reply: oneshot::Sender<Result<Vec<NavigationHistoryEntry>, StorageError>>,
+    },
+    InsertCommandRegistries(Vec<CapturedCommandRegistry>),
+    InsertCommandExecutions(Vec<CommandExecutionRecord>),
+    GetCommandRegistry {
+        session_id: String,
+        reply: oneshot::Sender<Result<Option<CommandRegistryRecord>, StorageError>>,
+    },
+    ListCommandHistory {
+        session_id: String,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        reply: oneshot::Sender<Result<Vec<CommandExecutionRecord>, StorageError>>,
     },
     GetQueryIntegration {
         session_id: String,
@@ -1137,6 +1163,55 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 8 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE command_registries (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                registry_revision INTEGER NOT NULL DEFAULT 1,
+                truncated INTEGER NOT NULL DEFAULT 0,
+                captured_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE command_descriptors (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                command_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                parameters_json TEXT NOT NULL DEFAULT '[]',
+                destructive INTEGER NOT NULL DEFAULT 0,
+                mutating INTEGER NOT NULL DEFAULT 0,
+                shortcut TEXT,
+                ordinal INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, command_id)
+            );
+            CREATE INDEX command_descriptors_session_idx
+                ON command_descriptors(session_id, ordinal);
+            CREATE TABLE command_executions (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                request_id TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                command_name TEXT NOT NULL DEFAULT '',
+                params_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL,
+                result_json TEXT,
+                result_truncated INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                duration_ms INTEGER,
+                started_at_ms INTEGER NOT NULL,
+                executed_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, request_id)
+            );
+            CREATE INDEX command_executions_session_idx
+                ON command_executions(session_id, executed_at_ms DESC, request_id DESC);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![8_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1520,6 +1595,47 @@ impl Storage {
     ) -> Result<Vec<NavigationHistoryEntry>, StorageError> {
         let session_id = session_id.to_string();
         self.request(|reply| Command::ListNavigationHistory {
+            session_id,
+            limit,
+            offset,
+            reply,
+        })
+        .await
+    }
+
+    pub fn insert_command_registries(&self, registries: Vec<CapturedCommandRegistry>) {
+        if registries.is_empty() {
+            return;
+        }
+        let dropped = registries.len() as u64;
+        self.enqueue(Command::InsertCommandRegistries(registries), dropped);
+    }
+
+    pub fn insert_command_executions(&self, executions: Vec<CommandExecutionRecord>) {
+        if executions.is_empty() {
+            return;
+        }
+        let dropped = executions.len() as u64;
+        self.enqueue(Command::InsertCommandExecutions(executions), dropped);
+    }
+
+    pub async fn get_command_registry(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CommandRegistryRecord>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::GetCommandRegistry { session_id, reply })
+            .await
+    }
+
+    pub async fn list_command_history(
+        &self,
+        session_id: &str,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<CommandExecutionRecord>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ListCommandHistory {
             session_id,
             limit,
             offset,
@@ -2084,6 +2200,69 @@ fn worker_loop(
                 reply,
             } => {
                 let _ = reply.send(list_navigation_history(
+                    &connection,
+                    &session_id,
+                    limit,
+                    offset,
+                ));
+            }
+            Command::InsertCommandRegistries(registries) => {
+                let sanitized: Vec<CapturedCommandRegistry> = registries
+                    .into_iter()
+                    .map(|mut registry| {
+                        sanitize_captured_command_registry(&mut registry, &config, &[]);
+                        registry
+                    })
+                    .collect();
+                match apply_command_registries(&mut connection, &config, sanitized) {
+                    Ok(applied) => {
+                        if applied > 0 {
+                            record_worker_success(&health, 1, 0);
+                        }
+                    }
+                    Err(_) => {
+                        record_worker_error(
+                            &health,
+                            "Local command inspector could not save registered commands.",
+                            1,
+                        );
+                    }
+                }
+            }
+            Command::InsertCommandExecutions(executions) => {
+                let sanitized: Vec<CommandExecutionRecord> = executions
+                    .into_iter()
+                    .map(|mut execution| {
+                        sanitize_command_execution(&mut execution, &[]);
+                        execution
+                    })
+                    .collect();
+                let count = sanitized.len() as u64;
+                match apply_command_executions(&mut connection, &config, sanitized) {
+                    Ok(applied) => {
+                        if applied > 0 {
+                            record_worker_success(&health, 1, 0);
+                        }
+                    }
+                    Err(_) => {
+                        record_worker_error(
+                            &health,
+                            "Local command inspector could not save command execution history.",
+                            count,
+                        );
+                    }
+                }
+            }
+            Command::GetCommandRegistry { session_id, reply } => {
+                let _ = reply.send(get_command_registry(&connection, &session_id));
+            }
+            Command::ListCommandHistory {
+                session_id,
+                limit,
+                offset,
+                reply,
+            } => {
+                let _ = reply.send(list_command_history(
                     &connection,
                     &session_id,
                     limit,
@@ -5134,7 +5313,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_seven_creates_storage_query_and_navigation_tables_and_preserves_prior_tables() {
+    fn migrations_create_storage_query_navigation_and_command_tables_and_preserve_prior_tables() {
         let mut connection = Connection::open_in_memory().expect("open");
         run_migrations(&mut connection).expect("migrations");
         let version: i64 = connection
@@ -5142,7 +5321,7 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         for expected in [
             "device_aliases",
             "state_stores",
@@ -5156,6 +5335,9 @@ mod tests {
             "navigation_states",
             "navigation_nodes",
             "navigation_history",
+            "command_registries",
+            "command_descriptors",
+            "command_executions",
         ] {
             let table: Option<String> = connection
                 .query_row(

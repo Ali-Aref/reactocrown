@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "control.command_request",
+  "id": "cmd-req-bad2",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "cmd-req-bad2",
+    "commandId": "demo.toggleFlag",
+    "params": {
+      "bad name": "x"
+    }
+  }
+}

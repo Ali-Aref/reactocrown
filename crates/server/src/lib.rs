@@ -20,14 +20,14 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use reactocrown_core::{now_ms, Core};
+use reactocrown_core::{now_ms, CommandExecutionInput, Core};
 use reactocrown_protocol::{
-    parse_client_message, AckPayload, Capability, ClientMessage, QueryAction, QueryOperation,
-    QueryRequestPayload, QueryResponsePayload, RejectionCode, ServerInfo, ServerMessage,
-    StateEditResultPayload, StateResyncPayload, StorageOperation, StorageRequestPayload,
-    StorageResponsePayload, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS,
-    DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS, MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    parse_client_message, AckPayload, Capability, ClientMessage, CommandRequestPayload,
+    CommandResponsePayload, QueryAction, QueryOperation, QueryRequestPayload, QueryResponsePayload,
+    RejectionCode, ServerInfo, ServerMessage, StateEditResultPayload, StateResyncPayload,
+    StorageOperation, StorageRequestPayload, StorageResponsePayload, WelcomePayload,
+    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS,
+    MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -472,6 +472,133 @@ impl PendingQueryRequests {
     }
 }
 
+const MAX_PENDING_COMMAND_REQUESTS: usize = 16;
+
+struct PendingCommandRequest {
+    session_id: String,
+    command_id: String,
+    command_name: String,
+    params: serde_json::Value,
+    started_at_ms: u64,
+    reply: Option<oneshot::Sender<CommandResponsePayload>>,
+}
+
+#[derive(Default)]
+struct PendingCommandRequests {
+    requests: Mutex<HashMap<String, PendingCommandRequest>>,
+}
+
+impl PendingCommandRequests {
+    #[allow(clippy::too_many_arguments)]
+    fn insert(
+        &self,
+        request_id: String,
+        session_id: String,
+        command_id: String,
+        command_name: String,
+        params: serde_json::Value,
+        started_at_ms: u64,
+        reply: oneshot::Sender<CommandResponsePayload>,
+    ) -> bool {
+        let mut requests = self.requests.lock().expect("pending command requests lock");
+        if requests.len() >= MAX_PENDING_COMMAND_REQUESTS {
+            return false;
+        }
+        requests.insert(
+            request_id,
+            PendingCommandRequest {
+                session_id,
+                command_id,
+                command_name,
+                params,
+                started_at_ms,
+                reply: Some(reply),
+            },
+        );
+        true
+    }
+
+    fn remove(&self, request_id: &str) -> Option<oneshot::Sender<CommandResponsePayload>> {
+        self.requests
+            .lock()
+            .expect("pending command requests lock")
+            .remove(request_id)
+            .and_then(|entry| entry.reply)
+    }
+
+    fn resolve(&self, payload: &CommandResponsePayload, core: &Core) -> bool {
+        let removed = {
+            let mut requests = self.requests.lock().expect("pending command requests lock");
+            match requests.get(&payload.request_id) {
+                Some(entry) if entry.command_id == payload.command_id => {
+                    requests.remove(&payload.request_id)
+                }
+                _ => None,
+            }
+        };
+        let Some(mut entry) = removed else {
+            return false;
+        };
+        let Some(reply) = entry.reply.take() else {
+            return false;
+        };
+        let executed_at_ms = now_ms();
+        let duration_ms = payload
+            .duration_ms
+            .or_else(|| Some(executed_at_ms.saturating_sub(entry.started_at_ms)));
+        core.record_command_execution(CommandExecutionInput {
+            session_id: entry.session_id,
+            request_id: payload.request_id.clone(),
+            command_id: entry.command_id,
+            command_name: entry.command_name,
+            params: entry.params,
+            status: if payload.ok { "success" } else { "error" }.to_string(),
+            result: payload.result.clone(),
+            result_truncated: payload.result_truncated.unwrap_or(false),
+            error: payload.error.clone(),
+            duration_ms,
+            started_at_ms: entry.started_at_ms,
+            executed_at_ms,
+        });
+        reply.send(payload.clone()).is_ok()
+    }
+
+    fn fail_session(&self, session_id: &str, core: &Core) {
+        let failed: Vec<(String, PendingCommandRequest)> = {
+            let mut requests = self.requests.lock().expect("pending command requests lock");
+            let ids: Vec<String> = requests
+                .iter()
+                .filter(|(_, entry)| entry.session_id == session_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| requests.remove(&id).map(|entry| (id, entry)))
+                .collect()
+        };
+        let executed_at_ms = now_ms();
+        for (request_id, entry) in failed {
+            core.record_command_execution(CommandExecutionInput {
+                session_id: entry.session_id,
+                request_id,
+                command_id: entry.command_id,
+                command_name: entry.command_name,
+                params: entry.params,
+                status: "unknown".to_string(),
+                result: None,
+                result_truncated: false,
+                error: Some(
+                    "Device disconnected before a command result was received. Outcome unknown."
+                        .to_string(),
+                ),
+                duration_ms: Some(executed_at_ms.saturating_sub(entry.started_at_ms)),
+                started_at_ms: entry.started_at_ms,
+                executed_at_ms,
+            });
+            drop(entry.reply);
+        }
+    }
+}
+
 struct AppState {
     core: Arc<Core>,
     config: Arc<ServerConfig>,
@@ -481,6 +608,7 @@ struct AppState {
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
     pending_query: Arc<PendingQueryRequests>,
+    pending_commands: Arc<PendingCommandRequests>,
     cancel: CancellationToken,
 }
 
@@ -494,16 +622,22 @@ pub enum ServerActionError {
     Timeout,
     #[error("The device response was lost.")]
     ResponseLost,
+    #[error("The command is not registered by the connected application.")]
+    CommandNotRegistered,
+    #[error("The command request identifier was already pending.")]
+    DuplicateRequest,
 }
 
 /// Control surface retained by the desktop runtime to disconnect one device
 /// or stop the whole server.
 #[derive(Clone)]
 pub struct ServerControl {
+    core: Arc<Core>,
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
     pending_query: Arc<PendingQueryRequests>,
+    pending_commands: Arc<PendingCommandRequests>,
     cancel: CancellationToken,
 }
 
@@ -635,6 +769,81 @@ impl ServerControl {
         }
     }
 
+    /// Sends one explicitly registered custom command to a connected session
+    /// and waits for the correlated response. Requests are never retried; a
+    /// timeout leaves the outcome unknown.
+    pub async fn request_command(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        command_name: &str,
+        params: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<CommandResponsePayload, ServerActionError> {
+        if !self.registry.contains(session_id) {
+            return Err(ServerActionError::NotConnected);
+        }
+        if !self.core.is_command_registered(session_id, command_id) {
+            return Err(ServerActionError::CommandNotRegistered);
+        }
+        let request_id = new_message_id("cmd");
+        let started_at_ms = now_ms();
+        let (reply, receiver) = oneshot::channel();
+        if !self.pending_commands.insert(
+            request_id.clone(),
+            session_id.to_string(),
+            command_id.to_string(),
+            command_name.to_string(),
+            params.clone(),
+            started_at_ms,
+            reply,
+        ) {
+            return Err(ServerActionError::DuplicateRequest);
+        }
+        let message = ServerMessage::command_request(
+            request_id.clone(),
+            started_at_ms,
+            CommandRequestPayload {
+                request_id: request_id.clone(),
+                command_id: command_id.to_string(),
+                params: params.clone(),
+            },
+        );
+        if !self.registry.send(session_id, message) {
+            let _ = self.pending_commands.remove(&request_id);
+            return Err(ServerActionError::NotConnected);
+        }
+        match tokio::time::timeout(timeout, receiver).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => {
+                let _ = self.pending_commands.remove(&request_id);
+                Err(ServerActionError::ResponseLost)
+            }
+            Err(_) => {
+                let _ = self.pending_commands.remove(&request_id);
+                let executed_at_ms = now_ms();
+                self.core.record_command_execution(CommandExecutionInput {
+                    session_id: session_id.to_string(),
+                    request_id,
+                    command_id: command_id.to_string(),
+                    command_name: command_name.to_string(),
+                    params,
+                    status: "timeout".to_string(),
+                    result: None,
+                    result_truncated: false,
+                    error: Some(
+                        "Command timed out. The application may or may not have executed it."
+                            .to_string(),
+                    ),
+                    duration_ms: Some(executed_at_ms.saturating_sub(started_at_ms)),
+                    started_at_ms,
+                    executed_at_ms,
+                });
+                Err(ServerActionError::Timeout)
+            }
+        }
+    }
+
     /// Sends one bounded query inspection request to a connected session and
     /// waits for the correlated response. Requests are never retried.
     pub async fn request_query(
@@ -726,9 +935,10 @@ pub async fn start_server(
     let pending_actions = Arc::new(PendingStateActions::default());
     let pending_storage = Arc::new(PendingStorageRequests::default());
     let pending_query = Arc::new(PendingQueryRequests::default());
+    let pending_commands = Arc::new(PendingCommandRequests::default());
     let config = Arc::new(config);
     let state = Arc::new(AppState {
-        core,
+        core: core.clone(),
         rate_limiter: Arc::new(Mutex::new(HandshakeRateLimiter::new(
             config.handshake_rate_limit_max_failures,
             config.handshake_rate_limit_window,
@@ -739,6 +949,7 @@ pub async fn start_server(
         pending_actions: pending_actions.clone(),
         pending_storage: pending_storage.clone(),
         pending_query: pending_query.clone(),
+        pending_commands: pending_commands.clone(),
         cancel: cancel.clone(),
     });
 
@@ -760,10 +971,12 @@ pub async fn start_server(
     });
 
     let control = ServerControl {
+        core,
         registry,
         pending_actions,
         pending_storage,
         pending_query,
+        pending_commands,
         cancel: cancel.clone(),
     };
     Ok(ServerHandle {
@@ -796,6 +1009,7 @@ struct SessionGuard {
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
     pending_query: Arc<PendingQueryRequests>,
+    pending_commands: Arc<PendingCommandRequests>,
 }
 
 impl Drop for SessionGuard {
@@ -805,6 +1019,7 @@ impl Drop for SessionGuard {
             self.pending_actions.fail_session(session_id);
             self.pending_storage.fail_session(session_id);
             self.pending_query.fail_session(session_id);
+            self.pending_commands.fail_session(session_id, &self.core);
             self.core.disconnect_session(session_id);
         }
         self.connection_count.fetch_sub(1, Ordering::SeqCst);
@@ -875,6 +1090,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         pending_actions: state.pending_actions.clone(),
         pending_storage: state.pending_storage.clone(),
         pending_query: state.pending_query.clone(),
+        pending_commands: state.pending_commands.clone(),
     };
     let ip = addr.ip();
 
@@ -1225,6 +1441,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
                                     }
                                     Ok(ClientMessage::QueryResponse { payload, .. }) => {
                                         state.pending_query.resolve(payload.as_ref());
+                                    }
+                                    Ok(ClientMessage::CommandResponse { payload, .. }) => {
+                                        state.pending_commands.resolve(payload.as_ref(), &state.core);
                                     }
                                     Ok(ClientMessage::Hello { .. }) => {
                                         let message = "Duplicate handshake rejected.";

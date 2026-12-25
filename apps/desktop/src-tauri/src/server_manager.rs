@@ -13,22 +13,23 @@ use std::time::Duration;
 use reactocrown_core::Core;
 use reactocrown_core::{now_ms, ConnectingClient, DeviceSnapshot, HandshakeFailure, LogPreview};
 use reactocrown_protocol::{
-    Capability, QueryAction, QueryOperation, QueryRequestPayload, StateEditResultPayload,
-    StorageOperation, StorageRequestPayload, MAX_STATE_EDIT_TEXT_CHARS, MAX_STORAGE_KEY_CHARS,
+    Capability, CommandDescriptorPayload, CommandParameterType, QueryAction, QueryOperation,
+    QueryRequestPayload, StateEditResultPayload, StorageOperation, StorageRequestPayload,
+    MAX_COMMAND_PARAM_VALUE_CHARS, MAX_STATE_EDIT_TEXT_CHARS, MAX_STORAGE_KEY_CHARS,
     MAX_STORAGE_SEARCH_CHARS, MAX_STORAGE_WRITE_STRING_CHARS, PROTOCOL_VERSION,
 };
 use reactocrown_server::{
-    start_server as start_loopback_server, ServerConfig, ServerControl, ServerHandle,
-    ServerStartError,
+    start_server as start_loopback_server, ServerActionError, ServerConfig, ServerControl,
+    ServerHandle, ServerStartError,
 };
 use reactocrown_storage::{
-    ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
-    LogSessionSummary, MutationDetailRecord, MutationSummary, NavigationHistoryEntry,
-    NavigationIntegrationSummary, NavigationStateRecord, NetworkDetail, NetworkExportDocument,
-    NetworkPage, NetworkQuery, NetworkRequestExportDocument, QueryDetailRecord,
-    QueryIntegrationSummary, QuerySummary, SessionOverview, StateStoreDetail, StateStoreSummary,
-    Storage, StorageExportDocument, StorageHealth, StorageKeyDetail, StorageKeyPage,
-    StorageKeyQuery, StorageProviderSummary,
+    ClearLogsResult, ClearNetworkResult, CommandExecutionRecord, CommandRegistryRecord, LogDetail,
+    LogExportDocument, LogPage, LogQuery, LogSessionSummary, MutationDetailRecord, MutationSummary,
+    NavigationHistoryEntry, NavigationIntegrationSummary, NavigationStateRecord, NetworkDetail,
+    NetworkExportDocument, NetworkPage, NetworkQuery, NetworkRequestExportDocument,
+    QueryDetailRecord, QueryIntegrationSummary, QuerySummary, SessionOverview, StateStoreDetail,
+    StateStoreSummary, Storage, StorageExportDocument, StorageHealth, StorageKeyDetail,
+    StorageKeyPage, StorageKeyQuery, StorageProviderSummary,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -139,6 +140,21 @@ pub struct QueryActionResult {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandExecutionResult {
+    pub request_id: Option<String>,
+    pub command_id: String,
+    pub command_name: String,
+    pub status: String,
+    pub ok: bool,
+    pub result: Option<serde_json::Value>,
+    pub result_truncated: bool,
+    pub error: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub executed_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LiveUpdate {
     Snapshot {
@@ -165,6 +181,9 @@ pub enum LiveUpdate {
         events: u64,
     },
     Navigation {
+        events: u64,
+    },
+    Commands {
         events: u64,
     },
 }
@@ -306,6 +325,83 @@ fn require_storage_capability(core: &Core, session_id: &str) -> Result<(), Strin
 
 fn validate_query_id(query_id: &str) -> Result<(), String> {
     validate_identifier(query_id, "query")
+}
+
+fn require_commands_capability(core: &Core, session_id: &str) -> Result<(), String> {
+    if core.session_has_capability(session_id, Capability::Commands) {
+        Ok(())
+    } else {
+        Err("Command execution requires a connected commands-capable application.".to_string())
+    }
+}
+
+fn validate_command_params(
+    descriptor: &CommandDescriptorPayload,
+    params: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| "Command parameters must be an object.".to_string())?;
+    if object.len() > descriptor.parameters.len() {
+        return Err("Unknown command parameter.".to_string());
+    }
+    for key in object.keys() {
+        if !descriptor.parameters.iter().any(|item| &item.name == key) {
+            return Err(format!("Unknown command parameter \"{key}\"."));
+        }
+    }
+    let mut accepted = serde_json::Map::new();
+    for parameter in &descriptor.parameters {
+        let Some(value) = object.get(&parameter.name) else {
+            if parameter.required {
+                return Err(format!("Parameter \"{}\" is required.", parameter.label));
+            }
+            continue;
+        };
+        match parameter.parameter_type {
+            CommandParameterType::String => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| format!("Parameter \"{}\" must be text.", parameter.label))?;
+                if text.chars().count() > MAX_COMMAND_PARAM_VALUE_CHARS {
+                    return Err(format!("Parameter \"{}\" is too long.", parameter.label));
+                }
+                if parameter.required && text.trim().is_empty() {
+                    return Err(format!("Parameter \"{}\" is required.", parameter.label));
+                }
+            }
+            CommandParameterType::Number => {
+                if !value.as_f64().is_some_and(|number| number.is_finite()) {
+                    return Err(format!(
+                        "Parameter \"{}\" must be a finite number.",
+                        parameter.label
+                    ));
+                }
+            }
+            CommandParameterType::Boolean => {
+                if !value.is_boolean() {
+                    return Err(format!(
+                        "Parameter \"{}\" must be true or false.",
+                        parameter.label
+                    ));
+                }
+            }
+            CommandParameterType::Select => {
+                let text = value.as_str().ok_or_else(|| {
+                    format!("Parameter \"{}\" must be an option.", parameter.label)
+                })?;
+                let allowed = parameter.options.as_deref().unwrap_or(&[]);
+                if !allowed.iter().any(|option| option == text) {
+                    return Err(format!(
+                        "Parameter \"{}\" is not an available option.",
+                        parameter.label
+                    ));
+                }
+            }
+        }
+        accepted.insert(parameter.name.clone(), value.clone());
+    }
+    Ok(serde_json::Value::Object(accepted))
 }
 
 fn require_queries_capability(core: &Core, session_id: &str) -> Result<(), String> {
@@ -1262,6 +1358,123 @@ impl ServerManager {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn get_command_registry(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<CommandRegistryRecord>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_command_registry(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn list_command_history(
+        &self,
+        session_id: &str,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<CommandExecutionRecord>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .list_command_history(session_id, limit, offset)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn execute_command(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        params: serde_json::Value,
+        timeout_ms: Option<u64>,
+    ) -> Result<CommandExecutionResult, String> {
+        validate_session_id(session_id)?;
+        validate_identifier(command_id, "command")?;
+        require_commands_capability(&self.core, session_id)?;
+        let storage = self.require_storage()?;
+        let registry = storage
+            .get_command_registry(session_id)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "No commands are registered for this session.".to_string())?;
+        let descriptor = registry
+            .commands
+            .iter()
+            .find(|command| command.id == command_id)
+            .ok_or_else(|| {
+                "The command is not registered by the connected application.".to_string()
+            })?;
+        let accepted = validate_command_params(descriptor, &params)?;
+        let control = self.active_query_control().await?;
+        let timeout = Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(250, 30_000));
+        let started_at_ms = now_ms();
+        match control
+            .request_command(session_id, command_id, &descriptor.name, accepted, timeout)
+            .await
+        {
+            Ok(response) => {
+                let executed_at_ms = now_ms();
+                storage.flush().await.map_err(|error| error.to_string())?;
+                Ok(CommandExecutionResult {
+                    request_id: Some(response.request_id),
+                    command_id: command_id.to_string(),
+                    command_name: descriptor.name.clone(),
+                    status: if response.ok { "success" } else { "error" }.to_string(),
+                    ok: response.ok,
+                    result: response.result,
+                    result_truncated: response.result_truncated.unwrap_or(false),
+                    error: response.error,
+                    duration_ms: response
+                        .duration_ms
+                        .or(Some(executed_at_ms.saturating_sub(started_at_ms))),
+                    executed_at_ms,
+                })
+            }
+            Err(ServerActionError::Timeout) => {
+                let executed_at_ms = now_ms();
+                storage.flush().await.map_err(|error| error.to_string())?;
+                Ok(CommandExecutionResult {
+                    request_id: None,
+                    command_id: command_id.to_string(),
+                    command_name: descriptor.name.clone(),
+                    status: "timeout".to_string(),
+                    ok: false,
+                    result: None,
+                    result_truncated: false,
+                    error: Some(
+                        "Command timed out. Outcome unknown: the application may or may not have executed it."
+                            .to_string(),
+                    ),
+                    duration_ms: Some(executed_at_ms.saturating_sub(started_at_ms)),
+                    executed_at_ms,
+                })
+            }
+            Err(ServerActionError::ResponseLost) => {
+                let executed_at_ms = now_ms();
+                storage.flush().await.map_err(|error| error.to_string())?;
+                Ok(CommandExecutionResult {
+                    request_id: None,
+                    command_id: command_id.to_string(),
+                    command_name: descriptor.name.clone(),
+                    status: "unknown".to_string(),
+                    ok: false,
+                    result: None,
+                    result_truncated: false,
+                    error: Some(
+                        "Connection was lost before a result arrived. Outcome unknown: the application may or may not have executed it."
+                            .to_string(),
+                    ),
+                    duration_ms: Some(executed_at_ms.saturating_sub(started_at_ms)),
+                    executed_at_ms,
+                })
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
         let storage = self.require_storage()?;
         storage
@@ -1443,6 +1656,7 @@ impl ServerManager {
             let mut pending_storage_events: u64 = 0;
             let mut pending_query_events: u64 = 0;
             let mut pending_navigation_events: u64 = 0;
+            let mut pending_command_events: u64 = 0;
             let mut status_dirty = false;
             let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
@@ -1483,6 +1697,11 @@ impl ServerManager {
                             Ok(reactocrown_core::CoreEvent::Navigation) => {
                                 pending_navigation_events =
                                     pending_navigation_events.saturating_add(1).min(1_000_000);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::Commands) => {
+                                pending_command_events =
+                                    pending_command_events.saturating_add(1).min(1_000_000);
                                 status_dirty = true;
                             }
                             Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
@@ -1550,6 +1769,13 @@ impl ServerManager {
                             let events = pending_navigation_events;
                             pending_navigation_events = 0;
                             if channel.send(LiveUpdate::Navigation { events }).is_err() {
+                                break;
+                            }
+                        }
+                        if pending_command_events > 0 {
+                            let events = pending_command_events;
+                            pending_command_events = 0;
+                            if channel.send(LiveUpdate::Commands { events }).is_err() {
                                 break;
                             }
                         }
@@ -1909,6 +2135,39 @@ pub async fn list_navigation_history(
 ) -> Result<Vec<NavigationHistoryEntry>, String> {
     manager
         .list_navigation_history(&session_id, limit, offset)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_command_registry(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<CommandRegistryRecord>, String> {
+    manager.get_command_registry(&session_id).await
+}
+
+#[tauri::command]
+pub async fn list_command_history(
+    session_id: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<CommandExecutionRecord>, String> {
+    manager
+        .list_command_history(&session_id, limit, offset)
+        .await
+}
+
+#[tauri::command]
+pub async fn execute_command(
+    session_id: String,
+    command_id: String,
+    params: serde_json::Value,
+    timeout_ms: Option<u64>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<CommandExecutionResult, String> {
+    manager
+        .execute_command(&session_id, &command_id, params, timeout_ms)
         .await
 }
 

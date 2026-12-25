@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-cmd-badsel",
+  "timestamp": 1766500000001,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-cmd-reg-4",
+        "type": "command.registry",
+        "timestamp": 1766500000000,
+        "payload": {
+          "registryRevision": 1,
+          "capturedAtMs": 1766500000000,
+          "truncated": false,
+          "commands": [
+            {
+              "id": "demo.select",
+              "name": "Toggle demo flag",
+              "description": "Toggle a fictional development flag.",
+              "parameters": [
+                {
+                  "name": "scope",
+                  "label": "Scope",
+                  "type": "select",
+                  "required": true
+                }
+              ],
+              "destructive": false,
+              "mutating": true,
+              "shortcut": "Ctrl+Shift+T"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

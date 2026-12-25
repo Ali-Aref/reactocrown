@@ -161,6 +161,26 @@ export type NavigationNavigatorType = (typeof NAVIGATION_NAVIGATOR_TYPES)[number
 export const NAVIGATION_ACTION_KINDS = ["initial", "route_change", "back"] as const;
 export type NavigationActionKind = (typeof NAVIGATION_ACTION_KINDS)[number];
 
+export const MAX_COMMAND_REGISTRY_COMMANDS = 50;
+export const MAX_COMMAND_PARAMETERS = 16;
+export const MAX_COMMAND_ID_CHARS = 64;
+export const MAX_COMMAND_NAME_CHARS = 64;
+export const MAX_COMMAND_DESCRIPTION_CHARS = 256;
+export const MAX_COMMAND_PARAM_NAME_CHARS = 32;
+export const MAX_COMMAND_PARAM_LABEL_CHARS = 64;
+export const MAX_COMMAND_PARAM_OPTIONS = 32;
+export const MAX_COMMAND_PARAM_OPTION_CHARS = 64;
+export const MAX_COMMAND_SHORTCUT_CHARS = 32;
+export const MAX_COMMAND_PARAM_VALUE_CHARS = 1024;
+export const MAX_COMMAND_RESULT_STRING_CHARS = 4096;
+export const MAX_COMMAND_RESULT_ITEMS = 50;
+export const MAX_COMMAND_RESULT_BYTES = 16 * 1024;
+export const MAX_COMMAND_ERROR_CHARS = 256;
+export const MAX_COMMAND_DURATION_MS = 3_600_000;
+
+export const COMMAND_PARAMETER_TYPES = ["string", "number", "boolean", "select"] as const;
+export type CommandParameterType = (typeof COMMAND_PARAMETER_TYPES)[number];
+
 export const REJECTION_CODES = [
   "unauthorized",
   "unsupported_protocol",
@@ -517,6 +537,48 @@ export interface NavigationActionPayload {
   timestampMs: number;
 }
 
+export interface CommandParameterDescriptor {
+  name: string;
+  label: string;
+  type: CommandParameterType;
+  required: boolean;
+  description?: string;
+  options?: string[];
+}
+
+export interface CommandDescriptor {
+  id: string;
+  name: string;
+  description: string;
+  parameters: CommandParameterDescriptor[];
+  destructive: boolean;
+  mutating: boolean;
+  shortcut?: string;
+}
+
+export interface CommandRegistryPayload {
+  registryRevision: number;
+  capturedAtMs: number;
+  truncated: boolean;
+  commands: CommandDescriptor[];
+}
+
+export interface CommandRequestPayload {
+  requestId: string;
+  commandId: string;
+  params: Record<string, JsonValue>;
+}
+
+export interface CommandResponsePayload {
+  requestId: string;
+  commandId: string;
+  ok: boolean;
+  result?: JsonValue;
+  resultTruncated?: boolean;
+  error?: string;
+  durationMs?: number;
+}
+
 export type Event =
   | {
       id: string;
@@ -613,6 +675,12 @@ export type Event =
       type: "navigation.action";
       timestamp: number;
       payload: NavigationActionPayload;
+    }
+  | {
+      id: string;
+      type: "command.registry";
+      timestamp: number;
+      payload: CommandRegistryPayload;
     };
 
 export interface EventBatchPayload {
@@ -667,6 +735,13 @@ export type ClientMessage =
       id: string;
       timestamp: number;
       payload: QueryResponsePayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.command_response";
+      id: string;
+      timestamp: number;
+      payload: CommandResponsePayload;
     };
 
 export interface ServerInfo {
@@ -763,6 +838,13 @@ export type ServerMessage =
       id: string;
       timestamp: number;
       payload: QueryRequestPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.command_request";
+      id: string;
+      timestamp: number;
+      payload: CommandRequestPayload;
     };
 
 type UnknownRecord = Record<string, unknown>;
@@ -2430,6 +2512,197 @@ function validateNavigationActionPayload(value: unknown): asserts value is Navig
   }
 }
 
+function isCommandText(value: unknown, maxChars: number): value is string {
+  return isBoundedString(value, 1, maxChars) && !hasControlCharacter(value);
+}
+
+function isCommandParameterName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= MAX_COMMAND_PARAM_NAME_CHARS &&
+    /^[A-Za-z0-9._-]+$/.test(value)
+  );
+}
+
+function validateCommandDescriptor(
+  value: unknown,
+  context: string,
+): asserts value is CommandDescriptor {
+  const descriptor = requireRecord(value, context);
+  assertExactKeys(
+    descriptor,
+    ["id", "name", "description", "parameters", "destructive", "mutating"],
+    ["shortcut"],
+    context,
+  );
+  if (
+    !isId(descriptor.id) ||
+    !isCommandText(descriptor.name, MAX_COMMAND_NAME_CHARS) ||
+    !isCommandText(descriptor.description, MAX_COMMAND_DESCRIPTION_CHARS) ||
+    typeof descriptor.destructive !== "boolean" ||
+    typeof descriptor.mutating !== "boolean" ||
+    (descriptor.shortcut !== undefined &&
+      !isCommandText(descriptor.shortcut, MAX_COMMAND_SHORTCUT_CHARS)) ||
+    !Array.isArray(descriptor.parameters) ||
+    descriptor.parameters.length > MAX_COMMAND_PARAMETERS
+  ) {
+    malformed(`${context} is invalid.`);
+  }
+  const names = new Set<string>();
+  const parameters = descriptor.parameters as unknown[];
+  for (const candidate of parameters) {
+    const parameter = requireRecord(candidate, `${context} parameter`);
+    assertExactKeys(
+      parameter,
+      ["name", "label", "type", "required"],
+      ["description", "options"],
+      `${context} parameter`,
+    );
+    if (
+      !isCommandParameterName(parameter.name) ||
+      names.has(parameter.name) ||
+      !isCommandText(parameter.label, MAX_COMMAND_PARAM_LABEL_CHARS) ||
+      typeof parameter.required !== "boolean" ||
+      !(COMMAND_PARAMETER_TYPES as readonly string[]).includes(parameter.type as string) ||
+      (parameter.description !== undefined &&
+        !isCommandText(parameter.description, MAX_COMMAND_DESCRIPTION_CHARS))
+    ) {
+      malformed(`${context} parameter is invalid.`);
+    }
+    names.add(parameter.name);
+    if (parameter.type === "select") {
+      if (
+        !Array.isArray(parameter.options) ||
+        parameter.options.length < 1 ||
+        parameter.options.length > MAX_COMMAND_PARAM_OPTIONS
+      ) {
+        malformed(`${context} select options are invalid.`);
+      }
+      const seen = new Set<string>();
+      for (const option of parameter.options) {
+        if (!isCommandText(option, MAX_COMMAND_PARAM_OPTION_CHARS) || seen.has(option)) {
+          malformed(`${context} select options are invalid.`);
+        }
+        seen.add(option);
+      }
+    } else if (parameter.options !== undefined) {
+      malformed(`${context} non-select parameter must not include options.`);
+    }
+  }
+}
+
+function validateCommandRegistryPayload(value: unknown): asserts value is CommandRegistryPayload {
+  const record = requireRecord(value, "command.registry payload");
+  assertExactKeys(
+    record,
+    ["registryRevision", "capturedAtMs", "truncated", "commands"],
+    [],
+    "command.registry payload",
+  );
+  if (
+    !isIntegerInRange(record.registryRevision, 1, MAX_SAFE_INTEGER) ||
+    !isTimestamp(record.capturedAtMs) ||
+    typeof record.truncated !== "boolean" ||
+    !Array.isArray(record.commands) ||
+    record.commands.length > MAX_COMMAND_REGISTRY_COMMANDS
+  ) {
+    malformed("command.registry payload is invalid.");
+  }
+  const ids = new Set<string>();
+  for (const candidate of record.commands) {
+    validateCommandDescriptor(candidate, "command.registry descriptor");
+    const id = (candidate as CommandDescriptor).id;
+    if (ids.has(id)) {
+      malformed("command.registry command ids must be unique.");
+    }
+    ids.add(id);
+  }
+}
+
+function validateCommandRequestPayload(value: unknown): asserts value is CommandRequestPayload {
+  const record = requireRecord(value, "control.command_request payload");
+  assertExactKeys(
+    record,
+    ["requestId", "commandId", "params"],
+    [],
+    "control.command_request payload",
+  );
+  if (
+    !isId(record.requestId) ||
+    !isId(record.commandId) ||
+    !isRecord(record.params) ||
+    Object.keys(record.params).length > MAX_COMMAND_PARAMETERS
+  ) {
+    malformed("control.command_request payload is invalid.");
+  }
+  for (const [name, param] of Object.entries(record.params)) {
+    if (!isCommandParameterName(name)) {
+      malformed("control.command_request parameter name is invalid.");
+    }
+    if (typeof param === "boolean") {
+      continue;
+    }
+    if (typeof param === "number") {
+      if (!Number.isFinite(param)) {
+        malformed("control.command_request number is invalid.");
+      }
+      continue;
+    }
+    if (typeof param === "string") {
+      if (charLength(param) > MAX_COMMAND_PARAM_VALUE_CHARS) {
+        malformed("control.command_request string is too long.");
+      }
+      continue;
+    }
+    malformed("control.command_request parameter value is unsupported.");
+  }
+}
+
+function validateCommandResponsePayload(value: unknown): asserts value is CommandResponsePayload {
+  const record = requireRecord(value, "control.command_response payload");
+  assertExactKeys(
+    record,
+    ["requestId", "commandId", "ok"],
+    ["result", "resultTruncated", "error", "durationMs"],
+    "control.command_response payload",
+  );
+  if (
+    !isId(record.requestId) ||
+    !isId(record.commandId) ||
+    typeof record.ok !== "boolean" ||
+    (record.durationMs !== undefined &&
+      !isIntegerInRange(record.durationMs, 0, MAX_COMMAND_DURATION_MS))
+  ) {
+    malformed("control.command_response payload is invalid.");
+  }
+  if (record.ok) {
+    if (record.error !== undefined || typeof record.resultTruncated !== "boolean") {
+      malformed("control.command_response success fields are invalid.");
+    }
+    if (record.result === undefined) {
+      malformed("control.command_response result is missing.");
+    }
+    validateQueryJsonValue(
+      record.result,
+      0,
+      MAX_COMMAND_RESULT_STRING_CHARS,
+      MAX_COMMAND_RESULT_ITEMS,
+      "control.command_response result",
+    );
+    if (utf8ByteLength(JSON.stringify(record.result)) > MAX_COMMAND_RESULT_BYTES) {
+      malformed("control.command_response result is too large.");
+    }
+  } else {
+    if (record.result !== undefined || record.resultTruncated !== undefined) {
+      malformed("control.command_response failure must not include a result.");
+    }
+    if (!isCommandText(record.error, MAX_COMMAND_ERROR_CHARS)) {
+      malformed("control.command_response error is invalid.");
+    }
+  }
+}
+
 function validateQueryResponsePayload(value: unknown): asserts value is QueryResponsePayload {
   const record = requireRecord(value, "control.query_response payload");
   if (
@@ -2577,6 +2850,8 @@ function validateEvent(value: unknown): asserts value is Event {
     validateNavigationStatePayload(record.payload);
   } else if (record.type === "navigation.action") {
     validateNavigationActionPayload(record.payload);
+  } else if (record.type === "command.registry") {
+    validateCommandRegistryPayload(record.payload);
   } else {
     malformed("Unknown event type.");
   }
@@ -2731,6 +3006,16 @@ export function parseClientMessage(raw: string): ClientMessage {
       id: envelope.id as string,
       timestamp: envelope.timestamp as number,
       payload: payload as QueryResponsePayload,
+    };
+  }
+  if (envelope.type === "control.command_response") {
+    validateCommandResponsePayload(payload);
+    return {
+      v: PROTOCOL_VERSION,
+      type: "control.command_response",
+      id: envelope.id as string,
+      timestamp: envelope.timestamp as number,
+      payload: payload as CommandResponsePayload,
     };
   }
   malformed("Unknown message type.");
@@ -2904,6 +3189,14 @@ export function parseServerMessage(raw: string): ServerMessage {
       ...base,
       type: "control.query_request",
       payload: payload as QueryRequestPayload,
+    };
+  }
+  if (envelope.type === "control.command_request") {
+    validateCommandRequestPayload(payload);
+    return {
+      ...base,
+      type: "control.command_request",
+      payload: payload as CommandRequestPayload,
     };
   }
   malformed("Unknown message type.");

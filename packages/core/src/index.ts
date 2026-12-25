@@ -68,6 +68,19 @@ export {
   type NavigationBoundsConfig,
   type ResolvedNavigationBounds,
 } from "./navigation";
+export {
+  buildCommandErrorMessage,
+  exceedsCommandRegistryLimit,
+  normalizeCommandDefinition,
+  sanitizeCommandDescriptor,
+  sanitizeCommandResult,
+  validateCommandParams,
+  type CommandDefinition,
+  type CommandParameterDefinition,
+  type CommandParamValidation,
+  type CommandPermissions,
+  type NormalizedCommand,
+} from "./commands";
 export { EXTENSION_ACTION_TYPES } from "./types";
 export type {
   BatchConfig,

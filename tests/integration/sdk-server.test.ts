@@ -27,6 +27,7 @@ interface ServerHarness {
   storageLines: string[];
   queryLines: string[];
   navigationLines: string[];
+  commandLines: string[];
   waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForNetwork(timeoutMs?: number): Promise<string>;
@@ -34,6 +35,7 @@ interface ServerHarness {
   waitForStorageCount(count: number, timeoutMs?: number): Promise<void>;
   waitForQueryCount(count: number, timeoutMs?: number): Promise<void>;
   waitForNavigationCount(count: number, timeoutMs?: number): Promise<void>;
+  waitForCommandCount(count: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -63,6 +65,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     const storageLines: string[] = [];
     const queryLines: string[] = [];
     const navigationLines: string[] = [];
+    const commandLines: string[] = [];
     const stateWaiters: Array<{
       count: number;
       resolve: () => void;
@@ -82,6 +85,12 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       timer: ReturnType<typeof setTimeout>;
     }> = [];
     const navigationWaiters: Array<{
+      count: number;
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    const commandWaiters: Array<{
       count: number;
       resolve: () => void;
       reject: (error: Error) => void;
@@ -123,6 +132,16 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
         if (navigationLines.length >= waiter.count) {
           clearTimeout(waiter.timer);
           navigationWaiters.splice(index, 1);
+          waiter.resolve();
+        }
+      }
+    };
+    const notifyCommandWaiters = () => {
+      for (let index = commandWaiters.length - 1; index >= 0; index -= 1) {
+        const waiter = commandWaiters[index]!;
+        if (commandLines.length >= waiter.count) {
+          clearTimeout(waiter.timer);
+          commandWaiters.splice(index, 1);
           waiter.resolve();
         }
       }
@@ -177,6 +196,9 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       } else if (line === "NAVIGATION") {
         navigationLines.push(line);
         notifyNavigationWaiters();
+      } else if (line === "COMMANDS") {
+        commandLines.push(line);
+        notifyCommandWaiters();
       } else if (line.startsWith("READY ") && !harness) {
         try {
           const ready = JSON.parse(line.slice(6)) as ReadyInfo;
@@ -222,6 +244,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
             storageLines,
             queryLines,
             navigationLines,
+            commandLines,
             waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
             waitForDevice: (predicate, timeoutMs) =>
               wait(deviceLines, deviceWaiters, predicate, timeoutMs),
@@ -340,6 +363,30 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
                   }, timeoutMs),
                 };
                 navigationWaiters.push(waiter);
+              });
+            },
+            waitForCommandCount: (count, timeoutMs = 5000) => {
+              if (commandLines.length >= count) {
+                return Promise.resolve();
+              }
+              return new Promise<void>((resolveCommand, rejectCommand) => {
+                const waiter = {
+                  count,
+                  resolve: resolveCommand,
+                  reject: rejectCommand,
+                  timer: setTimeout(() => {
+                    const index = commandWaiters.indexOf(waiter);
+                    if (index >= 0) {
+                      commandWaiters.splice(index, 1);
+                    }
+                    rejectCommand(
+                      new Error(
+                        `Timed out waiting for ${count} command event line(s); saw ${commandLines.length}.`,
+                      ),
+                    );
+                  }, timeoutMs),
+                };
+                commandWaiters.push(waiter);
               });
             },
             stop: () =>
@@ -850,6 +897,56 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     } finally {
       unregister();
       expect(listeners.size).toBe(0);
+      client.disconnect();
+    }
+  });
+
+  it("registers real explicit commands and publishes the bounded registry over a real socket", async () => {
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: {
+        deviceName: "Commands Integration Pixel",
+        appName: "Commands Integration App",
+        platform: "android",
+      },
+      capabilities: ["logs"],
+      consoleCapture: false,
+      networkCapture: false,
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    const baseline = server.commandLines.length;
+    const unregister = client.registerCommand({
+      id: "integration.echo",
+      name: "Integration echo",
+      description: "Echo typed input with a synthetic secret",
+      parameters: [
+        { name: "message", label: "Message", type: "string", required: true },
+        { name: "enabled", label: "Enabled", type: "boolean" },
+      ],
+      permissions: { mutating: true },
+      handler: ({ message, enabled }) => ({
+        message,
+        enabled,
+        apiToken: "integration-command-secret",
+      }),
+    });
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId &&
+          JSON.parse(line).capabilities.includes("commands"),
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "commands"]);
+      await server.waitForCommandCount(baseline + 1);
+      expect(server.commandLines.length).toBeGreaterThanOrEqual(baseline + 1);
+      expect(server.logLines.join("\n")).not.toContain("integration-command-secret");
+    } finally {
+      unregister();
       client.disconnect();
     }
   });

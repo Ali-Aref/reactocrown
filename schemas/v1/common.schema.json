@@ -705,6 +705,25 @@
               "$ref": "#/$defs/navigationActionPayload"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "command.registry"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/commandRegistryPayload"
+            }
+          }
         }
       ]
     },
@@ -1941,6 +1960,187 @@
         },
         "timestampMs": {
           "$ref": "#/$defs/timestamp"
+        }
+      }
+    },
+    "commandParameterType": {
+      "type": "string",
+      "enum": ["string", "number", "boolean", "select"]
+    },
+    "commandParameterDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "label", "type", "required"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,32}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "type": {
+          "$ref": "#/$defs/commandParameterType"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          }
+        }
+      }
+    },
+    "commandDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "description", "parameters", "destructive", "mutating"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "parameters": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/commandParameterDescriptor"
+          }
+        },
+        "destructive": {
+          "type": "boolean"
+        },
+        "mutating": {
+          "type": "boolean"
+        },
+        "shortcut": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+      }
+    },
+    "commandRegistryPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registryRevision", "capturedAtMs", "truncated", "commands"],
+      "properties": {
+        "registryRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "capturedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/commandDescriptor"
+          }
+        }
+      }
+    },
+    "commandParamValue": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 1024
+        }
+      ]
+    },
+    "commandRequestPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "commandId", "params"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "commandId": {
+          "$ref": "#/$defs/id"
+        },
+        "params": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9._-]{1,32}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/commandParamValue"
+          }
+        }
+      }
+    },
+    "commandResponsePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "commandId", "ok"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "commandId": {
+          "$ref": "#/$defs/id"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "$ref": "#/$defs/jsonValue"
+        },
+        "resultTruncated": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
         }
       }
     }

@@ -120,7 +120,6 @@ export const ROUTES: readonly RouteMeta[] = [
     label: "Commands",
     group: "Tools",
     icon: Zap,
-    upcomingSprint: 10,
     summary: "Run explicitly registered, typed development commands with confirmed results.",
   },
   {

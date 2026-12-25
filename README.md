@@ -3,45 +3,45 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 09 — Navigation inspector** of the
+Expo. This repository is at **Sprint 10 — Custom Commands** of the
 approved MVP plan. It preserves all earlier work: loopback WebSocket server,
 canonical protocol v1, TypeScript core/React Native SDK and Expo playground,
-SQLite log/network/state/storage/query persistence, Logs, Network Requests,
-State, Storage and Queries inspectors, multi-device switching and real
-Overview, and adds:
+SQLite log/network/state/storage/query/navigation persistence, Logs, Network
+Requests, State, Storage, Queries and Navigation inspectors, multi-device
+switching and real Overview, and adds:
 
-- independent first-party `@reactocrown/navigation` with explicit Expo Router
-  (public `useRootNavigationState()` / `usePathname()` hooks via
-  `ExpoRouterNavigationBridge`) and React Navigation (explicit
-  `NavigationContainerRef` public listener/state API) integrations; missing
-  stack/tab metadata is never invented;
-- bounded, redacted `navigation.integration`, `navigation.state` and
-  `navigation.action` events with stable hashed node IDs, active-path
-  hierarchy, dynamic route paths, redacted params and observed navigation-only
-  transition history (`initial`, `route_change`, observed `back`);
-- SQLite migration 7 (`navigation_integrations`, `navigation_states`,
-  `navigation_nodes`, `navigation_history`) with second-pass redaction, node,
-  param-byte and history caps, per-session isolation and retained read-only
-  history;
-- typed Tauri commands (`get_navigation_integration`, `get_navigation_state`,
-  `list_navigation_history`) and coalesced live navigation count triggers;
-- the complete desktop **Navigation** inspector route (`#/navigation`) with an
-  expandable nested route tree, live/history/demo session selector, search,
-  previous/current/active-path indicators, lazy bounded history loading,
-  resizable route detail inspector with redacted params, and honest missing-
-  capability/integration/waiting/error/empty/read-only states; no remote
-  navigation actions or unified timeline;
-- a real Expo Router playground restructured into nested root Stack / Tabs /
-  Tasks Stack / dynamic `tasks/[id]` routes plus a real React Navigation
-  fixture screen (bottom tabs + native stack) and a **Navigation lab · Sprint
-  09** card.
+- `client.registerCommand({ id, name, description, parameters, permissions,
+shortcut?, handler })` in `@reactocrown/core`/`@reactocrown/react-native`
+  with idempotent unregister, duplicate-id rejection, and a small declarative
+  schema (string/number/boolean/select, required/options, destructive/mutating
+  flags, optional shortcut label); no arbitrary eval, shell or remote code;
+- additive protocol v1 `command.registry` events plus correlated
+  `control.command_request`/`control.command_response` messages with shared
+  schemas/fixtures and strict Rust/TS bounds;
+- live-session + currently-registered-id authorization, bounded pending
+  requests, request-id deduplication, schema validation on both desktop and
+  SDK, bounded redacted results/errors, timeout/disconnect outcomes marked
+  unknown with no automatic retry;
+- SQLite migration 8 (`command_registries`, `command_descriptors`,
+  `command_executions`) with second-pass redaction, history caps, idempotent
+  request ids, cascade retention and session isolation;
+- typed Tauri commands (`get_command_registry`, `list_command_history`,
+  `execute_command`) and a coalesced live command count trigger;
+- the complete desktop **Commands** route (`#/commands`) with compact registered
+  command list, search, typed parameter inputs, destructive confirmation,
+  loading/result/error/timeout-unknown states, copy actions, resizable command
+  detail inspector and Commands-only sanitized history; live/history/demo/
+  missing-capability/no-commands/waiting/error/read-only states;
+- three explicit playground commands (`Refresh demo config`, `Toggle fake
+development flag`, `Reset fictional state`) and a **Custom commands lab ·
+  Sprint 10** card.
 
-Sprint 09 does **not** include the Custom Commands inspector (10), full
-Sessions library/import (11) or configurable settings/privacy/LAN controls
-(12). Navigation, query, storage, logs, network and state data persist locally
-only; there is no Reactotron dependency, protocol or compatibility layer, no
-Redux adapter, no SecureStore reading, request/mutation replay, remote
-navigation action execution, unified timeline or remote command execution.
+Sprint 10 does **not** include the full Sessions library/import (11),
+configurable settings/privacy/LAN controls (12) or QA/packaging (13). Command,
+navigation, query, storage, logs, network and state data persist locally only;
+there is no Reactotron dependency, protocol or compatibility layer, no Redux
+adapter, no SecureStore reading, request/mutation/replay, remote navigation
+action execution, unified timeline or generic remote execution channel.
 
 ## Quick start
 
@@ -266,7 +266,61 @@ that port; update the playground URL and `adb reverse` commands to match
    shows its missing-integration state; demo fixture data is fictional and
    read-only.
 
-## What works in Sprint 09
+### 9. Custom Commands inspector (Sprint 10)
+
+1. Start the desktop app (`pnpm dev:desktop`), the fixture API only if you
+   want the Query/Network labs (`pnpm dev:fixtures`), and the playground
+   (`pnpm playground:android` once if native deps changed, then
+   `pnpm dev:playground` with `adb reverse tcp:8081 tcp:8081`,
+   `adb reverse tcp:9090 tcp:9090`). Connect the playground with the pairing
+   credential. The handshake now advertises `commands` and the Setup screen
+   shows the **Custom commands lab · Sprint 10** card with three registered
+   commands.
+2. Open **Commands** in ReactoCrown. Confirm only the three explicitly
+   registered commands appear: **Refresh demo config**, **Toggle fake
+   development flag** and **Reset fictional state** — with description,
+   parameter count, shortcut (`Ctrl+Shift+R` on Refresh) and Execute action.
+   Open the demo fixture to compare the clearly labeled read-only fictional
+   commands and history.
+3. Select **Refresh demo config**, leave **Reason** blank and press Execute:
+   the parameter error appears without calling the app. Enter a reason, choose
+   `demo` or `fixtures`, execute, and verify the returned result appears with
+   `apiToken` shown as `[redacted]`; the app sees the command and the execution
+   appears in the **Execution history** tab. Copy the result with the
+   copy action.
+4. Select **Toggle fake development flag**, toggle Enabled and execute; check
+   the returned result and the playground profile flag (also visible in the
+   State inspector). Test a thrown/invalid command if you add one in the
+   playground; errors must stay bounded and redacted.
+5. Select **Reset fictional state** and press Execute: the destructive
+   confirmation dialog appears. Press **Cancel** and confirm nothing executes;
+   press Execute again, confirm **Run command**, and verify the synthetic
+   playground store resets and the sanitized outcome is recorded. Historical
+   or disconnected sessions must show disabled execution and read-only history;
+   no command is retried automatically after timeout/disconnect (outcome shown
+   as unknown).
+6. Open a session without the `commands` capability or connect an app that
+   registers no commands to verify the explicit missing-capability / no-
+   registered-commands states. Inspect `docs/architecture/commands-inspector.md`
+   and compare the UI against the approved Figma Custom Commands frames when
+   available; Figma access was unavailable for this sprint.
+
+## What works in Sprint 10
+
+- **Custom Commands inspector** (`packages/core`, `packages/protocol`,
+  `crates/{protocol,core,storage,server}`,
+  `apps/desktop/src-tauri/src/server_manager.rs`,
+  `apps/desktop/src/features/commands/`, `apps/playground/src/commands.ts`,
+  `docs/architecture/commands-inspector.md`): explicit `registerCommand`
+  registration/unregistration with validated typed schemas, bounded redacted
+  registry snapshots, correlated live-session authorization, request-id
+  deduplication, bounded results/errors, timeout/disconnect unknown outcomes
+  without auto-retry, SQLite migration 8 persistence/caps/isolation, typed Tauri
+  commands and live count trigger, complete Commands UI with destructive
+  confirmation, copy actions and Commands-only history, and a playground lab
+  with three explicit commands.
+
+## What works through Sprint 09
 
 - **Navigation inspector and `@reactocrown/navigation`** (`packages/navigation`,
   `packages/core`, `packages/protocol`, `crates/{protocol,core,storage,server}`,
@@ -501,13 +555,13 @@ apps/
   desktop/                 React + TypeScript frontend, Tauri v2 Rust backend
     src/app/               routing, providers, preferences store, toasts
     src/components/        shared UI primitives and approved shell pieces
-    src/features/          shell, welcome/connection setup, overview, logs, network, state, storage, queries, devices, settings, …
+    src/features/          shell, welcome/connection setup, overview, logs, network, state, storage, queries, navigation, commands, devices, settings, …
     src-tauri/             Tauri backend, preferences and embedded server manager
   playground/              Real Expo SDK 58 development-build test app (Expo Router + RN fixture)
 crates/
   protocol/                Rust wire types, validators, fixture contract tests
   core/                    Sessions, pairing, event normalization, storage enqueue, bounded preview
-  storage/                 SQLite worker, migrations 1–7, sanitized log/network/state/storage/query/navigation persistence, cursor queries, export
+  storage/                 SQLite worker, migrations 1–8, sanitized log/network/state/storage/query/navigation/command persistence, cursor queries, export
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
@@ -598,6 +652,14 @@ invented beyond those documented states.
   history (default 200 rows/session, cap 1000; no reconstructed stack actions),
   and no remote navigation command or history mutation exists. Historical and
   demo sessions are strictly read-only.
+- Custom command execution is opt-in via explicit `registerCommand(...)`
+  registrations and the `commands` capability. Only live sessions with the
+  command id currently in the latest registry can execute; parameters are
+  validated against the declared schema on both desktop and SDK, results and
+  errors are bounded/redacted in the SDK and again in SQLite, destructive
+  commands require confirmation, timeout/disconnect outcomes are shown as
+  unknown, and commands are never retried automatically. Historical and demo
+  sessions are strictly read-only; no eval/shell/generic action channel exists.
 - State inspection is opt-in via the `state` capability and redacts sensitive
   keys/paths and literal secrets before state events enter the SDK queue and
   again in storage; snapshots/diffs/history are bounded (24 KiB SDK snapshot,

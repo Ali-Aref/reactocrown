@@ -131,6 +131,39 @@ pub const MAX_NAVIGATION_PARAM_ITEMS: usize = 32;
 /// Maximum stack depth reported in a navigation history action.
 pub const MAX_NAVIGATION_STACK_DEPTH: u32 = 64;
 
+/// Maximum commands accepted in one command registry snapshot.
+pub const MAX_COMMAND_REGISTRY_COMMANDS: usize = 50;
+/// Maximum parameters declared by one registered command.
+pub const MAX_COMMAND_PARAMETERS: usize = 16;
+/// Maximum characters for a command identifier.
+pub const MAX_COMMAND_ID_CHARS: usize = 64;
+/// Maximum characters for a command display name.
+pub const MAX_COMMAND_NAME_CHARS: usize = 64;
+/// Maximum characters for a command description.
+pub const MAX_COMMAND_DESCRIPTION_CHARS: usize = 256;
+/// Maximum characters for a command parameter name.
+pub const MAX_COMMAND_PARAM_NAME_CHARS: usize = 32;
+/// Maximum characters for a command parameter label.
+pub const MAX_COMMAND_PARAM_LABEL_CHARS: usize = 64;
+/// Maximum select options for one command parameter.
+pub const MAX_COMMAND_PARAM_OPTIONS: usize = 32;
+/// Maximum characters for a select option.
+pub const MAX_COMMAND_PARAM_OPTION_CHARS: usize = 64;
+/// Maximum characters for an optional shortcut label.
+pub const MAX_COMMAND_SHORTCUT_CHARS: usize = 32;
+/// Maximum characters for a command string parameter value.
+pub const MAX_COMMAND_PARAM_VALUE_CHARS: usize = 1024;
+/// Maximum characters for strings inside a command result.
+pub const MAX_COMMAND_RESULT_STRING_CHARS: usize = 4096;
+/// Maximum items or properties inside a command result.
+pub const MAX_COMMAND_RESULT_ITEMS: usize = 50;
+/// Maximum serialized bytes for one command result.
+pub const MAX_COMMAND_RESULT_BYTES: usize = 16 * 1024;
+/// Maximum characters for a command error message.
+pub const MAX_COMMAND_ERROR_CHARS: usize = 256;
+/// Maximum duration accepted for a command result.
+pub const MAX_COMMAND_DURATION_MS: u64 = 3_600_000;
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
     #[error("Frame exceeds the maximum size of {MAX_FRAME_BYTES} bytes.")]
@@ -1231,6 +1264,86 @@ pub struct NavigationActionPayload {
     pub timestamp_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandParameterType {
+    String,
+    Number,
+    Boolean,
+    Select,
+}
+
+impl CommandParameterType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+            Self::Select => "select",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandParameterPayload {
+    pub name: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub parameter_type: CommandParameterType,
+    pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandDescriptorPayload {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub parameters: Vec<CommandParameterPayload>,
+    pub destructive: bool,
+    pub mutating: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandRegistryPayload {
+    pub registry_revision: u64,
+    pub captured_at_ms: u64,
+    pub truncated: bool,
+    pub commands: Vec<CommandDescriptorPayload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandRequestPayload {
+    pub request_id: String,
+    pub command_id: String,
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommandResponsePayload {
+    pub request_id: String,
+    pub command_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -1330,6 +1443,12 @@ pub enum Event {
         timestamp: u64,
         payload: NavigationActionPayload,
     },
+    #[serde(rename = "command.registry")]
+    CommandRegistry {
+        id: String,
+        timestamp: u64,
+        payload: CommandRegistryPayload,
+    },
 }
 
 impl Event {
@@ -1350,7 +1469,8 @@ impl Event {
             | Self::QueryRemoved { id, .. }
             | Self::NavigationIntegration { id, .. }
             | Self::NavigationState { id, .. }
-            | Self::NavigationAction { id, .. } => id,
+            | Self::NavigationAction { id, .. }
+            | Self::CommandRegistry { id, .. } => id,
         }
     }
 
@@ -1371,7 +1491,8 @@ impl Event {
             | Self::QueryRemoved { timestamp, .. }
             | Self::NavigationIntegration { timestamp, .. }
             | Self::NavigationState { timestamp, .. }
-            | Self::NavigationAction { timestamp, .. } => *timestamp,
+            | Self::NavigationAction { timestamp, .. }
+            | Self::CommandRegistry { timestamp, .. } => *timestamp,
         }
     }
 
@@ -1393,6 +1514,7 @@ impl Event {
             Self::NavigationIntegration { .. } => "navigation.integration",
             Self::NavigationState { .. } => "navigation.state",
             Self::NavigationAction { .. } => "navigation.action",
+            Self::CommandRegistry { .. } => "command.registry",
         }
     }
 }
@@ -1458,6 +1580,13 @@ pub enum ClientMessage {
         timestamp: u64,
         payload: Box<QueryResponsePayload>,
     },
+    #[serde(rename = "control.command_response")]
+    CommandResponse {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: Box<CommandResponsePayload>,
+    },
 }
 
 impl ClientMessage {
@@ -1468,7 +1597,8 @@ impl ClientMessage {
             | Self::Ping { id, .. }
             | Self::StateEditResult { id, .. }
             | Self::StorageResponse { id, .. }
-            | Self::QueryResponse { id, .. } => id,
+            | Self::QueryResponse { id, .. }
+            | Self::CommandResponse { id, .. } => id,
         }
     }
 
@@ -1480,6 +1610,7 @@ impl ClientMessage {
             Self::StateEditResult { .. } => "control.state_edit_result",
             Self::StorageResponse { .. } => "control.storage_response",
             Self::QueryResponse { .. } => "control.query_response",
+            Self::CommandResponse { .. } => "control.command_response",
         }
     }
 }
@@ -1608,6 +1739,13 @@ pub enum ServerMessage {
         timestamp: u64,
         payload: QueryRequestPayload,
     },
+    #[serde(rename = "control.command_request")]
+    CommandRequest {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: CommandRequestPayload,
+    },
 }
 
 impl ServerMessage {
@@ -1713,6 +1851,19 @@ impl ServerMessage {
         }
     }
 
+    pub fn command_request(
+        id: impl Into<String>,
+        timestamp: u64,
+        payload: CommandRequestPayload,
+    ) -> Self {
+        Self::CommandRequest {
+            v: PROTOCOL_VERSION,
+            id: id.into(),
+            timestamp,
+            payload,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Welcome { id, .. }
@@ -1722,7 +1873,8 @@ impl ServerMessage {
             | Self::StateEdit { id, .. }
             | Self::StateResync { id, .. }
             | Self::StorageRequest { id, .. }
-            | Self::QueryRequest { id, .. } => id,
+            | Self::QueryRequest { id, .. }
+            | Self::CommandRequest { id, .. } => id,
         }
     }
 }
@@ -2823,6 +2975,175 @@ fn validate_navigation_action(payload: &NavigationActionPayload) -> Result<(), P
     Ok(())
 }
 
+fn validate_command_text(value: &str, max_chars: usize) -> bool {
+    check_chars(value, 1, max_chars)
+        && is_single_line(value)
+        && !value.chars().any(char::is_control)
+}
+
+fn validate_command_parameter_name(value: &str) -> bool {
+    check_chars(value, 1, MAX_COMMAND_PARAM_NAME_CHARS)
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn validate_command_descriptor(descriptor: &CommandDescriptorPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&descriptor.id)
+        || descriptor.id.chars().count() > MAX_COMMAND_ID_CHARS
+        || !validate_command_text(&descriptor.name, MAX_COMMAND_NAME_CHARS)
+        || !validate_command_text(&descriptor.description, MAX_COMMAND_DESCRIPTION_CHARS)
+    {
+        return Err(ProtocolError::InvalidPayload("command.registry"));
+    }
+    if let Some(shortcut) = &descriptor.shortcut {
+        if !validate_command_text(shortcut, MAX_COMMAND_SHORTCUT_CHARS) {
+            return Err(ProtocolError::InvalidPayload("command.registry"));
+        }
+    }
+    if descriptor.parameters.len() > MAX_COMMAND_PARAMETERS {
+        return Err(ProtocolError::InvalidPayload("command.registry"));
+    }
+    let mut names = std::collections::HashSet::new();
+    for parameter in &descriptor.parameters {
+        if !validate_command_parameter_name(&parameter.name)
+            || !names.insert(parameter.name.as_str())
+            || !validate_command_text(&parameter.label, MAX_COMMAND_PARAM_LABEL_CHARS)
+        {
+            return Err(ProtocolError::InvalidPayload("command.registry"));
+        }
+        if let Some(description) = &parameter.description {
+            if !validate_command_text(description, MAX_COMMAND_DESCRIPTION_CHARS) {
+                return Err(ProtocolError::InvalidPayload("command.registry"));
+            }
+        }
+        match parameter.parameter_type {
+            CommandParameterType::Select => {
+                let options = parameter
+                    .options
+                    .as_ref()
+                    .ok_or(ProtocolError::InvalidPayload("command.registry"))?;
+                if options.is_empty() || options.len() > MAX_COMMAND_PARAM_OPTIONS {
+                    return Err(ProtocolError::InvalidPayload("command.registry"));
+                }
+                let mut seen = std::collections::HashSet::new();
+                for option in options {
+                    if !validate_command_text(option, MAX_COMMAND_PARAM_OPTION_CHARS)
+                        || !seen.insert(option.as_str())
+                    {
+                        return Err(ProtocolError::InvalidPayload("command.registry"));
+                    }
+                }
+            }
+            _ => {
+                if parameter.options.is_some() {
+                    return Err(ProtocolError::InvalidPayload("command.registry"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_command_registry(payload: &CommandRegistryPayload) -> Result<(), ProtocolError> {
+    if payload.registry_revision == 0
+        || payload.registry_revision > MAX_SAFE_INTEGER
+        || !is_valid_timestamp(payload.captured_at_ms)
+        || payload.commands.len() > MAX_COMMAND_REGISTRY_COMMANDS
+    {
+        return Err(ProtocolError::InvalidPayload("command.registry"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for descriptor in &payload.commands {
+        validate_command_descriptor(descriptor)?;
+        if !ids.insert(descriptor.id.as_str()) {
+            return Err(ProtocolError::InvalidPayload("command.registry"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_command_param_value(value: &Value) -> Result<(), ProtocolError> {
+    match value {
+        Value::Bool(_) => Ok(()),
+        Value::Number(number) if number.as_f64().is_some_and(f64::is_finite) => Ok(()),
+        Value::String(text) if text.chars().count() <= MAX_COMMAND_PARAM_VALUE_CHARS => Ok(()),
+        _ => Err(ProtocolError::InvalidPayload("control.command_request")),
+    }
+}
+
+fn validate_command_request(payload: &CommandRequestPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id)
+        || !is_valid_id(&payload.command_id)
+        || payload.command_id.chars().count() > MAX_COMMAND_ID_CHARS
+    {
+        return Err(ProtocolError::InvalidPayload("control.command_request"));
+    }
+    let params = payload
+        .params
+        .as_object()
+        .ok_or(ProtocolError::InvalidPayload("control.command_request"))?;
+    if params.len() > MAX_COMMAND_PARAMETERS {
+        return Err(ProtocolError::InvalidPayload("control.command_request"));
+    }
+    for (name, value) in params {
+        if !validate_command_parameter_name(name) {
+            return Err(ProtocolError::InvalidPayload("control.command_request"));
+        }
+        validate_command_param_value(value)?;
+    }
+    Ok(())
+}
+
+fn validate_command_result_value(value: &Value) -> Result<(), ProtocolError> {
+    validate_query_json_value(
+        value,
+        MAX_COMMAND_RESULT_STRING_CHARS,
+        MAX_COMMAND_RESULT_ITEMS,
+        "control.command_response",
+    )?;
+    let encoded = serde_json::to_vec(value)
+        .map_err(|_| ProtocolError::InvalidPayload("control.command_response"))?;
+    if encoded.len() > MAX_COMMAND_RESULT_BYTES {
+        return Err(ProtocolError::InvalidPayload("control.command_response"));
+    }
+    Ok(())
+}
+
+fn validate_command_response(payload: &CommandResponsePayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.request_id)
+        || !is_valid_id(&payload.command_id)
+        || payload.command_id.chars().count() > MAX_COMMAND_ID_CHARS
+        || payload
+            .duration_ms
+            .is_some_and(|duration| duration > MAX_COMMAND_DURATION_MS)
+    {
+        return Err(ProtocolError::InvalidPayload("control.command_response"));
+    }
+    if payload.ok {
+        if payload.error.is_some() || payload.result_truncated.is_none() {
+            return Err(ProtocolError::InvalidPayload("control.command_response"));
+        }
+        let result = payload
+            .result
+            .as_ref()
+            .ok_or(ProtocolError::InvalidPayload("control.command_response"))?;
+        validate_command_result_value(result)?;
+    } else {
+        if payload.result.is_some() || payload.result_truncated.is_some() {
+            return Err(ProtocolError::InvalidPayload("control.command_response"));
+        }
+        let error = payload
+            .error
+            .as_deref()
+            .ok_or(ProtocolError::InvalidPayload("control.command_response"))?;
+        if !validate_command_text(error, MAX_COMMAND_ERROR_CHARS) {
+            return Err(ProtocolError::InvalidPayload("control.command_response"));
+        }
+    }
+    Ok(())
+}
+
 fn validate_event(event: &Event) -> Result<(), ProtocolError> {
     if !is_valid_id(event.id()) || !is_valid_timestamp(event.timestamp()) {
         return Err(ProtocolError::InvalidPayload("event identity"));
@@ -2920,6 +3241,7 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
         Event::NavigationIntegration { payload, .. } => validate_navigation_integration(payload)?,
         Event::NavigationState { payload, .. } => validate_navigation_state(payload)?,
         Event::NavigationAction { payload, .. } => validate_navigation_action(payload)?,
+        Event::CommandRegistry { payload, .. } => validate_command_registry(payload)?,
     }
     let encoded = serde_json::to_vec(event).map_err(|_| ProtocolError::InvalidPayload("event"))?;
     if encoded.len() > MAX_EVENT_BYTES {
@@ -3072,6 +3394,17 @@ pub fn parse_client_message(raw: &str) -> Result<ClientMessage, ProtocolError> {
                 payload: Box::new(payload),
             })
         }
+        "control.command_response" => {
+            let payload: CommandResponsePayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.command_response"))?;
+            validate_command_response(&payload)?;
+            Ok(ClientMessage::CommandResponse {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload: Box::new(payload),
+            })
+        }
         _ => Err(ProtocolError::UnknownMessageType),
     }
 }
@@ -3216,6 +3549,17 @@ pub fn parse_server_message(raw: &str) -> Result<ServerMessage, ProtocolError> {
                 .map_err(|_| ProtocolError::InvalidPayload("control.query_request"))?;
             validate_query_request(&payload)?;
             Ok(ServerMessage::QueryRequest {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
+        "control.command_request" => {
+            let payload: CommandRequestPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.command_request"))?;
+            validate_command_request(&payload)?;
+            Ok(ServerMessage::CommandRequest {
                 v: PROTOCOL_VERSION,
                 id: envelope.id,
                 timestamp: envelope.timestamp,

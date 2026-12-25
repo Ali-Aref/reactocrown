@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouteStore } from "@/app/router";
 import { Toaster } from "@/app/Toaster";
+import { CommandsPage } from "@/features/commands/CommandsPage";
 import { useConnectionStore } from "@/features/connection/connection-store";
 import { DeviceDialog } from "@/features/devices/DeviceDialog";
 import { LogsPage } from "@/features/logs/LogsPage";
@@ -19,7 +20,7 @@ import { useKeyboardShortcuts } from "@/features/shell/use-keyboard-shortcuts";
 import { UpcomingPage } from "@/features/upcoming/UpcomingPage";
 import { WelcomePage } from "@/features/welcome/WelcomePage";
 
-const UPCOMING_ROUTE_IDS = new Set(["commands", "sessions"]);
+const UPCOMING_ROUTE_IDS = new Set(["sessions"]);
 
 function RouteContent() {
   const route = useRouteStore((state) => state.route);
@@ -47,6 +48,9 @@ function RouteContent() {
   }
   if (route === "navigation") {
     return <NavigationPage />;
+  }
+  if (route === "commands") {
+    return <CommandsPage />;
   }
   if (route === "settings") {
     return <SettingsPage />;

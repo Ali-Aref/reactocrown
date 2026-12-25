@@ -1,0 +1,62 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-cmd-1",
+  "timestamp": 1766500000001,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-cmd-reg-1",
+        "type": "command.registry",
+        "timestamp": 1766500000000,
+        "payload": {
+          "registryRevision": 1,
+          "capturedAtMs": 1766500000000,
+          "truncated": false,
+          "commands": [
+            {
+              "id": "demo.toggleFlag",
+              "name": "Toggle demo flag",
+              "description": "Toggle a fictional development flag.",
+              "parameters": [
+                {
+                  "name": "enabled",
+                  "label": "Enabled",
+                  "type": "boolean",
+                  "required": true
+                },
+                {
+                  "name": "reason",
+                  "label": "Reason",
+                  "type": "string",
+                  "required": false,
+                  "description": "Short audit note."
+                }
+              ],
+              "destructive": false,
+              "mutating": true,
+              "shortcut": "Ctrl+Shift+T"
+            },
+            {
+              "id": "demo.resetState",
+              "name": "Reset fictional state",
+              "description": "Reset only synthetic playground state.",
+              "parameters": [
+                {
+                  "name": "scope",
+                  "label": "Scope",
+                  "type": "select",
+                  "required": true,
+                  "options": ["cart", "profile", "all"]
+                }
+              ],
+              "destructive": true,
+              "mutating": true
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

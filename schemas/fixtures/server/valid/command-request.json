@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "control.command_request",
+  "id": "cmd-req-1",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "cmd-req-1",
+    "commandId": "demo.toggleFlag",
+    "params": {
+      "enabled": true,
+      "reason": "synthetic check"
+    }
+  }
+}

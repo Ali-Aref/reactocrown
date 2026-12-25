@@ -35,6 +35,11 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   Navigation ref integration, bounded nested route hierarchy/redacted params,
   navigation-only observed history, SQLite migration 7, Tauri commands and the
   Navigation UI/playground routes/fixture.
+- [Custom Commands inspector](architecture/commands-inspector.md) —
+  `client.registerCommand`, explicit typed parameter schemas, bounded registry
+  snapshots and correlated execution results, live-session authorization,
+  confirmation/unknown-outcome handling, SQLite migration 8, Tauri commands and
+  the Commands UI/playground lab.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -67,6 +72,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   `@reactocrown/navigation`, Expo Router bridge + React Navigation ref
   integration, bounded route hierarchy/params/history, SQLite migration 7 and
   nested playground routes/RN fixture.
+- [Sprint 10](sprints/sprint-10.md) — Custom Commands inspector,
+  `client.registerCommand`, typed parameter forms, destructive confirmation,
+  correlated timeout/no-retry outcomes, SQLite migration 8 and playground lab.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

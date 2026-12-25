@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "control.command_response",
+  "id": "cmd-res-bad2",
+  "timestamp": 1766500000200,
+  "payload": {
+    "requestId": "cmd-req-1",
+    "commandId": "demo.toggleFlag",
+    "ok": true,
+    "result": null,
+    "resultTruncated": false,
+    "error": "nope"
+  }
+}

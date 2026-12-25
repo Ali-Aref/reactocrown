@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "control.command_response",
+  "id": "cmd-res-2",
+  "timestamp": 1766500000300,
+  "payload": {
+    "requestId": "cmd-req-2",
+    "commandId": "demo.resetState",
+    "ok": false,
+    "error": "Synthetic failure.",
+    "durationMs": 5
+  }
+}

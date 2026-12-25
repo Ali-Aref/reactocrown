@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "control.command_request",
+  "id": "cmd-req-bad1",
+  "timestamp": 1766500000100,
+  "payload": {
+    "requestId": "cmd-req-bad1",
+    "commandId": "demo.toggleFlag",
+    "params": {
+      "enabled": {
+        "nested": true
+      }
+    }
+  }
+}

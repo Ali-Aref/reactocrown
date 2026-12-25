@@ -49,6 +49,7 @@ import {
   updatePlaygroundStorageValues,
 } from "../../src/storage";
 import { usePlaygroundNavigation, type PlaygroundNavigationSource } from "../../src/navigation";
+import { registerPlaygroundCommands } from "../../src/commands";
 import { C as THEME_C } from "../../src/theme";
 
 const C = THEME_C;
@@ -151,6 +152,7 @@ export default function SetupScreen() {
   const storageTeardownRef = useRef<(() => void) | null>(null);
   const queryTeardownRef = useRef<(() => void) | null>(null);
   const navigationTeardownRef = useRef<(() => void) | null>(null);
+  const commandsTeardownRef = useRef<(() => void) | null>(null);
   const burstCancelRef = useRef(false);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const labSequenceRef = useRef(0);
@@ -190,6 +192,12 @@ export default function SetupScreen() {
         // Extension teardown already isolates failures; keep unmount safe.
       }
       navigationTeardownRef.current = null;
+      try {
+        commandsTeardownRef.current?.();
+      } catch {
+        // Command unregister teardown is isolated.
+      }
+      commandsTeardownRef.current = null;
       disposePlaygroundQueryObservers();
       resetPlaygroundQueries();
       clientRef.current?.disconnect();
@@ -249,6 +257,12 @@ export default function SetupScreen() {
         // Isolated teardown of the previous client's extension.
       }
       navigationTeardownRef.current = null;
+      try {
+        commandsTeardownRef.current?.();
+      } catch {
+        // Isolated teardown of the previous client's registered commands.
+      }
+      commandsTeardownRef.current = null;
       const client = configureClient({
         url: serverUrl,
         token: trimmedToken,
@@ -266,6 +280,7 @@ export default function SetupScreen() {
       );
       const navigationExtension = rotateExtension(navigationSource);
       navigationTeardownRef.current = client.use(navigationExtension);
+      commandsTeardownRef.current = registerPlaygroundCommands(client);
       unsubscribeRef.current?.();
       clientRef.current = client;
       setConfigured(true);
@@ -1684,12 +1699,37 @@ export default function SetupScreen() {
         </View>
 
         <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Custom commands lab · Sprint 10</Text>
+            <Badge label="3 REGISTERED" color={C.primary} background={C.primaryMuted} />
+          </View>
+          <Text style={styles.bodyText}>
+            Three explicit commands are registered with client.registerCommand(...) before each
+            connect: Refresh demo config (select scope + optional note), Toggle fake development
+            flag (boolean enabled) and Reset fictional state (destructive select scope). Open
+            Commands in ReactoCrown to execute them, confirm destructive resets, and inspect
+            redacted results and execution-only history. No arbitrary eval, shell or remote code
+            loading is registered.
+          </Text>
+          <View style={styles.statusGrid}>
+            <Row
+              label="Experimental flag"
+              value={String(useProfileStore.getState().flags.experimentalSync)}
+            />
+            <Row label="Command capability" value="commands · 3 registered commands" />
+          </View>
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.cardTitle}>Device identity</Text>
           <View style={styles.statusGrid}>
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
-            <Row label="Capabilities" value="logs, network, state, storage, queries, navigation" />
+            <Row
+              label="Capabilities"
+              value="logs, network, state, storage, queries, navigation, commands"
+            />
             <Row label="Zustand stores" value="playground-cart · playground-profile" />
             <Row label="Storage providers" value="playground-mmkv · playground-async-storage" />
             <Row label="QueryClient" value="playground-react-query · TanStack Query v5" />
@@ -1741,7 +1781,10 @@ export default function SetupScreen() {
             9. For Navigation: open the Tasks or RN fixture tab after connecting, push dynamic
             routes, switch tabs, toggle params and go back; inspect Navigation in ReactoCrown for
             hierarchy, redacted params and navigation-only history. Choose the navigation source
-            before Connect.
+            before Connect.{"\n"}
+            10. For Commands: open Commands in ReactoCrown to inspect the three registered commands,
+            run a parameterized command, toggle the fake flag, test invalid input and a destructive
+            reset confirmation, and inspect redacted results/history.
           </Text>
         </View>
 

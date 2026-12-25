@@ -1,3 +1,4 @@
+import type { CommandDefinition } from "./commands";
 import type {
   Capability,
   ClientMetadata,
@@ -309,6 +310,7 @@ export interface ReactoCrownClient {
   use(extension: ReactoCrownExtension): () => void;
   flush(): Promise<void>;
   subscribe(listener: (status: ReactoCrownStatus) => void): () => void;
+  registerCommand(command: CommandDefinition): () => void;
   log(level: LogLevel, message: string, ...args: unknown[]): void;
   logEntry(input: LogEntryInput): void;
   trace(message: string, ...args: unknown[]): void;

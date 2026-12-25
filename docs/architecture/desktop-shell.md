@@ -332,7 +332,7 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   (read-only) and Profile Store (edits enabled only for `profile.displayName`)
   with synthetic secrets, nested objects, rapid-update/coalescing and
   sensitive-rotation controls; teardown runs on client replacement/unmount.
-- **Later sprint scope:** Commands inspector (10), Sessions library/import (11),
+- **Later sprint scope:** Sessions library/import (11),
   configurable settings/privacy/LAN controls (12) and packaging/benchmarks
   (13). Query inspection is delivered in Sprint 08 and navigation inspection
   in Sprint 09 above.
@@ -373,10 +373,10 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   network events; playground has Instance A/B profile metadata for two device
   instances. See [devices-overview.md](devices-overview.md).
 - Still later sprint scope after Sprint 05: state/storage/queries/navigation/
-  commands inspectors (06–10), full Sessions library/import/rename (11),
+  commands inspectors (06–10, delivered), full Sessions library/import/rename (11),
   settings/privacy/LAN controls (12), packaging/benchmarks (13). State,
   storage, queries and navigation inspectors are delivered in Sprints 06–09
-  above; commands remain next.
+  and Commands (Sprint 10); Sessions remain next.
 
 ## Sprint 04 network capture boundaries
 
@@ -467,3 +467,35 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   approved secure LAN option. LAN/insecure fallback is not implemented.
 - The playground uses Android `adb reverse` loopback only. iOS and physical
   local-network/LAN connections are untested and unsupported in Sprint 02.
+
+## Sprint 10 Custom Commands boundaries
+
+- **SDK (`packages/core`):** `client.registerCommand({ id, name, description,
+parameters, permissions, shortcut?, handler })` returns an idempotent
+  unregister function. Supported typed parameters are `string`, `number`,
+  `boolean` and `select`; invalid ids/schemas, duplicate ids and more than 50
+  commands throw. Registering before connect adds the `commands` capability;
+  register/unregister publishes bounded `command.registry` snapshots.
+- **Protocol/events:** `command.registry` event plus correlated
+  `control.command_request`/`control.command_response` messages with shared
+  Ts/Rust validators and fixtures. Requests are primitive-only params; results
+  are bounded/redacted JSON (16 KiB, depth 8) or bounded safe errors.
+  `handleCommandRequest` deduplicates request ids, validates parameters against
+  the registered descriptor and never evaluates code or shell commands.
+- **Engine/storage:** `Core` accepts command registry events only for the
+  `commands` capability, tracks registered ids, records sanitized execution
+  outcomes and emits `CoreEvent::Commands`. SQLite migration 8 adds
+  `command_registries`, `command_descriptors` and `command_executions` with FK
+  cascade, idempotent request ids, cap default 200/max 1000, second-pass
+  redaction and session isolation. `ServerControl::request_command` enforces
+  live-session + registered-id authorization, bounded pending requests,
+  timeout/duplicate/disconnect behavior and no automatic retry.
+- **IPC/UI:** typed `get_command_registry`, `list_command_history` and
+  `execute_command` commands; coalesced `{kind:"commands",events}` live count
+  trigger. `/commands` renders the command table, search, typed parameter form,
+  destructive confirmation, execution status/result/error/unknown-outcome
+  notes, copy actions and Commands-only history, with history/demo read-only
+  states. No raw SQL/shell/eval/generic action channel exists.
+- **Playground:** three explicit commands (`playground.refreshConfig`,
+  `playground.toggleFlag`, `playground.resetState`) registered before connect
+  and a Sprint 10 lab card. Figma visual acceptance remains blocked/pending.

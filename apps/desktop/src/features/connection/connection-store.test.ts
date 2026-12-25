@@ -148,6 +148,10 @@ describe("connection store desktop bridge", () => {
     expect(useConnectionStore.getState().liveQueryRevision).toBe(1);
     expect(useConnectionStore.getState().receivedNavigationEvents).toBe(4);
     expect(useConnectionStore.getState().liveNavigationRevision).toBe(1);
+
+    mocks.onUpdate!({ kind: "commands", events: 2 });
+    expect(useConnectionStore.getState().receivedCommandEvents).toBe(2);
+    expect(useConnectionStore.getState().liveCommandRevision).toBe(1);
   });
 
   it("stays preview-only without a desktop backend", async () => {

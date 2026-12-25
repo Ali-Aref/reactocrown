@@ -1361,3 +1361,238 @@ async fn query_requests_correlate_validate_mismatches_timeout_and_disconnect() {
     );
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn command_requests_validate_registration_round_trip_timeout_and_disconnect() {
+    use reactocrown_protocol::{
+        CommandDescriptorPayload, CommandParameterPayload, CommandParameterType,
+        CommandRegistryPayload, CommandResponsePayload,
+    };
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let mut hello = hello_message(&token);
+    if let ClientMessage::Hello { payload, .. } = &mut hello {
+        payload.capabilities.push(Capability::Commands);
+    }
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello).await;
+    let session_id = match recv_server(&mut client).await {
+        ServerMessage::Welcome { payload, .. } => payload.session_id,
+        other => panic!("expected welcome, got {other:?}"),
+    };
+    let control = handle.control();
+
+    // Without a registry event the command is not authorized yet.
+    assert_eq!(
+        control
+            .request_command(
+                &session_id,
+                "demo.echo",
+                "Echo",
+                serde_json::json!({ "value": "x" }),
+                Duration::from_millis(50),
+            )
+            .await
+            .unwrap_err(),
+        ServerActionError::CommandNotRegistered
+    );
+    assert_eq!(
+        control
+            .request_command(
+                "sess_missing",
+                "demo.echo",
+                "Echo",
+                serde_json::json!({}),
+                Duration::from_millis(50),
+            )
+            .await
+            .unwrap_err(),
+        ServerActionError::NotConnected
+    );
+
+    let registry = Event::CommandRegistry {
+        id: "evt-cmd-reg-1".to_string(),
+        timestamp: reactocrown_core::now_ms(),
+        payload: CommandRegistryPayload {
+            registry_revision: 1,
+            captured_at_ms: reactocrown_core::now_ms(),
+            truncated: false,
+            commands: vec![CommandDescriptorPayload {
+                id: "demo.echo".to_string(),
+                name: "Echo".to_string(),
+                description: "Synthetic command".to_string(),
+                parameters: vec![CommandParameterPayload {
+                    name: "value".to_string(),
+                    label: "Value".to_string(),
+                    parameter_type: CommandParameterType::String,
+                    required: true,
+                    description: None,
+                    options: None,
+                }],
+                destructive: false,
+                mutating: false,
+                shortcut: None,
+            }],
+        },
+    };
+    send_json(
+        &mut client,
+        &batch_message("batch-cmd-reg", 1, vec![registry], 0),
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::Ack { .. }
+    ));
+    assert!(core.is_command_registered(&session_id, "demo.echo"));
+
+    // Correlated round trip.
+    let request_control = control.clone();
+    let request_session = session_id.clone();
+    let request = tokio::spawn(async move {
+        request_control
+            .request_command(
+                &request_session,
+                "demo.echo",
+                "Echo",
+                serde_json::json!({ "value": "hello" }),
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    let request_id = match recv_server(&mut client).await {
+        ServerMessage::CommandRequest { id, payload, .. } => {
+            assert_eq!(payload.request_id, id);
+            assert_eq!(payload.command_id, "demo.echo");
+            assert_eq!(payload.params["value"], "hello");
+            payload.request_id
+        }
+        other => panic!("expected command request, got {other:?}"),
+    };
+    // A mismatched command id response is ignored; the request stays pending.
+    send_json(
+        &mut client,
+        &ClientMessage::CommandResponse {
+            v: PROTOCOL_VERSION,
+            id: "cmd-res-mismatch".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: Box::new(CommandResponsePayload {
+                request_id: request_id.clone(),
+                command_id: "demo.other".to_string(),
+                ok: true,
+                result: Some(serde_json::json!("ignored")),
+                result_truncated: Some(false),
+                error: None,
+                duration_ms: Some(1),
+            }),
+        },
+    )
+    .await;
+    send_json(
+        &mut client,
+        &ClientMessage::CommandResponse {
+            v: PROTOCOL_VERSION,
+            id: "cmd-res-ok".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: Box::new(CommandResponsePayload {
+                request_id,
+                command_id: "demo.echo".to_string(),
+                ok: true,
+                result: Some(serde_json::json!({ "value": "hello" })),
+                result_truncated: Some(false),
+                error: None,
+                duration_ms: Some(4),
+            }),
+        },
+    )
+    .await;
+    let outcome = request
+        .await
+        .expect("task joined")
+        .expect("command response");
+    assert!(outcome.ok);
+    assert_eq!(
+        outcome.result,
+        Some(serde_json::json!({ "value": "hello" }))
+    );
+
+    // Silent client times out; a late response is ignored after cleanup.
+    let timeout_control = control.clone();
+    let timeout_session = session_id.clone();
+    let timeout_request = tokio::spawn(async move {
+        timeout_control
+            .request_command(
+                &timeout_session,
+                "demo.echo",
+                "Echo",
+                serde_json::json!({ "value": "slow" }),
+                Duration::from_millis(80),
+            )
+            .await
+    });
+    let timeout_request_id = match recv_server(&mut client).await {
+        ServerMessage::CommandRequest { payload, .. } => payload.request_id,
+        other => panic!("expected command request, got {other:?}"),
+    };
+    assert_eq!(
+        timeout_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::Timeout
+    );
+    send_json(
+        &mut client,
+        &ClientMessage::CommandResponse {
+            v: PROTOCOL_VERSION,
+            id: "cmd-res-late".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: Box::new(CommandResponsePayload {
+                request_id: timeout_request_id,
+                command_id: "demo.echo".to_string(),
+                ok: true,
+                result: Some(serde_json::json!("late")),
+                result_truncated: Some(false),
+                error: None,
+                duration_ms: Some(90),
+            }),
+        },
+    )
+    .await;
+    send_json(
+        &mut client,
+        &ClientMessage::Ping {
+            v: PROTOCOL_VERSION,
+            id: "ping-after-cmd-timeout".to_string(),
+            timestamp: reactocrown_core::now_ms(),
+            payload: PingPayload { nonce: None },
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::Pong { .. }
+    ));
+
+    // Disconnecting fails a pending command request instead of hanging.
+    let pending_control = control.clone();
+    let pending_session = session_id.clone();
+    let pending_request = tokio::spawn(async move {
+        pending_control
+            .request_command(
+                &pending_session,
+                "demo.echo",
+                "Echo",
+                serde_json::json!({ "value": "pending" }),
+                Duration::from_secs(2),
+            )
+            .await
+    });
+    assert!(matches!(
+        recv_server(&mut client).await,
+        ServerMessage::CommandRequest { .. }
+    ));
+    client.close(None).await.expect("close client");
+    assert_eq!(
+        pending_request.await.expect("task joined").unwrap_err(),
+        ServerActionError::ResponseLost
+    );
+    handle.shutdown().await;
+}

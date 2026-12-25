@@ -4,7 +4,12 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 09 adds the **Navigation** inspector backed by
+Sprint 10 adds the **Commands** inspector: registered command list with
+name/description/parameter count/shortcut/Execute action, typed parameter
+inputs, destructive confirmation dialogs, execution loading/result/error/
+timeout-unknown states, copy actions, a Commands-only sanitized execution
+history, and honest missing-capability/no-commands/waiting/demo/read-only
+states. Sprint 09 added the **Navigation** inspector backed by
 `@reactocrown/navigation` and real Expo Router / React Navigation state:
 separate Route tree and navigation-only Action history views, expandable
 collapse hierarchy, current/previous/active-path/stack/tab metadata, search,
@@ -42,6 +47,7 @@ Sessions library arrive in later sprints; see the
 [storage inspector architecture](../../docs/architecture/storage-inspector.md),
 [query inspector architecture](../../docs/architecture/query-inspector.md),
 [navigation inspector architecture](../../docs/architecture/navigation-inspector.md),
+[commands inspector architecture](../../docs/architecture/commands-inspector.md),
 [multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
 and [log storage architecture](../../docs/architecture/log-storage.md).
 
@@ -61,7 +67,7 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
 - `src/components/` — shared UI primitives in `ui/` plus reusable presentation
   components.
 - `src/features/` — feature modules such as shell, welcome, overview, logs,
-  network, state, storage, queries, navigation, settings, connection, devices,
+  network, state, storage, queries, navigation, commands, settings, connection, devices,
   palette, demo fixtures and upcoming screens.
 - `src/lib/` — formatting, theme, preferences schema, platform helpers and
   clipboard utilities.
@@ -87,7 +93,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
   `list_mutations`, `get_query_detail`, `get_mutation_detail`,
   `fetch_query_detail`, `fetch_mutation_detail`, `request_query_resync`,
   `perform_query_action`, `get_navigation_integration`, `get_navigation_state`,
-  `list_navigation_history`.
+  `list_navigation_history`, `get_command_registry`, `list_command_history`,
+  `execute_command`.
 - `public/` — static frontend assets.
 
 ## Development

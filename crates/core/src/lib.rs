@@ -16,16 +16,18 @@ use reactocrown_protocol::{
     NavigationNavigatorType, NavigationNodeKind, RejectionCode, StateChangeKind, MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
-    sanitize_captured_log, sanitize_captured_navigation_event, sanitize_captured_network_cancel,
-    sanitize_captured_network_complete, sanitize_captured_network_failure,
-    sanitize_captured_network_start, sanitize_captured_query_event, sanitize_captured_state_event,
-    sanitize_captured_storage_provider, CapturedLog, CapturedMutationMetadata,
-    CapturedNavigationAction, CapturedNavigationEvent, CapturedNavigationIntegration,
-    CapturedNavigationNode, CapturedNavigationState, CapturedNetworkCancel,
-    CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart,
-    CapturedQueryEvent, CapturedQueryIntegration, CapturedQueryMetadata, CapturedQueryRemoved,
-    CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot, CapturedStateUpdate,
-    CapturedStorageProvider, SessionMetadata, Storage, StorageConfig, StorageHealth,
+    sanitize_captured_command_registry, sanitize_captured_log, sanitize_captured_navigation_event,
+    sanitize_captured_network_cancel, sanitize_captured_network_complete,
+    sanitize_captured_network_failure, sanitize_captured_network_start,
+    sanitize_captured_query_event, sanitize_captured_state_event,
+    sanitize_captured_storage_provider, sanitize_command_execution, CapturedCommandRegistry,
+    CapturedLog, CapturedMutationMetadata, CapturedNavigationAction, CapturedNavigationEvent,
+    CapturedNavigationIntegration, CapturedNavigationNode, CapturedNavigationState,
+    CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
+    CapturedNetworkStart, CapturedQueryEvent, CapturedQueryIntegration, CapturedQueryMetadata,
+    CapturedQueryRemoved, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
+    CapturedStateUpdate, CapturedStorageProvider, CommandExecutionRecord, SessionMetadata, Storage,
+    StorageConfig, StorageHealth,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -159,6 +161,7 @@ pub enum CoreEvent {
     Storage,
     Query,
     Navigation,
+    Commands,
     DeviceUpdated(DeviceSnapshot),
     StatusChanged,
 }
@@ -188,11 +191,28 @@ struct SessionState {
     seen_set: HashSet<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct CommandExecutionInput {
+    pub session_id: String,
+    pub request_id: String,
+    pub command_id: String,
+    pub command_name: String,
+    pub params: serde_json::Value,
+    pub status: String,
+    pub result: Option<serde_json::Value>,
+    pub result_truncated: bool,
+    pub error: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub started_at_ms: u64,
+    pub executed_at_ms: u64,
+}
+
 struct State {
     pairing: PairingState,
     pairing_ttl_ms: u64,
     devices: Vec<DeviceSnapshot>,
     sessions: HashMap<String, SessionState>,
+    session_commands: HashMap<String, HashSet<String>>,
     recent_logs: VecDeque<LogPreview>,
     started_at_ms: u64,
     total_events: u64,
@@ -294,6 +314,7 @@ impl Core {
                 pairing_ttl_ms: ttl_ms,
                 devices: Vec::new(),
                 sessions: HashMap::new(),
+                session_commands: HashMap::new(),
                 recent_logs: VecDeque::with_capacity(PREVIEW_CAPACITY),
                 started_at_ms: now,
                 total_events: 0,
@@ -565,6 +586,7 @@ impl Core {
     pub fn disconnect_session(&self, session_id: &str) -> Option<DeviceSnapshot> {
         let mut state = self.inner.lock().expect("core state lock");
         state.sessions.remove(session_id);
+        state.session_commands.remove(session_id);
         let disconnected_at_ms = now_ms();
         let updated = if let Some(device) = state
             .devices
@@ -607,6 +629,53 @@ impl Core {
         for session_id in sessions {
             self.disconnect_session(&session_id);
         }
+    }
+
+    pub fn is_command_registered(&self, session_id: &str, command_id: &str) -> bool {
+        let state = self.inner.lock().expect("core state lock");
+        let connected = state.devices.iter().any(|device| {
+            device.session_id == session_id
+                && device.status == DeviceStatus::Connected
+                && device.capabilities.contains(&Capability::Commands)
+        });
+        connected
+            && state
+                .session_commands
+                .get(session_id)
+                .is_some_and(|commands| commands.contains(command_id))
+    }
+
+    pub fn record_command_execution(&self, input: CommandExecutionInput) {
+        {
+            let state = self.inner.lock().expect("core state lock");
+            if !state
+                .devices
+                .iter()
+                .any(|device| device.session_id == input.session_id)
+            {
+                return;
+            }
+        }
+        let pairing_token = self.pairing_info().token;
+        let mut record = CommandExecutionRecord {
+            session_id: input.session_id,
+            request_id: input.request_id,
+            command_id: input.command_id,
+            command_name: input.command_name,
+            params: input.params,
+            status: input.status,
+            result: input.result,
+            result_truncated: input.result_truncated,
+            error: input.error,
+            duration_ms: input.duration_ms,
+            started_at_ms: input.started_at_ms,
+            executed_at_ms: input.executed_at_ms,
+        };
+        sanitize_command_execution(&mut record, &[pairing_token.as_str()]);
+        if let Some(storage) = &self.storage {
+            storage.insert_command_executions(vec![record]);
+        }
+        let _ = self.events.send(CoreEvent::Commands);
     }
 
     fn remember_event_id(session: &mut SessionState, event_id: &str) -> bool {
@@ -653,6 +722,7 @@ impl Core {
         let mut captured_storage: Vec<CapturedStorageProvider> = Vec::new();
         let mut captured_query: Vec<CapturedQueryEvent> = Vec::new();
         let mut captured_navigation: Vec<CapturedNavigationEvent> = Vec::new();
+        let mut captured_commands: Vec<CapturedCommandRegistry> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -1200,6 +1270,45 @@ impl Core {
                     sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
+                Event::CommandRegistry {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Commands)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let ids: HashSet<String> = payload
+                        .commands
+                        .iter()
+                        .map(|item| item.id.clone())
+                        .collect();
+                    state.session_commands.insert(session_id.to_string(), ids);
+                    let mut registry = CapturedCommandRegistry {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        registry_revision: payload.registry_revision,
+                        captured_at_ms: payload.captured_at_ms,
+                        truncated: payload.truncated,
+                        commands: payload.commands,
+                    };
+                    sanitize_captured_command_registry(
+                        &mut registry,
+                        &StorageConfig::default(),
+                        &[&pairing_token],
+                    );
+                    captured_commands.push(registry);
+                }
             }
         }
 
@@ -1224,12 +1333,14 @@ impl Core {
         let has_storage = !captured_storage.is_empty();
         let has_query = !captured_query.is_empty();
         let has_navigation = !captured_navigation.is_empty();
+        let has_commands = !captured_commands.is_empty();
         if !previews.is_empty()
             || has_network
             || has_state
             || has_storage
             || has_query
             || has_navigation
+            || has_commands
         {
             state.last_event_at_ms = Some(now);
         }
@@ -1262,6 +1373,9 @@ impl Core {
             if has_navigation {
                 storage.insert_navigation_events(captured_navigation);
             }
+            if has_commands {
+                storage.insert_command_registries(captured_commands);
+            }
             if dropped > 0 {
                 storage.record_dropped(session_id, dropped);
             }
@@ -1284,6 +1398,9 @@ impl Core {
         }
         if has_navigation {
             let _ = self.events.send(CoreEvent::Navigation);
+        }
+        if has_commands {
+            let _ = self.events.send(CoreEvent::Commands);
         }
         if let Some(device) = updated_device {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device));
@@ -2638,5 +2755,123 @@ mod tests {
             .await
             .expect("logs-only navigation")
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn persists_command_registry_history_redaction_and_capability_enforcement() {
+        use reactocrown_protocol::{
+            CommandDescriptorPayload, CommandParameterPayload, CommandParameterType,
+            CommandRegistryPayload,
+        };
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage_and_ttl(Some(storage.clone()), Duration::from_secs(60));
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::Commands])
+            .unwrap();
+        let token = core.pairing_info().token;
+        let registry_event = Event::CommandRegistry {
+            id: "evt-cmd-reg-1".to_string(),
+            timestamp: now_ms(),
+            payload: CommandRegistryPayload {
+                registry_revision: 1,
+                captured_at_ms: now_ms(),
+                truncated: false,
+                commands: vec![CommandDescriptorPayload {
+                    id: "demo.echo".to_string(),
+                    name: "Echo".to_string(),
+                    description: "Echo a synthetic value".to_string(),
+                    parameters: vec![CommandParameterPayload {
+                        name: "scope".to_string(),
+                        label: "Scope".to_string(),
+                        parameter_type: CommandParameterType::String,
+                        required: true,
+                        description: None,
+                        options: None,
+                    }],
+                    destructive: false,
+                    mutating: true,
+                    shortcut: None,
+                }],
+            },
+        };
+        let outcome = core
+            .handle_batch(&session_id, batch(1, vec![registry_event]))
+            .unwrap();
+        assert_eq!(outcome.accepted, 1);
+        assert!(core.is_command_registered(&session_id, "demo.echo"));
+        assert!(!core.is_command_registered(&session_id, "demo.missing"));
+
+        core.record_command_execution(CommandExecutionInput {
+            session_id: session_id.clone(),
+            request_id: "cmd-req-1".to_string(),
+            command_id: "demo.echo".to_string(),
+            command_name: "Echo".to_string(),
+            params: serde_json::json!({ "scope": "synthetic", "password": "raw-password" }),
+            status: "success".to_string(),
+            result: Some(serde_json::json!({
+                "visible": "Synthetic result",
+                "apiToken": "raw-api-token",
+                "token": token,
+            })),
+            result_truncated: false,
+            error: None,
+            duration_ms: Some(5),
+            started_at_ms: now_ms().saturating_sub(5),
+            executed_at_ms: now_ms(),
+        });
+        storage.flush().await.expect("flush commands");
+        let registry = storage
+            .get_command_registry(&session_id)
+            .await
+            .expect("registry")
+            .expect("present");
+        assert_eq!(registry.commands.len(), 1);
+        let history = storage
+            .list_command_history(&session_id, None, None)
+            .await
+            .expect("history");
+        assert_eq!(history.len(), 1);
+        let encoded = serde_json::to_string(&history).expect("serialize history");
+        assert!(!encoded.contains("raw-password"));
+        assert!(!encoded.contains("raw-api-token"));
+        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("Synthetic result"));
+        assert!(encoded.contains("[redacted]"));
+
+        // Sessions without the commands capability reject registry events.
+        let (logs_only, _, _) = core
+            .register_session(
+                ClientMetadata {
+                    device_id: Some("commands-logs-only".to_string()),
+                    ..metadata()
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only session");
+        let rejected = core
+            .handle_batch(
+                &logs_only,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::CommandRegistry {
+                        id: "evt-cmd-denied".to_string(),
+                        timestamp: now_ms(),
+                        payload: CommandRegistryPayload {
+                            registry_revision: 1,
+                            captured_at_ms: now_ms(),
+                            truncated: false,
+                            commands: vec![],
+                        },
+                    }],
+                },
+            )
+            .expect("batch handled");
+        assert_eq!(rejected.accepted, 0);
+        assert_eq!(rejected.rejected, 1);
+
+        core.disconnect_session(&session_id).expect("disconnect");
+        assert!(!core.is_command_registered(&session_id, "demo.echo"));
     }
 }

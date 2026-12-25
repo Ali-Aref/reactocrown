@@ -16,6 +16,10 @@ import {
   type Capability,
   type ClientMessage,
   type ClientMetadata,
+  type CommandDescriptor,
+  type CommandRegistryPayload,
+  type CommandRequestPayload,
+  type CommandResponsePayload,
   type DeviceInfoPayload,
   type Event,
   type JsonValue,
@@ -53,6 +57,14 @@ import {
 } from "./network";
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
+import {
+  buildCommandErrorMessage,
+  normalizeCommandDefinition,
+  sanitizeCommandDescriptor,
+  sanitizeCommandResult,
+  validateCommandParams,
+  type CommandDefinition,
+} from "./commands";
 import {
   sanitizeNavigationActionPayload,
   sanitizeNavigationIntegrationPayload,
@@ -130,6 +142,11 @@ interface ExtensionRecord {
   context: ExtensionContext;
   teardown?: (() => void) | void;
   stopped: boolean;
+}
+
+interface CommandRecord {
+  descriptor: CommandDescriptor;
+  handler: CommandDefinition["handler"];
 }
 
 const STATE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -356,6 +373,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       connect: () => Promise.resolve(),
       disconnect: () => undefined,
       use: () => () => undefined,
+      registerCommand: () => () => undefined,
       flush: () => Promise.resolve(),
       subscribe: (listener) => {
         disabledListeners.add(listener);
@@ -456,6 +474,10 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   let pendingDropped = 0;
 
   const extensions = new Map<string, ExtensionRecord>();
+  const commands = new Map<string, CommandRecord>();
+  const commandResponses = new Map<string, CommandResponsePayload>();
+  const commandInFlight = new Set<string>();
+  let commandRegistryRevision = 0;
 
   function nextId(prefix: string): string {
     idCounter += 1;
@@ -485,6 +507,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   function currentCapabilities(): Capability[] {
     const combined = new Set<Capability>(resolved.capabilities);
+    if (commands.size > 0) {
+      combined.add("commands");
+    }
     for (const record of extensions.values()) {
       for (const capability of record.extension.capabilities ?? []) {
         if ((CAPABILITIES as readonly string[]).includes(capability)) {
@@ -549,6 +574,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   function buildEvent(type: "navigation.integration", payload: NavigationIntegrationPayload): Event;
   function buildEvent(type: "navigation.state", payload: NavigationStatePayload): Event;
   function buildEvent(type: "navigation.action", payload: NavigationActionPayload): Event;
+  function buildEvent(type: "command.registry", payload: CommandRegistryPayload): Event;
   function buildEvent(
     type:
       | "log.entry"
@@ -562,7 +588,8 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       | "query.removed"
       | "navigation.integration"
       | "navigation.state"
-      | "navigation.action",
+      | "navigation.action"
+      | "command.registry",
     payload:
       | LogEntryPayload
       | DeviceInfoPayload
@@ -575,7 +602,8 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       | QueryRemovedPayload
       | NavigationIntegrationPayload
       | NavigationStatePayload
-      | NavigationActionPayload,
+      | NavigationActionPayload
+      | CommandRegistryPayload,
   ): Event {
     return {
       id: nextId("evt"),
@@ -1173,6 +1201,8 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           capabilities: [...payload.capabilities],
         };
         lastServerMessageAt = now();
+        commandResponses.clear();
+        commandInFlight.clear();
         updateStatus({
           state: "connected",
           sessionId: payload.sessionId,
@@ -1183,6 +1213,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           server: negotiation,
         });
         notifyExtensionsConnected();
+        if (commands.size > 0 || currentCapabilities().includes("commands")) {
+          publishCommandRegistry();
+        }
         resolvePendingConnect();
         flushAvailableBatches();
         scheduleHeartbeat();
@@ -1202,6 +1235,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         break;
       case "control.query_request":
         dispatchExtensionAction(queryRequestToAction(message.payload));
+        break;
+      case "control.command_request":
+        handleCommandRequest(message.payload);
         break;
       case "control.rejected": {
         const payload = message.payload;
@@ -1491,6 +1527,170 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     } catch (error) {
       handleTransportFailure(error);
     }
+  }
+
+  function publishCommandRegistry(): void {
+    if (!enabled || currentStatus.state !== "connected") {
+      return;
+    }
+    commandRegistryRevision += 1;
+    const descriptors = Array.from(commands.values())
+      .slice(0, 50)
+      .map((record) => sanitizeCommandDescriptor(record.descriptor, resolved.redactor));
+    const payload: CommandRegistryPayload = {
+      registryRevision: commandRegistryRevision,
+      capturedAtMs: now(),
+      truncated: commands.size > descriptors.length,
+      commands: descriptors,
+    };
+    enqueueEvent(buildEvent("command.registry", payload));
+  }
+
+  function cacheCommandResponse(payload: CommandResponsePayload): void {
+    if (commandResponses.size >= 64 && !commandResponses.has(payload.requestId)) {
+      const oldest = commandResponses.keys().next().value;
+      if (typeof oldest === "string") {
+        commandResponses.delete(oldest);
+      }
+    }
+    commandResponses.set(payload.requestId, payload);
+  }
+
+  function sendCommandResponse(payload: CommandResponsePayload): void {
+    if (!enabled || currentStatus.state !== "connected" || !transport) {
+      return;
+    }
+    const message: ClientMessage = {
+      v: PROTOCOL_VERSION,
+      type: "control.command_response",
+      id: nextId("cmd-res"),
+      timestamp: now(),
+      payload,
+    };
+    try {
+      transport.send(serializeClientMessage(message));
+    } catch (error) {
+      handleTransportFailure(error);
+    }
+  }
+
+  function handleCommandRequest(payload: CommandRequestPayload): void {
+    if (!enabled || currentStatus.state !== "connected" || !transport) {
+      return;
+    }
+    const sessionIdAtStart = currentStatus.sessionId;
+    const requestId = payload.requestId;
+    if (commandInFlight.has(requestId)) {
+      return;
+    }
+    const cached = commandResponses.get(requestId);
+    if (cached) {
+      sendCommandResponse(cached);
+      return;
+    }
+    commandInFlight.add(requestId);
+    const startedAt = now();
+    const finish = (response: CommandResponsePayload): void => {
+      commandInFlight.delete(requestId);
+      if (
+        !enabled ||
+        currentStatus.state !== "connected" ||
+        !transport ||
+        currentStatus.sessionId !== sessionIdAtStart
+      ) {
+        return;
+      }
+      cacheCommandResponse(response);
+      sendCommandResponse(response);
+    };
+    const record = commands.get(payload.commandId);
+    if (!record) {
+      finish({
+        requestId,
+        commandId: payload.commandId,
+        ok: false,
+        error: buildCommandErrorMessage(
+          "Command is not registered in the connected application.",
+          "Command is not registered.",
+          resolved.redactor,
+        ),
+        durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
+      });
+      return;
+    }
+    const validation = validateCommandParams(record.descriptor, payload.params);
+    if (!validation.ok) {
+      finish({
+        requestId,
+        commandId: payload.commandId,
+        ok: false,
+        error: buildCommandErrorMessage(
+          validation.error,
+          "Invalid command input.",
+          resolved.redactor,
+        ),
+        durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
+      });
+      return;
+    }
+    const success = (result: unknown): void => {
+      const sanitized = sanitizeCommandResult(result, resolved.redactor);
+      finish({
+        requestId,
+        commandId: payload.commandId,
+        ok: true,
+        result: sanitized.value,
+        resultTruncated: sanitized.truncated,
+        durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
+      });
+    };
+    const failure = (error: unknown): void => {
+      finish({
+        requestId,
+        commandId: payload.commandId,
+        ok: false,
+        error: buildCommandErrorMessage(error, "Command failed.", resolved.redactor),
+        durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
+      });
+    };
+    try {
+      const result = record.handler(validation.params);
+      if (isThenable<unknown>(result)) {
+        void Promise.resolve(result).then(success).catch(failure);
+      } else {
+        success(result);
+      }
+    } catch (error) {
+      failure(error);
+    }
+  }
+
+  function registerCommand(definition: CommandDefinition): () => void {
+    if (!enabled) {
+      return () => undefined;
+    }
+    const normalized = normalizeCommandDefinition(definition);
+    const commandId = normalized.descriptor.id;
+    if (commands.has(commandId)) {
+      throw new Error(`Command "${commandId}" is already registered.`);
+    }
+    if (commands.size >= 50) {
+      throw new Error("ReactoCrown supports at most 50 registered commands per application.");
+    }
+    const record: CommandRecord = normalized;
+    commands.set(commandId, record);
+    publishCommandRegistry();
+    let removed = false;
+    return () => {
+      if (removed) {
+        return;
+      }
+      removed = true;
+      if (commands.get(commandId) === record) {
+        commands.delete(commandId);
+        publishCommandRegistry();
+      }
+    };
   }
 
   function storageRequestToAction(payload: StorageRequestPayload): ExtensionActionRequest {
@@ -2219,6 +2419,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     connect,
     disconnect,
     use,
+    registerCommand,
     flush,
     subscribe,
     log,

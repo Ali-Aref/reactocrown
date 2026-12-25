@@ -7,15 +7,15 @@ use reactocrown_storage::{Storage, StorageConfig};
 use tauri::Manager;
 
 use server_manager::{
-    clear_session_logs, clear_session_network, disconnect_device, edit_state,
+    clear_session_logs, clear_session_network, disconnect_device, edit_state, execute_command,
     export_network_request, export_session_logs, export_session_network, export_session_storage,
-    fetch_mutation_detail, fetch_query_detail, fetch_storage_value, get_log_detail,
-    get_mutation_detail, get_navigation_integration, get_navigation_state,
+    fetch_mutation_detail, fetch_query_detail, fetch_storage_value, get_command_registry,
+    get_log_detail, get_mutation_detail, get_navigation_integration, get_navigation_state,
     get_network_request_detail, get_query_detail, get_query_integration, get_server_status,
     get_session_overview, get_state_store_detail, get_storage_health, get_storage_key_detail,
-    list_log_sessions, list_mutations, list_navigation_history, list_queries, list_state_stores,
-    list_storage_providers, mutate_storage, perform_query_action, query_logs, query_network,
-    query_storage_keys, refresh_storage_keys, rename_device, request_query_resync,
+    list_command_history, list_log_sessions, list_mutations, list_navigation_history, list_queries,
+    list_state_stores, list_storage_providers, mutate_storage, perform_query_action, query_logs,
+    query_network, query_storage_keys, refresh_storage_keys, rename_device, request_query_resync,
     request_state_resync, rotate_pairing_token, set_network_preservation, start_server,
     stop_server, subscribe_live, ServerManager,
 };
@@ -85,6 +85,9 @@ pub fn run() {
             get_navigation_integration,
             get_navigation_state,
             list_navigation_history,
+            get_command_registry,
+            list_command_history,
+            execute_command,
             subscribe_live,
             get_storage_health,
             list_log_sessions,

@@ -106,13 +106,13 @@ SDK client                                   ReactoCrown embedded server
   are validated against the known list (`logs`, `network`, `state`, `storage`,
   `queries`, `navigation`, `commands`) and bounded to 8 unique entries. v1
   defines log, device, network lifecycle, state snapshot/update, storage.provider,
-  query metadata, navigation integration/state/action and command-reserved
-  messages (commands remain reserved for Sprint 10; no command events or
-  control messages exist yet). The SDK adds `network` when `networkCapture` is
-  enabled and adds extension capabilities such as `state`/`storage`/`queries`/
-  `navigation` when an extension declares them; the server rejects
-  state/storage/query/navigation events from sessions that did not declare the
-  matching capability.
+  query metadata, navigation integration/state/action and command registry
+  events plus correlated `control.command_request`/`control.command_response`
+  messages. The SDK adds `network` when `networkCapture` is enabled and adds
+  extension capabilities such as `state`/`storage`/`queries`/`navigation` and
+  `commands` when registrations declare them; the server rejects
+  state/storage/query/navigation/command events from sessions that did not
+  declare the matching capability.
 
 ### Envelope fields
 
@@ -307,7 +307,11 @@ in [network-capture.md](network-capture.md).
   `masked` flags where applicable) before transmission, then redacted again in
   Rust storage/export. Navigation route names, paths and params are bounded/
   redacted before transmission and again in Rust storage; no remote navigation
-  action messages exist. Command inspector messages arrive in Sprint 10.
+  action messages exist. Command descriptors and command results are bounded/
+  redacted before transmission and again in Rust storage/export; command
+  requests are only accepted for currently registered ids on a live commands-
+  capable session, with timeout/duplicate/disconnect handling and no automatic
+  retry.
 - The desktop preferences file still contains only local UI preferences. The
   pairing token is never persisted. Safe serialization bounds depth, object
   keys, array items, string lengths, total bytes, circular references, getters,
@@ -339,9 +343,10 @@ allowlisted server actions (`state.edit`, `state.resync`, `storage.list`,
 Sprint 06 and extended with the shared storage extension in Sprint 07;
 `createStorageExtension` plus `@reactocrown/mmkv`/
 `@reactocrown/async-storage` provider adapters use the same surface. No
-marketplace or remote code loading exists. `registerCommand` and correlated
-command messages remain reserved for Sprint 10 and are not part of the v1
-wire catalogue yet.
+marketplace or remote code loading exists. `client.registerCommand` and the
+correlated command messages are part of v1; see
+[commands-inspector.md](commands-inspector.md) for the schema, authorization,
+deduplication/timeout semantics and explicit execution surface.
 
 ## Public SDK surface (Sprint 02, extended in Sprint 03/04)
 
@@ -353,7 +358,8 @@ wire catalogue yet.
   `random`/`transportFactory`. Invalid non-loopback URLs throw synchronously
   when enabled.
 - Returned client: `status` snapshot, `connect()`, `disconnect()`,
-  `subscribe(listener)`, `use(extension)`, `flush()`, `log(level, message,
+  `subscribe(listener)`, `use(extension)`, `registerCommand(definition)`,
+  `flush()`, `log(level, message,
 ...args)`, `logEntry({level, message, source, args, stack})`, and
   `trace/debug/info/warn/error(message, ...args)`. `connect()` is idempotent
   while pending/connected and rejects with `ReactoCrownError` (carrying
