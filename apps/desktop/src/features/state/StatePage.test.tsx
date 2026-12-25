@@ -1,7 +1,8 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { usePreferencesStore } from "@/app/preferences-store";
 import { createDesktopQueryClient } from "@/app/query-client";
 import type * as ConnectionIpcModule from "@/features/connection/connection-ipc";
 import {
@@ -260,6 +261,28 @@ describe("StatePage", () => {
     await user.click(screen.getByRole("button", { name: "Expand all" }));
     expect(document.querySelector('[data-state-path="cart.subtotal"]')).not.toBeNull();
     expect(screen.getByRole("button", { name: "Refresh state inspector" })).toBeDisabled();
+  });
+
+  it("docks the state inspector to the bottom while keeping stores and tree visible", async () => {
+    mocks.desktop = false;
+    const user = userEvent.setup();
+    renderStatePage();
+
+    await screen.findByRole("complementary", { name: "State detail" });
+    await user.click(screen.getByRole("button", { name: "Dock inspector to bottom" }));
+    expect(usePreferencesStore.getState().preferences.inspectorPosition).toBe("bottom");
+
+    const inspector = screen.getByTestId("state-inspector");
+    expect(inspector.parentElement).toHaveClass("flex-col");
+    expect(
+      screen.getByRole("complementary", { name: "Registered state stores" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tree", { name: "State tree" })).toBeInTheDocument();
+
+    const separator = screen.getByRole("separator", { name: "Resize inspector" });
+    expect(separator).toHaveAttribute("aria-orientation", "horizontal");
+    fireEvent.keyDown(separator, { key: "ArrowUp" });
+    expect(usePreferencesStore.getState().preferences.inspectorHeight).toBe(316);
   });
 
   it("shows live snapshots, applies an allowlisted edit after confirmation and refreshes", async () => {

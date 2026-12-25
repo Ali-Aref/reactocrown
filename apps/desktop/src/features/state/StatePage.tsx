@@ -615,175 +615,182 @@ export function StatePage() {
     );
   } else {
     content = (
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside
-          aria-label="Registered state stores"
-          className="flex w-[234px] shrink-0 flex-col border-r border-border bg-surface"
-        >
-          <div className="flex shrink-0 items-center justify-between border-b border-border px-2.5 py-2">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-secondary">
-              Stores
-            </span>
-            <span className="font-mono text-[10px] text-muted">{stores.length}</span>
-          </div>
-          <div className="relative shrink-0 p-2">
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute left-4 top-1/2 size-3.5 -translate-y-1/2 text-muted"
-            />
-            <Input
-              aria-label="Search state stores"
-              placeholder="Search stores…"
-              value={storeSearch}
-              onChange={(event) => setStoreSearch(event.target.value)}
-              className="h-7 pl-7 text-[12px]"
-            />
-          </div>
-          <ul className="min-h-0 flex-1 overflow-auto">
-            {filteredStores.map((store) => (
-              <StoreListItem
-                key={store.storeId}
-                store={store}
-                selected={store.storeId === effectiveStoreId}
-                onSelect={() => {
-                  setSelectedStoreId(store.storeId);
-                  setSelectedPath(null);
-                  setInspectorOpen(true);
-                }}
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 overflow-hidden",
+          inspectorPosition === "right" ? "flex-row" : "flex-col",
+        )}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <aside
+            aria-label="Registered state stores"
+            className="flex w-[234px] shrink-0 flex-col border-r border-border bg-surface"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-border px-2.5 py-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-secondary">
+                Stores
+              </span>
+              <span className="font-mono text-[10px] text-muted">{stores.length}</span>
+            </div>
+            <div className="relative shrink-0 p-2">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-4 top-1/2 size-3.5 -translate-y-1/2 text-muted"
               />
-            ))}
-            {filteredStores.length === 0 ? (
-              <li className="px-3 py-4 text-[11px] leading-4 text-muted">
-                No stores match “{storeSearch.trim()}”.
-              </li>
-            ) : null}
-          </ul>
-        </aside>
+              <Input
+                aria-label="Search state stores"
+                placeholder="Search stores…"
+                value={storeSearch}
+                onChange={(event) => setStoreSearch(event.target.value)}
+                className="h-7 pl-7 text-[12px]"
+              />
+            </div>
+            <ul className="min-h-0 flex-1 overflow-auto">
+              {filteredStores.map((store) => (
+                <StoreListItem
+                  key={store.storeId}
+                  store={store}
+                  selected={store.storeId === effectiveStoreId}
+                  onSelect={() => {
+                    setSelectedStoreId(store.storeId);
+                    setSelectedPath(null);
+                    setInspectorOpen(true);
+                  }}
+                />
+              ))}
+              {filteredStores.length === 0 ? (
+                <li className="px-3 py-4 text-[11px] leading-4 text-muted">
+                  No stores match “{storeSearch.trim()}”.
+                </li>
+              ) : null}
+            </ul>
+          </aside>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          {detail ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <h2 className="truncate font-display text-[14px] font-semibold leading-5 text-foreground">
-                    {detail.name}
-                  </h2>
-                  <Badge
-                    tone="neutral"
-                    className="font-mono text-[10px] uppercase tracking-[0.04em]"
-                  >
-                    r{detail.revision}
-                  </Badge>
-                  <Badge
-                    tone={detail.editable ? "info" : "neutral"}
-                    className="font-mono text-[10px] uppercase tracking-[0.04em]"
-                  >
-                    {detail.editable ? "Edits enabled" : "Read-only"}
-                  </Badge>
-                  {detail.snapshotTruncated ? (
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+            {detail ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="truncate font-display text-[14px] font-semibold leading-5 text-foreground">
+                      {detail.name}
+                    </h2>
                     <Badge
-                      tone="warning"
+                      tone="neutral"
                       className="font-mono text-[10px] uppercase tracking-[0.04em]"
                     >
-                      Truncated
+                      r{detail.revision}
                     </Badge>
-                  ) : null}
-                  {detail.resyncRequired ? (
                     <Badge
-                      tone="warning"
+                      tone={detail.editable ? "info" : "neutral"}
                       className="font-mono text-[10px] uppercase tracking-[0.04em]"
                     >
-                      Resync needed
+                      {detail.editable ? "Edits enabled" : "Read-only"}
                     </Badge>
-                  ) : null}
+                    {detail.snapshotTruncated ? (
+                      <Badge
+                        tone="warning"
+                        className="font-mono text-[10px] uppercase tracking-[0.04em]"
+                      >
+                        Truncated
+                      </Badge>
+                    ) : null}
+                    {detail.resyncRequired ? (
+                      <Badge
+                        tone="warning"
+                        className="font-mono text-[10px] uppercase tracking-[0.04em]"
+                      >
+                        Resync needed
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted">
+                    {detail.storeId} · {formatBytes(detail.snapshotBytes)} ·{" "}
+                    {detail.updateCount.toLocaleString()} updates ·{" "}
+                    {detail.changeCount.toLocaleString()} changes
+                  </div>
                 </div>
-                <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted">
-                  {detail.storeId} · {formatBytes(detail.snapshotBytes)} ·{" "}
-                  {detail.updateCount.toLocaleString()} updates ·{" "}
-                  {detail.changeCount.toLocaleString()} changes
-                </div>
-              </div>
-              {!inspectorOpen ? (
+                {!inspectorOpen ? (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => setInspectorOpen(true)}
+                    aria-label="Open state detail inspector"
+                  >
+                    <PanelRight aria-hidden="true" className="size-3.5" />
+                    Detail
+                  </Button>
+                ) : null}
                 <Button
                   variant="secondary"
                   size="xs"
-                  onClick={() => setInspectorOpen(true)}
-                  aria-label="Open state detail inspector"
+                  onClick={() => {
+                    void copyText(JSON.stringify(detail.snapshot, null, 2) ?? "null", "State");
+                  }}
                 >
-                  <PanelRight aria-hidden="true" className="size-3.5" />
-                  Detail
+                  Copy state
                 </Button>
-              ) : null}
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => {
-                  void copyText(JSON.stringify(detail.snapshot, null, 2) ?? "null", "State");
-                }}
+              </div>
+            ) : null}
+
+            {detail?.resyncRequired ? (
+              <div
+                role="status"
+                className="flex shrink-0 items-center gap-1.5 border-b border-warning/30 bg-surface px-3 py-1.5 text-[11px] leading-4 text-warning"
               >
-                Copy state
-              </Button>
-            </div>
-          ) : null}
+                <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />A revision gap was
+                detected. A fresh snapshot will replace this view when the application answers.
+              </div>
+            ) : null}
+            {detail?.snapshotTruncated ? (
+              <div
+                role="status"
+                className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5 text-[11px] leading-4 text-muted"
+              >
+                <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+                The snapshot is bounded/truncated to keep transport and storage within limits.
+              </div>
+            ) : null}
 
-          {detail?.resyncRequired ? (
-            <div
-              role="status"
-              className="flex shrink-0 items-center gap-1.5 border-b border-warning/30 bg-surface px-3 py-1.5 text-[11px] leading-4 text-warning"
-            >
-              <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />A revision gap was
-              detected. A fresh snapshot will replace this view when the application answers.
-            </div>
-          ) : null}
-          {detail?.snapshotTruncated ? (
-            <div
-              role="status"
-              className="flex shrink-0 items-center gap-1.5 border-b border-border bg-surface px-3 py-1.5 text-[11px] leading-4 text-muted"
-            >
-              <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
-              The snapshot is bounded/truncated to keep transport and storage within limits.
-            </div>
-          ) : null}
-
-          {!isDemo && detailQuery.isPending ? (
-            <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
-              <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-              Loading state snapshot…
-            </div>
-          ) : !isDemo && detailQuery.isError ? (
-            <EmptyState
-              icon={AlertTriangle}
-              title="State store detail unavailable"
-              description={describeError(
-                detailQuery.error,
-                "The selected state store could not be read from local storage.",
-              )}
-              action={
-                <Button variant="secondary" size="sm" onClick={() => void refetchDetail()}>
-                  Retry
-                </Button>
-              }
-            />
-          ) : !detail ? (
-            <EmptyState
-              icon={SearchX}
-              title="State store not found"
-              description="The selected store may have been replaced or removed. Refresh to load the latest registered stores."
-            />
-          ) : (
-            <StateTree
-              value={detail.snapshot}
-              selectedPath={selectedPath}
-              onSelectPath={(path) => {
-                setSelectedPath(path);
-                setInspectorOpen(true);
-              }}
-              changedPaths={changedPaths}
-              editable={isLive && sessionSupportsState && detail.editable}
-              allowedPaths={detail.allowedPaths}
-            />
-          )}
-        </section>
+            {!isDemo && detailQuery.isPending ? (
+              <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
+                <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+                Loading state snapshot…
+              </div>
+            ) : !isDemo && detailQuery.isError ? (
+              <EmptyState
+                icon={AlertTriangle}
+                title="State store detail unavailable"
+                description={describeError(
+                  detailQuery.error,
+                  "The selected state store could not be read from local storage.",
+                )}
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => void refetchDetail()}>
+                    Retry
+                  </Button>
+                }
+              />
+            ) : !detail ? (
+              <EmptyState
+                icon={SearchX}
+                title="State store not found"
+                description="The selected store may have been replaced or removed. Refresh to load the latest registered stores."
+              />
+            ) : (
+              <StateTree
+                value={detail.snapshot}
+                selectedPath={selectedPath}
+                onSelectPath={(path) => {
+                  setSelectedPath(path);
+                  setInspectorOpen(true);
+                }}
+                changedPaths={changedPaths}
+                editable={isLive && sessionSupportsState && detail.editable}
+                allowedPaths={detail.allowedPaths}
+              />
+            )}
+          </section>
+        </div>
 
         {detail && inspectorOpen ? (
           <ResizableInspector
