@@ -213,10 +213,13 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 - Detail inspector: dock right/bottom, resizable, close/Escape, loading/error/
   retry/not-found states. Overview, Headers (redacted badges + explanation),
   Payload (query parameters + bounded request body/omitted states), Response
-  (JSON/raw toggle, omitted/truncated explanations, error callout), Timing
-  (reported phases only + honest explanation). Footer Copy URL, sanitized Copy
-  cURL (sensitive headers omitted, body truncated note) and Export selected
-  request. No replay action.
+  (bounded response body, omitted/truncated explanations, error callout),
+  Timing (reported phases only + honest explanation). Request and response
+  bodies show the full captured JSON or raw text with JSON/raw toggles, Copy
+  request/response payload buttons, and an in-payload search that highlights
+  matches with a match count without hiding non-matching content. Footer Copy
+  URL, sanitized Copy cURL (sensitive headers omitted, body truncated note) and
+  Export selected request. No replay action.
 - Honest states: no connected session, connected with no requests, no stored
   requests, no filter matches, storage unavailable, historical read-only,
   demo fixture (labeled, not exportable/clearable/preservable), preservation

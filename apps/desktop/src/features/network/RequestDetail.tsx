@@ -1,7 +1,16 @@
-import { AlertCircle, Copy, Download, LoaderCircle, RotateCw, Terminal } from "lucide-react";
+import {
+  AlertCircle,
+  Copy,
+  Download,
+  LoaderCircle,
+  RotateCw,
+  Search,
+  Terminal,
+} from "lucide-react";
 import { useState } from "react";
 import { FieldList } from "@/components/FieldList";
 import { JsonView } from "@/components/JsonView";
+import { Input } from "@/components/ui/input";
 import { MethodBadge, RequestStatusBadge } from "@/components/TechnicalBadges";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,9 +22,10 @@ import {
   networkStateLabel,
   parseQueryParams,
 } from "@/features/network/network-format";
-import type { NetworkDetail } from "@/features/network/network-types";
+import type { NetworkBody, NetworkDetail } from "@/features/network/network-types";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { copyText } from "@/lib/clipboard";
+import { highlightText } from "@/lib/highlight";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { httpStatusTone, type StatusTone } from "@/lib/technical";
 import { cn } from "@/lib/utils";
@@ -213,6 +223,140 @@ function rawBodyText(value: unknown): string {
   }
 }
 
+function countTextMatches(text: string, query: string): number {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) {
+    return 0;
+  }
+  const haystack = text.toLowerCase();
+  let count = 0;
+  let index = 0;
+  while ((index = haystack.indexOf(needle, index)) !== -1) {
+    count += 1;
+    index += needle.length;
+  }
+  return count;
+}
+
+function PayloadViewer({
+  title,
+  body,
+  omittedMessage,
+  truncatedMessage,
+  copyLabel,
+  copyName,
+  searchLabel,
+}: {
+  title: string;
+  body: NetworkBody | null;
+  omittedMessage: string;
+  truncatedMessage: string;
+  copyLabel: string;
+  copyName: string;
+  searchLabel: string;
+}) {
+  const [view, setView] = useState<"json" | "raw">("json");
+  const [search, setSearch] = useState("");
+  const bodyText = body ? rawBodyText(body.value) : "";
+  const query = search.trim();
+  const matchCount = query.length > 0 ? countTextMatches(bodyText, query) : 0;
+
+  return (
+    <section className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <h3 className={SECTION_LABEL}>{title}</h3>
+        {body?.truncated ? (
+          <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
+            truncated at capture limit
+          </span>
+        ) : null}
+        <span className="min-w-0 flex-1" />
+        {body ? (
+          <>
+            <div className="relative w-[180px]">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted"
+              />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search payload…"
+                aria-label={searchLabel}
+                className="h-[26px] pl-7 font-mono text-[11px]"
+              />
+            </div>
+            {query.length > 0 ? (
+              <span
+                aria-live="polite"
+                className={cn(
+                  "shrink-0 font-mono text-[10px] leading-4",
+                  matchCount > 0 ? "text-secondary" : "text-warning",
+                )}
+              >
+                {matchCount > 0
+                  ? `${matchCount} ${matchCount === 1 ? "match" : "matches"}`
+                  : "No matches"}
+              </span>
+            ) : null}
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => void copyText(bodyText, copyName)}
+              className="gap-1"
+            >
+              <Copy aria-hidden="true" className="size-3" />
+              {copyLabel}
+            </Button>
+            <div
+              role="group"
+              aria-label={`${title} view mode`}
+              className="flex shrink-0 items-center gap-0.5 rounded-[4px] border border-border bg-background p-0.5"
+            >
+              {(["json", "raw"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={view === mode}
+                  onClick={() => setView(mode)}
+                  className={cn(
+                    "h-[22px] rounded-[3px] px-2 font-mono text-[10px] uppercase leading-4 transition-colors duration-150",
+                    view === mode
+                      ? "bg-surface-selected text-foreground"
+                      : "text-muted hover:text-secondary",
+                  )}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+      </div>
+      {body ? (
+        <>
+          {view === "json" ? (
+            <JsonView value={body.value} highlight={query} />
+          ) : (
+            <pre className="overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-border bg-background p-2.5 font-mono text-[11px] leading-[18px] text-secondary">
+              {highlightText(bodyText, query, "raw-payload")}
+            </pre>
+          )}
+          {body.truncated ? (
+            <p className="rounded-[4px] border border-border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
+              {truncatedMessage}
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
+          {omittedMessage}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function QueryParameters({ url }: { url: string }) {
   const params = parseQueryParams(url);
   return (
@@ -250,8 +394,6 @@ export function RequestDetail({
   error?: string | null;
   onRetry?: () => void;
 }) {
-  const [bodyView, setBodyView] = useState<"json" | "raw">("json");
-
   if (loading) {
     return (
       <div className="flex items-center gap-2 px-3 py-4 font-mono text-[11px] leading-4 text-muted">
@@ -294,33 +436,6 @@ export function RequestDetail({
 
   const issue = getRequestIssue(detail);
   const statusText = formatNetworkStatus(detail);
-  const bodyViewToggle = (
-    <div
-      role="group"
-      aria-label="Response view mode"
-      className="flex shrink-0 items-center gap-0.5 rounded-[4px] border border-border bg-background p-0.5"
-    >
-      {(["json", "raw"] as const).map((mode) => (
-        <button
-          key={mode}
-          type="button"
-          aria-pressed={bodyView === mode}
-          onClick={() => setBodyView(mode)}
-          className={cn(
-            "h-[22px] rounded-[3px] px-2 font-mono text-[10px] uppercase leading-4 transition-colors duration-150",
-            bodyView === mode
-              ? "bg-surface-selected text-foreground"
-              : "text-muted hover:text-secondary",
-          )}
-        >
-          {mode}
-        </button>
-      ))}
-    </div>
-  );
-
-  const responseBodyText =
-    detail.responseBody !== null ? rawBodyText(detail.responseBody.value) : null;
   const responseOmittedMessage = detail.responseBodyOmitted
     ? bodyOmittedMessage(detail.responseBodyOmitted, "response", detail)
     : (detail.responseBodyUnavailable ?? null);
@@ -472,70 +587,35 @@ export function RequestDetail({
         <TabsContent value="payload">
           <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
             <QueryParameters url={detail.url} />
-            <section className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-2">
-                <h3 className={SECTION_LABEL}>Request body</h3>
-                {detail.requestBody?.truncated ? (
-                  <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
-                    truncated at capture limit
-                  </span>
-                ) : null}
-              </div>
-              {detail.requestBody ? (
-                <>
-                  <JsonView value={detail.requestBody.value} />
-                  {detail.requestBody.truncated ? (
-                    <p className="text-[11px] leading-4 text-secondary tint-warning rounded-[4px] border px-3 py-2">
-                      Request body was truncated at the configured capture limit. The app sent its
-                      original body.
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
-                  {requestBodyOmittedMessage ?? "No request body was captured."}
-                </p>
-              )}
-            </section>
+            <PayloadViewer
+              title="Request body"
+              body={detail.requestBody}
+              omittedMessage={requestBodyOmittedMessage ?? "No request body was captured."}
+              truncatedMessage="Request body was truncated at the configured capture limit. The app sent its original body."
+              copyLabel="Copy request payload"
+              copyName="Request payload"
+              searchLabel="Search request payload"
+            />
           </div>
         </TabsContent>
 
         <TabsContent value="response">
           <div className="flex flex-col gap-2.5 px-3 pb-2 pt-2">
-            {detail.responseBody ? (
-              <>
-                <div className="flex items-center gap-2">
-                  {detail.responseBody.truncated ? (
-                    <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
-                      truncated at capture limit
-                    </span>
-                  ) : null}
-                  <span className="min-w-0 flex-1" />
-                  {bodyViewToggle}
-                </div>
-                {bodyView === "json" ? (
-                  <JsonView value={detail.responseBody.value} />
-                ) : (
-                  <pre className="max-h-[340px] overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-border bg-background p-2.5 font-mono text-[11px] leading-[18px] text-secondary">
-                    {responseBodyText}
-                  </pre>
-                )}
-                {detail.responseBody.truncated ? (
-                  <p className="rounded-[4px] border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
-                    Response body exceeded the capture limit and was truncated for inspection. The
-                    app received its full original response.
-                  </p>
-                ) : null}
-              </>
-            ) : (
-              <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
-                {responseOmittedMessage ??
-                  detail.errorMessage ??
-                  (detail.state === "pending"
-                    ? "The request is still pending; no response has been received."
-                    : "No response body was captured.")}
-              </p>
-            )}
+            <PayloadViewer
+              title="Response body"
+              body={detail.responseBody}
+              omittedMessage={
+                responseOmittedMessage ??
+                detail.errorMessage ??
+                (detail.state === "pending"
+                  ? "The request is still pending; no response has been received."
+                  : "No response body was captured.")
+              }
+              truncatedMessage="Response body exceeded the capture limit and was truncated for inspection. The app received its full original response."
+              copyLabel="Copy response payload"
+              copyName="Response payload"
+              searchLabel="Search response payload"
+            />
             {detail.responseNote ? (
               <p className="rounded-[4px] border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
                 {detail.responseNote}

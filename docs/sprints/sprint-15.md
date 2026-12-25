@@ -16,10 +16,19 @@
 - **Desktop copy:** the omitted-body explanation and Settings capture-policy
   description reflect default-on bounded body capture; legacy stored
   `capture_disabled` rows explain how to re-enable capture.
-- **Tests/docs:** updated core network assertions for default body capture and
-  updated network capture, protocol, desktop shell, settings/privacy, SDK
-  integration, desktop README and project-plan notes.
+- **Payload inspection UI:** Request Detail Payload and Response tabs show the
+  full captured body in JSON or raw view, add Copy request payload / Copy
+  response payload actions, and provide in-payload search that highlights all
+  matches with a live match count without hiding non-matching lines. Raw view
+  no longer has an inner height cap.
+- **Tests/docs:** updated core network assertions for default body capture,
+  added payload copy/search/highlight UI coverage, and updated network capture,
+  protocol, desktop shell, settings/privacy, SDK integration, desktop README
+  and project-plan notes.
 
 ## Verification
 
-- `pnpm check`, `pnpm test`, `pnpm build:web` — see final check output.
+- `pnpm check` — pass.
+- `pnpm test` — pass (desktop UI 30 files / 165 tests, SDK 16 files / 97 tests,
+  Rust workspace tests).
+- `pnpm build:web` — pass.

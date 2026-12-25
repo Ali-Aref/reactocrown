@@ -170,6 +170,43 @@ describe("NetworkPage demo fixture", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows full payloads with copy and in-payload search highlighting", async () => {
+    const user = userEvent.setup();
+    seedHydratedPreferences({ workspace: "demo" });
+    renderNetworkPage();
+
+    await user.click(screen.getByRole("tab", { name: "Payload" }));
+    expect(screen.getByText("Request body")).toBeInTheDocument();
+    expect(screen.getByTestId("json-view")).toHaveTextContent('"cartId": "demo-cart-1"');
+
+    const requestSearch = screen.getByRole("textbox", { name: "Search request payload" });
+    await user.type(requestSearch, "cartId");
+    expect(screen.getByText("1 match")).toBeInTheDocument();
+    expect(screen.getByTestId("json-view").querySelector("mark")).toHaveTextContent("cartId");
+    await user.clear(requestSearch);
+    await user.type(requestSearch, "not-present");
+    expect(screen.getByText("No matches")).toBeInTheDocument();
+    expect(screen.getByTestId("json-view")).toHaveTextContent('"cartId": "demo-cart-1"');
+
+    await user.click(screen.getByRole("button", { name: "Copy request payload" }));
+    expect(await navigator.clipboard.readText()).toContain('"paymentToken": "[redacted]"');
+    expect(screen.getByText("Request payload copied")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Response" }));
+    expect(screen.getByText("Response body")).toBeInTheDocument();
+    const responseSearch = screen.getByRole("textbox", { name: "Search response payload" });
+    await user.type(responseSearch, "DEMO_FIXTURE_FAILURE");
+    expect(screen.getByText("1 match")).toBeInTheDocument();
+    expect(screen.getByTestId("json-view").querySelector("mark")).toHaveTextContent(
+      "DEMO_FIXTURE_FAILURE",
+    );
+    await user.click(screen.getByRole("button", { name: "Copy response payload" }));
+    const copied = await navigator.clipboard.readText();
+    expect(copied).toContain('"code": "DEMO_FIXTURE_FAILURE"');
+    expect(copied).toContain("Synthetic upstream failure for inspector preview.");
+    expect(screen.getByText("Response payload copied")).toBeInTheDocument();
+  });
+
   it("copies the URL and sanitized cURL, sorts, resizes and toggles columns", async () => {
     const user = userEvent.setup();
     seedHydratedPreferences({ workspace: "demo" });

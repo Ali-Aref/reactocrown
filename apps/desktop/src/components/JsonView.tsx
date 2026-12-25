@@ -1,11 +1,13 @@
+import type { ReactNode } from "react";
+import { highlightText } from "@/lib/highlight";
 import { cn } from "@/lib/utils";
 
 const TOKEN_PATTERN =
   /("(?:\\.|[^"\\])*")(\s*:)?|\b(?:true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
 const TOKEN_PATTERN_GLOBAL = new RegExp(TOKEN_PATTERN.source, "g");
 
-function tokenizeLine(line: string, lineIndex: number): React.ReactNode[] {
-  const nodes: React.ReactNode[] = [];
+function tokenizeLine(line: string, lineIndex: number, highlight: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
   let lastIndex = 0;
   TOKEN_PATTERN_GLOBAL.lastIndex = 0;
   let match = TOKEN_PATTERN_GLOBAL.exec(line);
@@ -14,7 +16,11 @@ function tokenizeLine(line: string, lineIndex: number): React.ReactNode[] {
     if (match.index > lastIndex) {
       nodes.push(
         <span key={`${lineIndex}-plain-${lastIndex}`} className="text-muted">
-          {line.slice(lastIndex, match.index)}
+          {highlightText(
+            line.slice(lastIndex, match.index),
+            highlight,
+            `${lineIndex}-plain-${lastIndex}`,
+          )}
         </span>,
       );
     }
@@ -24,37 +30,37 @@ function tokenizeLine(line: string, lineIndex: number): React.ReactNode[] {
       if (colon) {
         nodes.push(
           <span key={`${lineIndex}-key-${match.index}`} className="text-syntax-key">
-            {stringToken}
+            {highlightText(stringToken, highlight, `${lineIndex}-key-${match.index}`)}
           </span>,
         );
         nodes.push(
           <span key={`${lineIndex}-colon-${match.index}`} className="text-muted">
-            {colon}
+            {highlightText(colon, highlight, `${lineIndex}-colon-${match.index}`)}
           </span>,
         );
       } else {
         nodes.push(
           <span key={`${lineIndex}-string-${match.index}`} className="text-syntax-string">
-            {stringToken}
+            {highlightText(stringToken, highlight, `${lineIndex}-string-${match.index}`)}
           </span>,
         );
       }
     } else if (full === "true" || full === "false") {
       nodes.push(
         <span key={`${lineIndex}-bool-${match.index}`} className="text-syntax-boolean">
-          {full}
+          {highlightText(full, highlight, `${lineIndex}-bool-${match.index}`)}
         </span>,
       );
     } else if (full === "null") {
       nodes.push(
         <span key={`${lineIndex}-null-${match.index}`} className="text-syntax-null">
-          {full}
+          {highlightText(full, highlight, `${lineIndex}-null-${match.index}`)}
         </span>,
       );
     } else {
       nodes.push(
         <span key={`${lineIndex}-number-${match.index}`} className="text-syntax-number">
-          {full}
+          {highlightText(full, highlight, `${lineIndex}-number-${match.index}`)}
         </span>,
       );
     }
@@ -66,7 +72,7 @@ function tokenizeLine(line: string, lineIndex: number): React.ReactNode[] {
   if (lastIndex < line.length) {
     nodes.push(
       <span key={`${lineIndex}-tail-${lastIndex}`} className="text-muted">
-        {line.slice(lastIndex)}
+        {highlightText(line.slice(lastIndex), highlight, `${lineIndex}-tail-${lastIndex}`)}
       </span>,
     );
   }
@@ -74,7 +80,15 @@ function tokenizeLine(line: string, lineIndex: number): React.ReactNode[] {
   return nodes;
 }
 
-export function JsonView({ value, className }: { value: unknown; className?: string }) {
+export function JsonView({
+  value,
+  className,
+  highlight = "",
+}: {
+  value: unknown;
+  className?: string;
+  highlight?: string;
+}) {
   let text: string;
   try {
     text = JSON.stringify(value, null, 2) ?? String(value);
@@ -93,7 +107,7 @@ export function JsonView({ value, className }: { value: unknown; className?: str
       <code>
         {text.split("\n").map((line, lineIndex) => (
           <span key={lineIndex} className="block">
-            {line.length > 0 ? tokenizeLine(line, lineIndex) : "\u00A0"}
+            {line.length > 0 ? tokenizeLine(line, lineIndex, highlight) : "\u00A0"}
           </span>
         ))}
       </code>
