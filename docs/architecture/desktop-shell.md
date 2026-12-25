@@ -1,15 +1,18 @@
-# Desktop shell architecture (through Sprint 09)
+# Desktop shell architecture (through Sprint 11)
 
 ## Runtime shape
 
 ```text
 Tauri window (native OS WebView)
   └── React 19 + TypeScript + Vite UI
-        ├── Zustand stores: preferences, route, toasts, connection state
+        ├── Zustand stores: preferences, route, toasts, connection state, active device/session
         ├── TanStack Query (bounded caches) + TanStack Virtual log list
         ├── Radix primitives + local shadcn-style components
         └── Tauri commands + Channel<LiveUpdate>
               ├── load_preferences / save_preferences
+              ├── list_session_library / rename_session / delete_session
+              │   get_session_storage_usage / search_session_data
+              │   export_session_archive / import_session_archive
               ├── get_server_status / start_server / stop_server /
               │   rotate_pairing_token / disconnect_device / rename_device /
               │   subscribe_live / get_session_overview
@@ -28,10 +31,11 @@ Tauri window (native OS WebView)
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
                           ├── crates/core: pairing, sessions, normalized capture
-                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–7)
+                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–9)
                           ├── crates/server: Tokio/Axum WebSocket loopback :9090
                           ├── crates/protocol: v1 wire types/validation
-                          ├── reactocrown.sqlite3 + exports/ in app-data dir
+                          ├── reactocrown.sqlite3 (+ FTS5 indexes) + exports/ in app-data dir
+                          ├── Rust-only native .json dialogs for session archives
                           └── preferences.json in the OS app-data directory
 
 Expo dev-build playground (Android, development only)
@@ -104,8 +108,10 @@ On Linux the preferences file lives at:
 
 - `apps/desktop/src-tauri/capabilities/default.json` grants only `core:default`
   plus window drag/minimize/toggle-maximize/close/is-maximized permissions required
-  by the custom title bar. No filesystem, shell, HTTP, opener, dialog or
-  process plugins are installed.
+  by the custom title bar. `tauri-plugin-dialog` is initialized for Rust-only
+  native session-archive file dialogs, but no dialog/fs permission is granted
+  to the webview and the frontend never passes file paths to commands. No
+  filesystem, shell, HTTP or opener plugins are installed.
 - Production CSP: `default-src 'self'`; `script-src 'self'`; `style-src 'self'
 'unsafe-inline'` (required for React/Radix style attributes); `img-src 'self'
 data:`; `font-src 'self' data:`; `connect-src 'self' ipc: http://ipc.localhost`;
@@ -499,3 +505,50 @@ parameters, permissions, shortcut?, handler })` returns an idempotent
 - **Playground:** three explicit commands (`playground.refreshConfig`,
   `playground.toggleFlag`, `playground.resetState`) registered before connect
   and a Sprint 10 lab card. Figma visual acceptance remains blocked/pending.
+
+## Sprint 11 Sessions, archives and search boundaries
+
+- **Schema and lifecycle:** migration 9 adds `sessions.name/status/imported`,
+  the library activity index, FTS5 trigram `log_events_fts` and
+  `network_requests_fts` virtual tables with sync triggers and rebuild for
+  existing rows. Sessions are `live`, `completed`, `interrupted` or `imported`;
+  open-time recovery marks unclean live sessions (and pending network requests)
+  `interrupted`; reconnect still creates a new session scope under the same
+  identity while the previous one becomes historical `completed`. Existing
+  age/per-session/global log & request retention is joined by `max_sessions`
+  (default 200) and `max_total_session_bytes` (default 512 MiB), pruning oldest
+  non-live sessions; per-session estimated payload bytes and real SQLite+WAL/SHM
+  database bytes are exposed. No raw SQL/file/fs commands are exposed.
+- **IPC/UI:** typed Tauri commands `list_session_library`, `rename_session`,
+  `delete_session`, `get_session_storage_usage`, `search_session_data`,
+  `export_session_archive`, `import_session_archive`; `/sessions` renders a
+  compact summary strip, search/status/paginated session table with
+  name/application/device/platform/start/duration/log/request/estimated size/
+  status and Open/Rename/Export/Delete actions, confirmation dialogs and
+  read-only/deletion caveats. Opening a historical session sets an explicit
+  historical active-selection flag so live reconnects under the same identity
+  cannot replace it; all existing historical inspector layouts are reused and
+  all remote/edit/action paths remain blocked by live-session+capability checks.
+  Browser preview shows a clearly labeled fictional sessions fixture with
+  mutating actions disabled.
+- **Archives and dialogs:** `reactocrown.session.v1` (`schemaVersion 1`) covers
+  sanitized session metadata and all captured inspector sections; export uses a
+  bounded `BufWriter`/limit writer to a `0600` temp file then atomic rename;
+  import checks regular `.json` file and `max_import_bytes`, reads bounded
+  bytes, strictly validates format/version/root fields/counts/ids, re-redacts
+  with the current pairing credential and imports into a fresh historical
+  `imported` session (duplicate original ids become `<stem>-copy<n>`); partial
+  failure cleans up the new session. Native open/save dialogs run only in Rust
+  through `tauri-plugin-dialog`; no dialog/fs capability is granted to the
+  webview.
+- **Search and palette:** Logs and Network search use FTS5 trigram indexed
+  matching for 3+ character terms with escaped `LIKE` fallback for shorter
+  terms; `search_session_data` returns bounded metadata-only log previews and
+  network URLs for the current session. The command palette adds separate
+  **Sessions**, **Logs** and **Network Requests** result groups (desktop only),
+  opening exact sessions/rows through existing target stores while Logs and
+  Network Requests remain separate primary routes with no unified timeline.
+  See [sessions.md](sessions.md).
+- **Still later sprint scope:** Settings/privacy/LAN controls and skill/config
+  persistence are Sprint 12; full QA, packaging and release benchmarks are
+  Sprint 13.

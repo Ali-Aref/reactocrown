@@ -128,8 +128,7 @@ export const ROUTES: readonly RouteMeta[] = [
     label: "Sessions",
     group: "Tools",
     icon: History,
-    upcomingSprint: 11,
-    summary: "Reopen, rename, export and import persistent local debugging sessions.",
+    summary: "Reopen, rename, export, import and delete persistent local debugging sessions.",
   },
   {
     id: "settings",

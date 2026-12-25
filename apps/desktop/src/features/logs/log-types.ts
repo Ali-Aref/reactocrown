@@ -71,6 +71,8 @@ export interface LogDetail {
   repeatKey: string;
 }
 
+export type SessionLifecycleStatus = "live" | "completed" | "interrupted" | "imported";
+
 export interface LogSessionSummary {
   sessionId: string;
   appName: string | null;
@@ -92,6 +94,9 @@ export interface LogSessionSummary {
   capabilities?: string[];
   deviceId?: string | null;
   runtimeVersion?: string | null;
+  name?: string | null;
+  status?: SessionLifecycleStatus;
+  imported?: boolean;
 }
 
 export interface ClearLogsResult {

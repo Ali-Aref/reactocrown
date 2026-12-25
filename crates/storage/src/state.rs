@@ -735,3 +735,110 @@ pub(crate) fn get_state_store_detail(
         changes,
     }))
 }
+
+/// Imports one archived state store snapshot and its recent changes into a
+/// freshly created session, re-applying redaction and bounds.
+pub(crate) fn import_state_store_detail(
+    connection: &mut Connection,
+    config: &StorageConfig,
+    session_id: &str,
+    detail: &StateStoreDetail,
+    secrets: &[&str],
+) -> Result<bool, StorageError> {
+    let store = &detail.store;
+    let mut snapshot = CapturedStateEvent::Snapshot(CapturedStateSnapshot {
+        event_id: format!("import-state-{}", store.store_id),
+        session_id: session_id.to_string(),
+        timestamp_ms: store.updated_at_ms.max(1),
+        received_at_ms: store.updated_at_ms.max(1),
+        store_id: store.store_id.clone(),
+        name: store.name.clone(),
+        revision: store.revision.max(1),
+        snapshot: detail.snapshot.clone(),
+        truncated: store.snapshot_truncated,
+        editable: store.editable,
+        allowed_paths: store.allowed_paths.clone(),
+    });
+    sanitize_captured_state_event(&mut snapshot, config, secrets);
+    let applied = apply_state_events(connection, config, vec![snapshot])
+        .map_err(|_| StorageError::WriteFailed)?;
+    if applied == 0 {
+        return Ok(false);
+    }
+    let keep = config.max_state_changes_per_store.max(1);
+    let tx = connection
+        .transaction()
+        .map_err(|_| StorageError::WriteFailed)?;
+    let mut changes: Vec<StateChangeRecord> = detail.changes.clone();
+    if changes.len() > keep {
+        changes = changes.split_off(changes.len() - keep);
+    }
+    for change in &changes {
+        let mut update = CapturedStateUpdate {
+            event_id: format!("import-state-change-{}", change.revision),
+            session_id: session_id.to_string(),
+            timestamp_ms: change.timestamp_ms.max(1),
+            received_at_ms: change.received_at_ms.max(1),
+            store_id: store.store_id.clone(),
+            revision: change.revision.max(1),
+            changes: vec![CapturedStateChange {
+                path: change.path.clone(),
+                kind: change.kind,
+                previous: change.previous.clone(),
+                value: change.current.clone(),
+            }],
+        };
+        sanitize_captured_state_update(&mut update, config, secrets);
+        let Some(sanitized) = update.changes.first() else {
+            continue;
+        };
+        let previous_json = sanitized
+            .previous
+            .as_ref()
+            .and_then(|value| serde_json::to_string(value).ok());
+        let current_json = sanitized
+            .value
+            .as_ref()
+            .and_then(|value| serde_json::to_string(value).ok());
+        tx.execute(
+            "INSERT INTO state_changes (
+                session_id, store_id, revision, path, kind, previous_json,
+                current_json, timestamp_ms, received_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                session_id,
+                store.store_id,
+                change.revision.min(i64::MAX as u64) as i64,
+                sanitized.path,
+                sanitized.kind.as_str(),
+                previous_json,
+                current_json,
+                change.timestamp_ms.min(i64::MAX as u64) as i64,
+                change.received_at_ms.min(i64::MAX as u64) as i64,
+            ],
+        )
+        .map_err(|_| StorageError::WriteFailed)?;
+    }
+    tx.execute(
+        "DELETE FROM state_changes
+         WHERE session_id = ?1 AND store_id = ?2 AND id NOT IN (
+            SELECT id FROM state_changes
+            WHERE session_id = ?1 AND store_id = ?2
+            ORDER BY id DESC LIMIT ?3
+         )",
+        params![session_id, store.store_id, keep as i64],
+    )
+    .map_err(|_| StorageError::WriteFailed)?;
+    tx.execute(
+        "UPDATE state_stores SET update_count = ?3, resync_required = 0
+         WHERE session_id = ?1 AND store_id = ?2",
+        params![
+            session_id,
+            store.store_id,
+            store.update_count.max(1).min(i64::MAX as u64) as i64,
+        ],
+    )
+    .map_err(|_| StorageError::WriteFailed)?;
+    tx.commit().map_err(|_| StorageError::WriteFailed)?;
+    Ok(true)
+}

@@ -40,6 +40,10 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   snapshots and correlated execution results, live-session authorization,
   confirmation/unknown-outcome handling, SQLite migration 8, Tauri commands and
   the Commands UI/playground lab.
+- [Sessions library and archives](architecture/sessions.md) — session
+  lifecycle/status/recovery, rename/delete/retention/quotas, est. disk usage,
+  `reactocrown.session.v1` bounded export/import with Rust-only scoped dialogs,
+  FTS5 indexed Logs/Network search and feature-separated command palette results.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -75,6 +79,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Sprint 10](sprints/sprint-10.md) — Custom Commands inspector,
   `client.registerCommand`, typed parameter forms, destructive confirmation,
   correlated timeout/no-retry outcomes, SQLite migration 8 and playground lab.
+- [Sprint 11](sprints/sprint-11.md) — Sessions library, lifecycle/recovery and
+  retention quotas, versioned bounded session archives with Rust-only native
+  dialogs, FTS5 indexed Logs/Network search and scoped command palette groups.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

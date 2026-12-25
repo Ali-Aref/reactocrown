@@ -3,45 +3,47 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 10 — Custom Commands** of the
-approved MVP plan. It preserves all earlier work: loopback WebSocket server,
-canonical protocol v1, TypeScript core/React Native SDK and Expo playground,
-SQLite log/network/state/storage/query/navigation persistence, Logs, Network
-Requests, State, Storage, Queries and Navigation inspectors, multi-device
-switching and real Overview, and adds:
+Expo. This repository is at **Sprint 11 — Sessions, persistence, import/export and
+search** of the approved MVP plan. It preserves all earlier work: loopback
+WebSocket server, canonical protocol v1, TypeScript core/React Native SDK and
+Expo playground, SQLite log/network/state/storage/query/navigation/command
+persistence, Logs, Network Requests, State, Storage, Queries, Navigation,
+Commands, multi-device switching and real Overview, and adds:
 
-- `client.registerCommand({ id, name, description, parameters, permissions,
-shortcut?, handler })` in `@reactocrown/core`/`@reactocrown/react-native`
-  with idempotent unregister, duplicate-id rejection, and a small declarative
-  schema (string/number/boolean/select, required/options, destructive/mutating
-  flags, optional shortcut label); no arbitrary eval, shell or remote code;
-- additive protocol v1 `command.registry` events plus correlated
-  `control.command_request`/`control.command_response` messages with shared
-  schemas/fixtures and strict Rust/TS bounds;
-- live-session + currently-registered-id authorization, bounded pending
-  requests, request-id deduplication, schema validation on both desktop and
-  SDK, bounded redacted results/errors, timeout/disconnect outcomes marked
-  unknown with no automatic retry;
-- SQLite migration 8 (`command_registries`, `command_descriptors`,
-  `command_executions`) with second-pass redaction, history caps, idempotent
-  request ids, cascade retention and session isolation;
-- typed Tauri commands (`get_command_registry`, `list_command_history`,
-  `execute_command`) and a coalesced live command count trigger;
-- the complete desktop **Commands** route (`#/commands`) with compact registered
-  command list, search, typed parameter inputs, destructive confirmation,
-  loading/result/error/timeout-unknown states, copy actions, resizable command
-  detail inspector and Commands-only sanitized history; live/history/demo/
-  missing-capability/no-commands/waiting/error/read-only states;
-- three explicit playground commands (`Refresh demo config`, `Toggle fake
-development flag`, `Reset fictional state`) and a **Custom commands lab ·
-  Sprint 10** card.
+- SQLite migration 9 session metadata (`name`, `status`, `imported`), crash
+  recovery marking unclean sessions and pending requests interrupted, session
+  names, estimated per-session disk usage, global database usage and
+  `max_sessions` / `max_total_session_bytes` cleanup alongside existing
+  retention limits;
+- session library backend (`list_session_library`, `rename_session`,
+  `delete_session`, `get_session_storage_usage`) with search, status filter,
+  pagination and cascade deletion; deleting a live connected session is
+  rejected until the device disconnects;
+- the complete desktop **Sessions** route (`#/sessions`) with compact summary
+  strip, search/status toolbar, paginated table (name, application, device,
+  platform, start, duration, logs, requests, estimated size, status badge),
+  Open/Rename/Export/Delete actions, confirmation dialogs, storage issue
+  banner, explanatory deletion/read-only copy, and a clearly labeled fictional
+  preview fixture;
+- versioned portable session archive format `reactocrown.session.v1`
+  (`schemaVersion: 1`) covering sanitized session metadata plus logs, network
+  details, state, storage, query/mutation, navigation and command data;
+  bounded streaming export/import, schema/count/id validation, import size
+  limits, duplicate-import copy ids, re-redaction with the current pairing
+  credential, imported read-only historical sessions, and Rust-only scoped
+  native `.json` file dialogs (no webview filesystem/dialog capability);
+- SQLite FTS5 trigram indexes for Logs and Network search with short-term
+  `LIKE` fallback, preserving separate Logs/Network pages with no aggregated
+  timeline; bounded metadata-only `search_session_data` hits;
+- command palette integration: separate **Sessions**, **Logs** and **Network
+  Requests** result groups scoped to the selected session, opening exact
+  sessions or rows through the existing workspace target stores.
 
-Sprint 10 does **not** include the full Sessions library/import (11),
-configurable settings/privacy/LAN controls (12) or QA/packaging (13). Command,
-navigation, query, storage, logs, network and state data persist locally only;
-there is no Reactotron dependency, protocol or compatibility layer, no Redux
-adapter, no SecureStore reading, request/mutation/replay, remote navigation
-action execution, unified timeline or generic remote execution channel.
+Sprint 11 does **not** include configurable settings/privacy/LAN controls (12)
+or QA/packaging (13). Session data persists locally only; there is no cloud
+sync, Reactotron dependency/protocol/compatibility layer, Redux adapter,
+SecureStore reading, request/mutation replay, remote navigation/command
+execution from history, unified timeline or generic remote execution channel.
 
 ## Quick start
 
@@ -305,6 +307,78 @@ that port; update the playground URL and `adb reverse` commands to match
    and compare the UI against the approved Figma Custom Commands frames when
    available; Figma access was unavailable for this sprint.
 
+### 10. Sessions library, archives and search (Sprint 11)
+
+1. Start the desktop app (`pnpm dev:desktop`) and connect the playground as in
+   earlier sections. Capture a few logs and fixture requests, ideally from two
+   separate playground connections (or stop/restart the playground to create a
+   reconnect session). Disconnect the playground.
+2. Open **Sessions**. Confirm the summary strip shows session/log/request
+   counts, SQLite database size and 14-day retention. Confirm each row shows
+   name/generated label, application, device, platform, started time, duration,
+   log/request counts, estimated size and a status badge (`Live`, `Historical`,
+   `Interrupted` or `Imported`).
+3. Rename a session using the pencil action (try preview and empty-name clear),
+   search by name/app/device, filter by status, and page through if you have
+   more than 20 sessions. Click **Open** on a historical session and confirm
+   Logs/Network Requests/Overview/State/Storage/Queries/Navigation/Commands open
+   with that session selected, showing read-only historical indicators and
+   disabled remote actions/edits/refetch.
+4. Export a session with the download action. Pick a `.json` path in the native
+   save dialog. Confirm the toast reports log/request counts, byte size and path,
+   and inspect the file: it is `reactocrown.session.v1` JSON with sanitized
+   metadata/details and no pairing credential, device alias or other session's
+   data. Import it again: confirm a duplicate import creates a copy session id,
+   appears as **Imported** historical read-only, and preserves logs/requests
+   and captured inspector data/totals. Delete the imported copy and confirm
+   other sessions remain intact. Try importing a malformed/unsupported file and
+   confirm a clear error with no freeze.
+5. Delete a test historical session: verify the confirmation dialog warns that
+   deletion is not forensic erasure; confirm its rows disappear from Logs,
+   Network Requests and the Sessions library while another session remains. A
+   live connected session's Delete action is disabled/read-only; disconnect it
+   first. Restart the desktop after killing it while a session was live (or
+   simulate an unclean close) and confirm the next launch shows that session as
+   **Interrupted** and any unfinished request as interrupted.
+6. Open Logs or Network Requests for a stored session and search with both a
+   long (3+ characters) and a very short (1–2 characters) term; confirm indexed
+   results and counts. Open the command palette (`Ctrl/Cmd+K`): type part of a
+   session name, a log message and a request URL; confirm separate **Sessions**,
+   **Logs** and **Network Requests** groups with bounded previews, and selecting
+   a result opens the exact session/row in its own page. Confirm Logs and
+   Network Requests remain separate primary routes with no unified timeline.
+7. In browser preview (`pnpm dev:web`) open **Sessions** and confirm the
+   fictional demo library is labeled Demo fixture, mutating actions are
+   disabled, and no local storage is read or modified. Compare the native
+   Sessions screen against the approved Figma Sessions frames when available;
+   Figma access was unavailable for this sprint.
+
+## What works in Sprint 11
+
+- **Sessions library and lifecycle** (`crates/storage/src/{sessions,lib}.rs`,
+  `apps/desktop/src-tauri/src/server_manager.rs`,
+  `apps/desktop/src/features/sessions/`,
+  `docs/architecture/sessions.md`): migration 9 names/statuses/imported flag,
+  crash recovery to `interrupted`, retirement of unclean pending requests,
+  rename, search/status filtering, pagination, cascade delete with live-device
+  guard, estimated per-session bytes and real database usage, existings
+  retention plus session-count/byte-budget quotas, and a complete desktop
+  Sessions library UI with historical read-only workspace opening.
+- **Portable archives and scoped dialogs** (`crates/storage/src/archive.rs`,
+  `server_manager.rs`): `reactocrown.session.v1` JSON archive across every
+  captured inspector, bounded streaming export/import with size limits,
+  strict format/version/schema validation, duplicate-import copy strategy,
+  imported historical read-only sessions, re-redaction with current pairing
+  credential, and Rust-only native `.json` save/open dialogs via
+  `tauri-plugin-dialog` (no new webview capability).
+- **Indexed search and palette navigation** (`crates/storage/src/network.rs`,
+  `crates/storage/src/lib.rs`, `crates/storage/src/sessions.rs`,
+  `features/palette/CommandPalette.tsx`): FTS5 trigram indexes for logs and
+  network URLs with triggers and short-term fallback, bounded metadata-only
+  `search_session_data`, and feature-separated palette result groups for
+  Sessions/Logs/Network Requests that open exact targets without adding a
+  timeline or mixed page.
+
 ## What works in Sprint 10
 
 - **Custom Commands inspector** (`packages/core`, `packages/protocol`,
@@ -561,7 +635,7 @@ apps/
 crates/
   protocol/                Rust wire types, validators, fixture contract tests
   core/                    Sessions, pairing, event normalization, storage enqueue, bounded preview
-  storage/                 SQLite worker, migrations 1–8, sanitized log/network/state/storage/query/navigation/command persistence, cursor queries, export
+  storage/                 SQLite worker, migrations 1–9, sanitized log/network/state/storage/query/navigation/command/session persistence, FTS5 search, cursor queries, archives
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
@@ -614,7 +688,12 @@ Figma-derived token/component system, with visual acceptance marked blocked in
 Figma connection/exports were available either; the Navigation inspector was
 built from the approved design brief section 14 and the existing
 Figma-derived token/component system, with visual acceptance marked blocked in
-[`docs/sprints/sprint-09.md`](docs/sprints/sprint-09.md). No redesign was
+[`docs/sprints/sprint-09.md`](docs/sprints/sprint-09.md). Sprint 10 and Sprint
+11 likewise had no Figma connection/exports available; their Commands and
+Sessions screens were built from approved brief sections 15–16 and the existing
+Figma-derived tokens/components, with visual acceptance marked blocked in
+[`docs/sprints/sprint-10.md`](docs/sprints/sprint-10.md) and
+[`docs/sprints/sprint-11.md`](docs/sprints/sprint-11.md). No redesign was
 invented beyond those documented states.
 
 ## Privacy and security posture
@@ -669,6 +748,23 @@ invented beyond those documented states.
   values, validated again in the manager/adapter with 5 s timeout and explicit
   confirmation; historical/demo data is read-only, and no raw SQL, generic
   state-edit property command or arbitrary code execution is exposed.
+- Sessions library names/status are local SQLite metadata; crash recovery marks
+  unclean live sessions and pending requests `interrupted` instead of silently
+  implying they completed. Per-session size is an estimated stored-payload
+  count (excluding indexes/FTS) and global database usage reports actual file
+  size. Deletion/cascade clears local rows and explains it is not a forensic
+  erasure guarantee.
+- Portable `reactocrown.session.v1` archives contain one session's sanitized
+  metadata and captured details only; pairing credentials, device aliases and
+  other sessions are excluded, export/import re-redact sensitive keys/text and
+  the current pairing credential, import is bounded/validated/limited and
+  always creates a read-only historical session (duplicate original ids become
+  copy ids). Native `.json` dialogs run in Rust only; the webview receives no
+  filesystem or dialog permission and no path/filesystem commands.
+- SQLite FTS5 trigram indexes cover log message/source/args and network URLs for
+  indexed search; command palette search returns bounded metadata-only hits
+  scoped to the current session with feature-separated groups, not an
+  aggregated timeline.
 - The SQLite database and exports live inside the OS app-data directory, are
   restricted to `0600` on Unix, are never exposed as raw SQL/file commands to
   the webview, and the demo fixture remains fictional, clearly labeled and

@@ -23,13 +23,15 @@ use reactocrown_server::{
     ServerHandle, ServerStartError,
 };
 use reactocrown_storage::{
-    ClearLogsResult, ClearNetworkResult, CommandExecutionRecord, CommandRegistryRecord, LogDetail,
-    LogExportDocument, LogPage, LogQuery, LogSessionSummary, MutationDetailRecord, MutationSummary,
+    parse_session_archive, ClearLogsResult, ClearNetworkResult, CommandExecutionRecord,
+    CommandRegistryRecord, DeletedSession, ImportSessionResult, LogDetail, LogExportDocument,
+    LogPage, LogQuery, LogSessionSummary, MutationDetailRecord, MutationSummary,
     NavigationHistoryEntry, NavigationIntegrationSummary, NavigationStateRecord, NetworkDetail,
     NetworkExportDocument, NetworkPage, NetworkQuery, NetworkRequestExportDocument,
-    QueryDetailRecord, QueryIntegrationSummary, QuerySummary, SessionOverview, StateStoreDetail,
-    StateStoreSummary, Storage, StorageExportDocument, StorageHealth, StorageKeyDetail,
-    StorageKeyPage, StorageKeyQuery, StorageProviderSummary,
+    QueryDetailRecord, QueryIntegrationSummary, QuerySummary, SessionArchive, SessionLibraryPage,
+    SessionLibraryQuery, SessionOverview, SessionSearchResults, SessionStorageUsage,
+    StateStoreDetail, StateStoreSummary, Storage, StorageExportDocument, StorageHealth,
+    StorageKeyDetail, StorageKeyPage, StorageKeyQuery, StorageProviderSummary,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -107,6 +109,18 @@ pub struct ExportNetworkResult {
     pub path: String,
     pub request_count: usize,
     pub bytes: usize,
+    pub truncated: bool,
+    pub exported_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSessionArchiveResult {
+    pub session_id: String,
+    pub path: String,
+    pub bytes: usize,
+    pub log_count: usize,
+    pub network_count: usize,
     pub truncated: bool,
     pub exported_at_ms: u64,
 }
@@ -679,6 +693,107 @@ impl ServerManager {
             .export_session_network(session_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    pub async fn list_session_library(
+        &self,
+        query: SessionLibraryQuery,
+    ) -> Result<SessionLibraryPage, String> {
+        let storage = self.require_storage()?;
+        storage
+            .list_session_library(query)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn rename_session(
+        &self,
+        session_id: &str,
+        name: Option<String>,
+    ) -> Result<(), String> {
+        validate_session_id(session_id)?;
+        if let Some(raw) = &name {
+            if raw.chars().count() > 256 {
+                return Err("Session name is too long.".to_string());
+            }
+        }
+        let storage = self.require_storage()?;
+        storage
+            .rename_session(session_id, name)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.notify_status();
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<DeletedSession, String> {
+        validate_session_id(session_id)?;
+        if self.core.is_session_connected(session_id) {
+            return Err(
+                "Disconnect the live device before deleting its active session.".to_string(),
+            );
+        }
+        let storage = self.require_storage()?;
+        let deleted = storage
+            .delete_session(session_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.notify_status();
+        Ok(deleted)
+    }
+
+    pub async fn session_storage_usage(&self) -> Result<SessionStorageUsage, String> {
+        let storage = self.require_storage()?;
+        storage
+            .session_storage_usage()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn search_session_data(
+        &self,
+        session_id: &str,
+        query: &str,
+        limit: Option<u32>,
+    ) -> Result<SessionSearchResults, String> {
+        validate_session_id(session_id)?;
+        if query.chars().count() > 128 || query.chars().any(char::is_control) {
+            return Err("Session search query is invalid.".to_string());
+        }
+        let storage = self.require_storage()?;
+        storage
+            .search_session_data(session_id, query, limit)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn export_session_archive(&self, session_id: &str) -> Result<SessionArchive, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        let token = self.core.pairing_info().token;
+        storage
+            .export_session_archive(session_id, &[token.as_str()])
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn import_session_archive_bytes(
+        &self,
+        bytes: &[u8],
+    ) -> Result<ImportSessionResult, String> {
+        let storage = self.require_storage()?;
+        let config = storage.config();
+        if bytes.len() > config.max_import_bytes {
+            return Err("Import file exceeds the local import size limit.".to_string());
+        }
+        let archive = parse_session_archive(bytes, &config).map_err(|error| error.to_string())?;
+        let token = self.core.pairing_info().token;
+        let result = storage
+            .import_session_archive(archive, &[token.as_str()])
+            .await
+            .map_err(|error| error.to_string())?;
+        self.notify_status();
+        Ok(result)
     }
 
     pub async fn export_network_request(
@@ -2412,6 +2527,235 @@ pub async fn export_network_request(
         truncated: false,
         exported_at_ms: document.exported_at_ms,
     })
+}
+
+struct LimitedArchiveWriter<W: std::io::Write> {
+    inner: W,
+    written: usize,
+    limit: usize,
+}
+
+impl<W: std::io::Write> LimitedArchiveWriter<W> {
+    fn new(inner: W, limit: usize) -> Self {
+        Self {
+            inner,
+            written: 0,
+            limit,
+        }
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for LimitedArchiveWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written.saturating_add(buf.len()) > self.limit {
+            return Err(std::io::Error::other(
+                "session archive export limit exceeded",
+            ));
+        }
+        let written = self.inner.write(buf)?;
+        self.written = self.written.saturating_add(written);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn write_archive_atomic(
+    target: &std::path::Path,
+    archive: &SessionArchive,
+    limit: usize,
+) -> Result<(std::path::PathBuf, usize), String> {
+    let target = if target.extension().is_none() {
+        target.with_extension("json")
+    } else {
+        target.to_path_buf()
+    };
+    let extension_ok = target
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("json"));
+    if !extension_ok {
+        return Err("Session archives must use the .json file extension.".to_string());
+    }
+    if target.as_os_str().is_empty() || target.file_name().is_none() {
+        return Err("The selected export path is invalid.".to_string());
+    }
+    if target.exists() && !target.is_file() {
+        return Err("The selected export path is not a file.".to_string());
+    }
+    let parent = target
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    if !parent.is_dir() {
+        return Err("The export directory does not exist.".to_string());
+    }
+    let temporary = parent.join(format!(
+        ".reactocrown-session-export-{}-{}.tmp",
+        std::process::id(),
+        now_ms()
+    ));
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)
+        .map_err(|_| "Could not create the temporary export file.".to_string())?;
+    let mut writer = LimitedArchiveWriter::new(std::io::BufWriter::new(file), limit);
+    let serialize_result = serde_json::to_writer(&mut writer, archive)
+        .and_then(|_| std::io::Write::flush(&mut writer).map_err(serde_json::Error::io));
+    if let Err(error) = serialize_result {
+        let _ = std::fs::remove_file(&temporary);
+        if error.to_string().contains("export limit") {
+            return Err(
+                "The session archive exceeds the configured export size limit.".to_string(),
+            );
+        }
+        return Err("Could not write the sanitized session archive.".to_string());
+    }
+    let bytes = writer.written;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&temporary, &target).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        return Err("Could not finalize the session archive on disk.".to_string());
+    }
+    Ok((target, bytes))
+}
+
+fn read_archive_file(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
+    let extension_ok = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("json"));
+    if !extension_ok {
+        return Err("Unsupported import file type. Choose a .json session archive.".to_string());
+    }
+    let metadata = std::fs::metadata(path)
+        .map_err(|_| "The selected import file could not be read.".to_string())?;
+    if !metadata.is_file() {
+        return Err("The selected import path is not a regular file.".to_string());
+    }
+    if metadata.len() > limit as u64 {
+        return Err("Import file exceeds the local import size limit.".to_string());
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|_| "The selected import file could not be opened.".to_string())?;
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The selected import file could not be read.".to_string())?;
+    if bytes.len() > limit {
+        return Err("Import file exceeds the local import size limit.".to_string());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command]
+pub async fn list_session_library(
+    query: SessionLibraryQuery,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<SessionLibraryPage, String> {
+    manager.list_session_library(query).await
+}
+
+#[tauri::command]
+pub async fn rename_session(
+    session_id: String,
+    name: Option<String>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<(), String> {
+    manager.rename_session(&session_id, name).await
+}
+
+#[tauri::command]
+pub async fn delete_session(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<DeletedSession, String> {
+    manager.delete_session(&session_id).await
+}
+
+#[tauri::command]
+pub async fn get_session_storage_usage(
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<SessionStorageUsage, String> {
+    manager.session_storage_usage().await
+}
+
+#[tauri::command]
+pub async fn search_session_data(
+    session_id: String,
+    query: String,
+    limit: Option<u32>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<SessionSearchResults, String> {
+    manager
+        .search_session_data(&session_id, &query, limit)
+        .await
+}
+
+#[tauri::command]
+pub async fn export_session_archive(
+    app: tauri::AppHandle,
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<ExportSessionArchiveResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    validate_session_id(&session_id)?;
+    let config = manager.require_storage()?.config();
+    let file_part = safe_session_file_part(&session_id).unwrap_or_else(|| "session".to_string());
+    let selected = app
+        .dialog()
+        .file()
+        .add_filter("ReactoCrown session archive", &["json"])
+        .set_file_name(format!("reactocrown-session-{file_part}.json"))
+        .blocking_save_file();
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    let target = selected
+        .into_path()
+        .map_err(|_| "The selected export path is not a local file path.".to_string())?;
+    let archive = manager.export_session_archive(&session_id).await?;
+    let (written_path, bytes) = write_archive_atomic(&target, &archive, config.max_export_bytes)?;
+    Ok(Some(ExportSessionArchiveResult {
+        session_id,
+        path: written_path.to_string_lossy().to_string(),
+        bytes,
+        log_count: archive.logs.len(),
+        network_count: archive.network.len(),
+        truncated: archive.truncated,
+        exported_at_ms: archive.exported_at_ms,
+    }))
+}
+
+#[tauri::command]
+pub async fn import_session_archive(
+    app: tauri::AppHandle,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<ImportSessionResult>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let config = manager.require_storage()?.config();
+    let selected = app
+        .dialog()
+        .file()
+        .add_filter("ReactoCrown session archive", &["json"])
+        .set_title("Import ReactoCrown session archive")
+        .blocking_pick_file();
+    let Some(selected) = selected else {
+        return Ok(None);
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| "The selected import path is not a local file path.".to_string())?;
+    let bytes = read_archive_file(&path, config.max_import_bytes)?;
+    manager.import_session_archive_bytes(&bytes).await.map(Some)
 }
 
 #[tauri::command]

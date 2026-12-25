@@ -1,10 +1,29 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
-import { ArrowRight, Monitor, Moon, PlugZap, RotateCcw, Search, Sun } from "lucide-react";
+import {
+  ArrowRight,
+  Globe,
+  History,
+  Monitor,
+  Moon,
+  PlugZap,
+  RotateCcw,
+  Search,
+  Sun,
+  Terminal,
+} from "lucide-react";
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ROUTES } from "@/app/navigation";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
+import { useWorkspaceTargetStore } from "@/app/workspace-target-store";
 import { Kbd } from "@/components/ui/kbd";
+import { isDesktopBackend } from "@/features/connection/connection-ipc";
+import { useLogsSelectionStore } from "@/features/logs/logs-selection-store";
+import { formatEndpoint } from "@/features/network/network-format";
+import { openSessionInWorkspace } from "@/features/sessions/session-navigation";
+import { fetchSessionLibrary, searchSessionData } from "@/features/sessions/session-ipc";
+import { sessionDisplayName } from "@/features/sessions/session-format";
+import type { SessionLibraryEntry, SessionSearchResults } from "@/features/sessions/session-types";
 import { COMMAND_PALETTE_DIALOG_ID } from "@/features/shell/use-keyboard-shortcuts";
 import {
   DEFAULT_INSPECTOR_HEIGHT,
@@ -46,8 +65,65 @@ function PaletteContent({
   onOpenDevices: () => void;
 }) {
   const navigate = useRouteStore((state) => state.navigate);
+  const openLogTarget = useWorkspaceTargetStore((state) => state.openLog);
+  const openNetworkTarget = useWorkspaceTargetStore((state) => state.openNetwork);
+  const logsContext = useLogsSelectionStore((state) => state.context);
+  const isDesktop = isDesktopBackend();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [sessionMatches, setSessionMatches] = useState<SessionLibraryEntry[]>([]);
+  const [sessionSearchResults, setSessionSearchResults] = useState<SessionSearchResults | null>(
+    null,
+  );
+  const currentSessionId =
+    logsContext && !logsContext.isDemo && logsContext.sessionId !== "demo-fixture"
+      ? logsContext.sessionId
+      : null;
+
+  useEffect(() => {
+    if (!isDesktop) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const trimmed = query.trim();
+      void fetchSessionLibrary({
+        search: trimmed.length > 0 ? trimmed : null,
+        status: "all",
+        offset: 0,
+        limit: 5,
+      })
+        .then((page) => {
+          if (!cancelled) {
+            setSessionMatches(page.entries);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSessionMatches([]);
+          }
+        });
+      if (currentSessionId && trimmed.length >= 2) {
+        void searchSessionData(currentSessionId, trimmed, 5)
+          .then((results) => {
+            if (!cancelled) {
+              setSessionSearchResults(results);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setSessionSearchResults(null);
+            }
+          });
+      } else {
+        setSessionSearchResults(null);
+      }
+    }, 140);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isDesktop, query, currentSessionId]);
 
   const actions = useMemo<PaletteAction[]>(() => {
     const routeActions: PaletteAction[] = ROUTES.map((route) => ({
@@ -115,8 +191,62 @@ function PaletteContent({
       run: () => usePreferencesStore.getState().update({ theme: theme.value }),
     }));
 
-    return [...routeActions, ...workspaceActions, ...themeActions];
-  }, [navigate, onOpenDevices]);
+    const sessionActions: PaletteAction[] = sessionMatches.map((entry) => ({
+      id: `session-${entry.sessionId}`,
+      group: "Sessions",
+      label: `Open session · ${sessionDisplayName(entry)}`,
+      keywords: `${entry.appName ?? ""} ${entry.deviceName ?? ""} ${entry.platform ?? ""} ${entry.sessionId}`,
+      icon: History,
+      run: () => openSessionInWorkspace(entry, navigate),
+    }));
+
+    const logResultActions: PaletteAction[] =
+      currentSessionId && sessionSearchResults
+        ? sessionSearchResults.logs.map((hit) => ({
+            id: `log-hit-${hit.eventId}`,
+            group: "Logs",
+            label: hit.messagePreview.slice(0, 84) || "(empty log message)",
+            keywords: `${hit.source ?? ""} ${hit.level} log console`,
+            icon: Terminal,
+            run: () => {
+              openLogTarget({ sessionId: currentSessionId, eventId: hit.eventId });
+              navigate("logs");
+            },
+          }))
+        : [];
+
+    const networkResultActions: PaletteAction[] =
+      currentSessionId && sessionSearchResults
+        ? sessionSearchResults.network.map((hit) => ({
+            id: `network-hit-${hit.requestId}`,
+            group: "Network Requests",
+            label: `${hit.method ?? "Request"} ${formatEndpoint(hit.url)}`.slice(0, 96),
+            keywords: `${hit.state} ${hit.statusCode ?? ""} network request`,
+            icon: Globe,
+            run: () => {
+              openNetworkTarget({ sessionId: currentSessionId, requestId: hit.requestId });
+              navigate("network-requests");
+            },
+          }))
+        : [];
+
+    return [
+      ...routeActions,
+      ...workspaceActions,
+      ...sessionActions,
+      ...logResultActions,
+      ...networkResultActions,
+      ...themeActions,
+    ];
+  }, [
+    currentSessionId,
+    navigate,
+    onOpenDevices,
+    openLogTarget,
+    openNetworkTarget,
+    sessionMatches,
+    sessionSearchResults,
+  ]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const filteredActions = useMemo(() => {
@@ -191,7 +321,8 @@ function PaletteContent({
       >
         <DialogPrimitive.Title className="sr-only">Command palette</DialogPrimitive.Title>
         <DialogPrimitive.Description className="sr-only">
-          Search screens, workspace actions and appearance settings.
+          Search screens, workspace actions, local sessions and the current session's logs and
+          network requests.
         </DialogPrimitive.Description>
 
         <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-border px-4">

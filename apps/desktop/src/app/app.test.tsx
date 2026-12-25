@@ -190,6 +190,24 @@ describe("ReactoCrown app integration", () => {
     );
   });
 
+  it("opens the complete Sessions library route with the fictional demo fixture", async () => {
+    const user = userEvent.setup();
+    await renderDemoApp();
+    const sidebar = screen.getByRole("complementary", { name: "Primary navigation" });
+    await user.click(within(sidebar).getByRole("link", { name: /^Sessions/ }));
+    await screen.findByRole("heading", { name: "Sessions", level: 1 });
+    expect(screen.getByTestId("sessions-table")).toBeInTheDocument();
+    expect(screen.getAllByText(/Demo fixture/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/fictional/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Import session archive" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete Checkout smoke run" })).toBeDisabled();
+    expect(screen.queryByText(/not-yet-implemented/i)).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: /^Sessions/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   it("opens the device dialog and switches workspaces without losing the persisted workspace", async () => {
     const user = userEvent.setup();
     await renderDemoApp();

@@ -110,6 +110,9 @@ export function resolveActiveLiveDevice(
       return bySession;
     }
   }
+  if (selection.historical) {
+    return null;
+  }
   if (selection.identityKey) {
     const byIdentity = connected.find(
       (device) => resolveDeviceIdentityKey(device) === selection.identityKey,
@@ -136,6 +139,9 @@ export function resolveSelectedDeviceRecord(
     if (bySession) {
       return bySession;
     }
+  }
+  if (selection.historical) {
+    return null;
   }
   const matching = status.devices
     .filter((device) => resolveDeviceIdentityKey(device) === selection.identityKey)

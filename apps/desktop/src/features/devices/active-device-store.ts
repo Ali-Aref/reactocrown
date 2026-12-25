@@ -3,6 +3,8 @@ import { create } from "zustand";
 export interface DeviceSelection {
   identityKey: string;
   sessionId: string | null;
+  /** True when the user explicitly opened a stored session from the library. */
+  historical?: boolean;
 }
 
 interface ActiveDeviceState {

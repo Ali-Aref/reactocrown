@@ -112,11 +112,13 @@ UNIQUE(session_id, event_id))`
   scroll anchor. Full details are fetched by `(sessionId, eventId)` through
   TanStack Query with a 60-second bounded cache; list queries use 30-second
   cache and no full payloads.
-- Limitation: substring search is a session-scoped scan (indexed by session and
-  optional level/source), not an FTS index. In a debug-build storage test with
-  10,000 in-memory synthetic logs, batch insertion took ~757 ms, latest page
-  ~15.5 ms and a single-match search ~53.6 ms. Release-mode and 100k-row
-  benchmarks remain Sprint 13 work.
+- Search: Sprint 11 migration 9 adds the `log_events_fts` FTS5 trigram
+  external-content index (message/source/args) kept in sync by triggers;
+  terms of 3+ characters use indexed `MATCH` queries and shorter terms use the
+  escaped `LIKE` fallback. See [sessions.md](sessions.md). In a Sprint 03
+  debug-build storage test with 10,000 in-memory synthetic logs, batch
+  insertion took ~757 ms, latest page ~15.5 ms and a single-match search
+  ~53.6 ms; release-mode and 100k-row benchmarks remain Sprint 13 work.
 
 ## Retention, clear and export
 

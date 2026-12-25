@@ -20,15 +20,21 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
+mod archive;
 mod command;
 mod navigation;
 mod network;
 mod overview;
 mod query_inspector;
 mod redaction;
+mod sessions;
 mod state;
 mod storage_inspector;
 
+pub use archive::{
+    parse_session_archive, ArchiveMutation, ArchiveQuery, ImportSessionResult, SessionArchive,
+    SESSION_ARCHIVE_FORMAT, SESSION_ARCHIVE_VERSION,
+};
 use command::{
     apply_command_executions, apply_command_registries, get_command_registry, list_command_history,
 };
@@ -80,6 +86,15 @@ pub use query_inspector::{
     DEFAULT_MAX_QUERY_VALUE_BYTES, MAX_QUERY_VALUE_BYTES_CEILING,
 };
 pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use sessions::{
+    delete_session, enforce_session_limits, list_session_library, recover_sessions_on_open,
+    rename_session, search_session_data, session_status_parse, session_storage_usage,
+};
+pub use sessions::{
+    DeletedSession, LogSearchHit, NetworkSearchHit, SessionLibraryEntry, SessionLibraryPage,
+    SessionLibraryQuery, SessionSearchResults, SessionStatus, SessionStorageUsage,
+    MAX_SESSION_LIBRARY_LIMIT, MAX_SESSION_SEARCH_QUERY_CHARS,
+};
 use state::{apply_state_events, get_state_store_detail, list_state_stores};
 pub use state::{
     sanitize_captured_state_event, sanitize_captured_state_snapshot,
@@ -115,6 +130,10 @@ pub const DEFAULT_MAX_EXPORT_LOGS: usize = 100_000;
 pub const DEFAULT_CHANNEL_CAPACITY: usize = 512;
 pub const MAX_PAGE_LIMIT: u32 = 500;
 pub const MAX_SESSION_LIST_LIMIT: u32 = 50;
+pub const DEFAULT_MAX_SESSIONS: usize = 200;
+pub const DEFAULT_MAX_TOTAL_SESSION_BYTES: u64 = 512 * 1024 * 1024;
+pub const DEFAULT_MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
+pub const DEFAULT_MAX_EXPORT_BYTES: usize = 128 * 1024 * 1024;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -134,6 +153,16 @@ pub enum StorageError {
     SessionNotFound,
     #[error("Invalid log query.")]
     InvalidQuery,
+    #[error("Invalid session name.")]
+    InvalidSessionName,
+    #[error("The import file is too large for the configured limit.")]
+    ImportTooLarge,
+    #[error("The import file is not a ReactoCrown session archive.")]
+    ImportInvalidFormat,
+    #[error("The import archive version is not supported by this build.")]
+    ImportUnsupportedVersion,
+    #[error("The import archive is malformed or exceeds capture limits.")]
+    ImportInvalidData,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +194,10 @@ pub struct StorageConfig {
     pub max_navigation_history: usize,
     pub max_navigation_param_bytes: usize,
     pub max_command_history: usize,
+    pub max_sessions: usize,
+    pub max_total_session_bytes: u64,
+    pub max_import_bytes: usize,
+    pub max_export_bytes: usize,
 }
 
 impl Default for StorageConfig {
@@ -196,6 +229,10 @@ impl Default for StorageConfig {
             max_navigation_history: DEFAULT_MAX_NAVIGATION_HISTORY,
             max_navigation_param_bytes: DEFAULT_MAX_NAVIGATION_PARAM_BYTES,
             max_command_history: DEFAULT_MAX_COMMAND_HISTORY,
+            max_sessions: DEFAULT_MAX_SESSIONS,
+            max_total_session_bytes: DEFAULT_MAX_TOTAL_SESSION_BYTES,
+            max_import_bytes: DEFAULT_MAX_IMPORT_BYTES,
+            max_export_bytes: DEFAULT_MAX_EXPORT_BYTES,
         }
     }
 }
@@ -238,6 +275,12 @@ impl StorageConfig {
         self.max_command_history = self
             .max_command_history
             .clamp(1, MAX_COMMAND_HISTORY_CEILING);
+        self.max_sessions = self.max_sessions.clamp(1, 5000);
+        self.max_total_session_bytes = self
+            .max_total_session_bytes
+            .clamp(1024, 8 * 1024 * 1024 * 1024);
+        self.max_import_bytes = self.max_import_bytes.clamp(512, 256 * 1024 * 1024);
+        self.max_export_bytes = self.max_export_bytes.clamp(1024, 512 * 1024 * 1024);
         self
     }
 }
@@ -449,6 +492,12 @@ pub struct LogSessionSummary {
     pub device_id: Option<String>,
     #[serde(default)]
     pub runtime_version: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub status: SessionStatus,
+    #[serde(default)]
+    pub imported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -666,6 +715,38 @@ enum Command {
         session_id: String,
         reply: oneshot::Sender<Result<SessionOverview, StorageError>>,
     },
+    ListSessionLibrary {
+        query: SessionLibraryQuery,
+        reply: oneshot::Sender<Result<SessionLibraryPage, StorageError>>,
+    },
+    RenameSession {
+        session_id: String,
+        name: Option<String>,
+        reply: oneshot::Sender<Result<(), StorageError>>,
+    },
+    DeleteSession {
+        session_id: String,
+        reply: oneshot::Sender<Result<DeletedSession, StorageError>>,
+    },
+    GetSessionStorageUsage {
+        reply: oneshot::Sender<Result<SessionStorageUsage, StorageError>>,
+    },
+    SearchSessionData {
+        session_id: String,
+        query: String,
+        limit: Option<u32>,
+        reply: oneshot::Sender<Result<SessionSearchResults, StorageError>>,
+    },
+    ExportSessionArchive {
+        session_id: String,
+        secrets: Vec<String>,
+        reply: oneshot::Sender<Result<SessionArchive, StorageError>>,
+    },
+    ImportSessionArchive {
+        archive: Box<SessionArchive>,
+        secrets: Vec<String>,
+        reply: oneshot::Sender<Result<ImportSessionResult, StorageError>>,
+    },
     Flush {
         reply: oneshot::Sender<()>,
     },
@@ -675,6 +756,7 @@ struct Inner {
     sender: Mutex<Option<mpsc::Sender<Command>>>,
     health: Arc<Mutex<StorageHealth>>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    config: StorageConfig,
 }
 
 impl Drop for Inner {
@@ -1212,6 +1294,69 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 9 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN name TEXT;
+            ALTER TABLE sessions ADD COLUMN status TEXT NOT NULL DEFAULT 'completed';
+            ALTER TABLE sessions ADD COLUMN imported INTEGER NOT NULL DEFAULT 0;
+            UPDATE sessions SET status = CASE WHEN ended_at_ms IS NULL THEN 'interrupted' ELSE 'completed' END;
+            UPDATE sessions SET ended_at_ms = MAX(
+                started_at_ms,
+                COALESCE(last_network_at_ms, 0),
+                COALESCE(last_log_at_ms, 0)
+            ) WHERE ended_at_ms IS NULL;
+            CREATE INDEX sessions_activity_library_idx
+                ON sessions(started_at_ms DESC, id);
+            CREATE VIRTUAL TABLE log_events_fts USING fts5(
+                message,
+                source,
+                args_json,
+                content='log_events',
+                content_rowid='id',
+                tokenize='trigram'
+            );
+            CREATE TRIGGER log_events_fts_insert AFTER INSERT ON log_events BEGIN
+                INSERT INTO log_events_fts(rowid, message, source, args_json)
+                VALUES (new.id, new.message, COALESCE(new.source, ''), COALESCE(new.args_json, ''));
+            END;
+            CREATE TRIGGER log_events_fts_delete AFTER DELETE ON log_events BEGIN
+                INSERT INTO log_events_fts(log_events_fts, rowid, message, source, args_json)
+                VALUES ('delete', old.id, old.message, COALESCE(old.source, ''), COALESCE(old.args_json, ''));
+            END;
+            CREATE TRIGGER log_events_fts_update AFTER UPDATE OF message, source, args_json ON log_events BEGIN
+                INSERT INTO log_events_fts(log_events_fts, rowid, message, source, args_json)
+                VALUES ('delete', old.id, old.message, COALESCE(old.source, ''), COALESCE(old.args_json, ''));
+                INSERT INTO log_events_fts(rowid, message, source, args_json)
+                VALUES (new.id, new.message, COALESCE(new.source, ''), COALESCE(new.args_json, ''));
+            END;
+            INSERT INTO log_events_fts(log_events_fts) VALUES('rebuild');
+            CREATE VIRTUAL TABLE network_requests_fts USING fts5(
+                url,
+                content='network_requests',
+                content_rowid='id',
+                tokenize='trigram'
+            );
+            CREATE TRIGGER network_requests_fts_insert AFTER INSERT ON network_requests BEGIN
+                INSERT INTO network_requests_fts(rowid, url) VALUES (new.id, new.url);
+            END;
+            CREATE TRIGGER network_requests_fts_delete AFTER DELETE ON network_requests BEGIN
+                INSERT INTO network_requests_fts(network_requests_fts, rowid, url)
+                VALUES ('delete', old.id, old.url);
+            END;
+            CREATE TRIGGER network_requests_fts_update AFTER UPDATE OF url ON network_requests BEGIN
+                INSERT INTO network_requests_fts(network_requests_fts, rowid, url)
+                VALUES ('delete', old.id, old.url);
+                INSERT INTO network_requests_fts(rowid, url) VALUES (new.id, new.url);
+            END;
+            INSERT INTO network_requests_fts(network_requests_fts) VALUES('rebuild');",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![9_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1226,12 +1371,30 @@ fn run_retention_cleanup(
     let cutoff = i64::try_from(cutoff).unwrap_or(i64::MAX);
     connection.execute(
         "DELETE FROM log_events WHERE session_id IN (
-            SELECT id FROM sessions WHERE COALESCE(ended_at_ms, started_at_ms) < ?1
+            SELECT id FROM sessions WHERE MAX(
+                COALESCE(ended_at_ms, started_at_ms),
+                COALESCE(last_log_at_ms, 0),
+                COALESCE(last_network_at_ms, 0)
+            ) < ?1
         )",
         params![cutoff],
     )?;
     connection.execute(
-        "DELETE FROM sessions WHERE COALESCE(ended_at_ms, started_at_ms) < ?1",
+        "DELETE FROM network_requests WHERE session_id IN (
+            SELECT id FROM sessions WHERE MAX(
+                COALESCE(ended_at_ms, started_at_ms),
+                COALESCE(last_log_at_ms, 0),
+                COALESCE(last_network_at_ms, 0)
+            ) < ?1
+        )",
+        params![cutoff],
+    )?;
+    connection.execute(
+        "DELETE FROM sessions WHERE MAX(
+            COALESCE(ended_at_ms, started_at_ms),
+            COALESCE(last_log_at_ms, 0),
+            COALESCE(last_network_at_ms, 0)
+        ) < ?1",
         params![cutoff],
     )?;
     Ok(())
@@ -1270,10 +1433,16 @@ impl Storage {
         let mut connection = Connection::open(path).map_err(|_| StorageError::OpenFailed)?;
         configure_connection(&connection, false).map_err(|_| StorageError::OpenFailed)?;
         run_migrations(&mut connection).map_err(|_| StorageError::OpenFailed)?;
-        run_retention_cleanup(&connection, &config).map_err(|_| StorageError::OpenFailed)?;
+        let _ = recover_sessions_on_open(&connection);
         let _ = mark_all_network_interrupted(&connection, now_ms());
+        run_retention_cleanup(&connection, &config).map_err(|_| StorageError::OpenFailed)?;
+        let _ = enforce_session_limits(&connection, &config, None);
         restrict_file_permissions(path);
-        Ok(Self::spawn_worker(connection, config))
+        Ok(Self::spawn_worker(
+            connection,
+            config,
+            Some(path.to_path_buf()),
+        ))
     }
 
     pub fn open_in_memory(config: StorageConfig) -> Result<Self, StorageError> {
@@ -1281,23 +1450,35 @@ impl Storage {
         let mut connection = Connection::open_in_memory().map_err(|_| StorageError::OpenFailed)?;
         configure_connection(&connection, true).map_err(|_| StorageError::OpenFailed)?;
         run_migrations(&mut connection).map_err(|_| StorageError::OpenFailed)?;
+        let _ = recover_sessions_on_open(&connection);
         let _ = mark_all_network_interrupted(&connection, now_ms());
-        Ok(Self::spawn_worker(connection, config))
+        let _ = enforce_session_limits(&connection, &config, None);
+        Ok(Self::spawn_worker(connection, config, None))
     }
 
-    fn spawn_worker(connection: Connection, config: StorageConfig) -> Self {
+    pub fn config(&self) -> StorageConfig {
+        self.inner.config.clone()
+    }
+
+    fn spawn_worker(
+        connection: Connection,
+        config: StorageConfig,
+        database_path: Option<std::path::PathBuf>,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel(config.channel_capacity);
         let health = Arc::new(Mutex::new(StorageHealth::initial()));
         let worker_health = Arc::clone(&health);
+        let inner_config = config.clone();
         let handle = std::thread::Builder::new()
             .name("reactocrown-storage".to_string())
-            .spawn(move || worker_loop(connection, receiver, worker_health, config))
+            .spawn(move || worker_loop(connection, receiver, worker_health, config, database_path))
             .expect("spawn storage worker");
         Self {
             inner: Arc::new(Inner {
                 sender: Mutex::new(Some(sender)),
                 health,
                 worker: Mutex::new(Some(handle)),
+                config: inner_config,
             }),
         }
     }
@@ -1500,6 +1681,85 @@ impl Storage {
         let session_id = session_id.to_string();
         self.request(|reply| Command::ExportSession { session_id, reply })
             .await
+    }
+
+    pub async fn list_session_library(
+        &self,
+        query: SessionLibraryQuery,
+    ) -> Result<SessionLibraryPage, StorageError> {
+        self.request(|reply| Command::ListSessionLibrary { query, reply })
+            .await
+    }
+
+    pub async fn rename_session(
+        &self,
+        session_id: &str,
+        name: Option<String>,
+    ) -> Result<(), StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::RenameSession {
+            session_id,
+            name,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<DeletedSession, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::DeleteSession { session_id, reply })
+            .await
+    }
+
+    pub async fn session_storage_usage(&self) -> Result<SessionStorageUsage, StorageError> {
+        self.request(|reply| Command::GetSessionStorageUsage { reply })
+            .await
+    }
+
+    pub async fn search_session_data(
+        &self,
+        session_id: &str,
+        query: &str,
+        limit: Option<u32>,
+    ) -> Result<SessionSearchResults, StorageError> {
+        let session_id = session_id.to_string();
+        let query = query.to_string();
+        self.request(|reply| Command::SearchSessionData {
+            session_id,
+            query,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn export_session_archive(
+        &self,
+        session_id: &str,
+        secrets: &[&str],
+    ) -> Result<SessionArchive, StorageError> {
+        let session_id = session_id.to_string();
+        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
+        self.request(|reply| Command::ExportSessionArchive {
+            session_id,
+            secrets,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn import_session_archive(
+        &self,
+        archive: SessionArchive,
+        secrets: &[&str],
+    ) -> Result<ImportSessionResult, StorageError> {
+        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
+        self.request(|reply| Command::ImportSessionArchive {
+            archive: Box::new(archive),
+            secrets,
+            reply,
+        })
+        .await
     }
 
     pub async fn list_device_aliases(&self) -> Result<Vec<DeviceAlias>, StorageError> {
@@ -1916,6 +2176,7 @@ fn worker_loop(
     mut receiver: mpsc::Receiver<Command>,
     health: Arc<Mutex<StorageHealth>>,
     config: StorageConfig,
+    database_path: Option<std::path::PathBuf>,
 ) {
     let mut session_counts: HashMap<String, i64> = HashMap::new();
     let mut total_count: i64 = connection
@@ -1948,6 +2209,8 @@ fn worker_loop(
                     );
                 } else {
                     record_worker_success(&health, 1, 0);
+                    let _ =
+                        enforce_session_limits(&connection, &config, Some(&metadata.session_id));
                 }
             }
             Command::EndSession {
@@ -1955,7 +2218,9 @@ fn worker_loop(
                 ended_at_ms,
             } => {
                 let result = connection.execute(
-                    "UPDATE sessions SET ended_at_ms = COALESCE(ended_at_ms, ?2) WHERE id = ?1",
+                    "UPDATE sessions SET ended_at_ms = COALESCE(ended_at_ms, ?2),
+                        status = CASE WHEN status = 'live' THEN 'completed' ELSE status END
+                     WHERE id = ?1",
                     params![session_id, ended_at_ms as i64],
                 );
                 if result.is_err() {
@@ -1973,6 +2238,7 @@ fn worker_loop(
                         0,
                     );
                 }
+                let _ = enforce_session_limits(&connection, &config, None);
             }
             Command::RecordDropped {
                 session_id,
@@ -2564,6 +2830,121 @@ fn worker_loop(
             Command::QuerySessionOverview { session_id, reply } => {
                 let _ = reply.send(query_session_overview(&connection, &session_id));
             }
+            Command::ListSessionLibrary { query, reply } => {
+                let _ = reply.send(list_session_library(&connection, query));
+            }
+            Command::RenameSession {
+                session_id,
+                name,
+                reply,
+            } => {
+                let result = rename_session(&connection, &session_id, name.as_deref());
+                let _ = reply.send(result);
+            }
+            Command::DeleteSession { session_id, reply } => {
+                let result = delete_session(&connection, &session_id);
+                match &result {
+                    Ok(deleted) => {
+                        session_counts.remove(&session_id);
+                        network_session_counts.remove(&session_id);
+                        total_count = (total_count - deleted.deleted_logs as i64).max(0);
+                        network_total_count =
+                            (network_total_count - deleted.deleted_requests as i64).max(0);
+                        record_worker_success(&health, 1, 0);
+                    }
+                    Err(_) => {
+                        record_worker_error(
+                            &health,
+                            "Local storage could not delete the session.",
+                            0,
+                        );
+                    }
+                }
+                let _ = reply.send(result);
+            }
+            Command::GetSessionStorageUsage { reply } => {
+                let _ = reply.send(session_storage_usage(
+                    &connection,
+                    &config,
+                    database_path.as_deref(),
+                ));
+            }
+            Command::SearchSessionData {
+                session_id,
+                query,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(search_session_data(&connection, &session_id, &query, limit));
+            }
+            Command::ExportSessionArchive {
+                session_id,
+                secrets,
+                reply,
+            } => {
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let _ = reply.send(archive::export_session_archive(
+                    &connection,
+                    &config,
+                    &session_id,
+                    &secret_refs,
+                ));
+            }
+            Command::ImportSessionArchive {
+                archive,
+                secrets,
+                reply,
+            } => {
+                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                let result = archive::import_session_archive(
+                    &mut connection,
+                    &config,
+                    &archive,
+                    &secret_refs,
+                    &mut session_counts,
+                    &mut total_count,
+                    &mut network_session_counts,
+                    &mut network_total_count,
+                );
+                match &result {
+                    Ok(imported) => {
+                        session_counts
+                            .insert(imported.session_id.clone(), imported.log_count as i64);
+                        network_session_counts
+                            .insert(imported.session_id.clone(), imported.network_count as i64);
+                        total_count = connection
+                            .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+                            .unwrap_or(total_count);
+                        network_total_count = connection
+                            .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
+                                row.get(0)
+                            })
+                            .unwrap_or(network_total_count);
+                        let _ = enforce_session_limits(
+                            &connection,
+                            &config,
+                            Some(&imported.session_id),
+                        );
+                        record_worker_success(&health, 1, 0);
+                    }
+                    Err(_) => {
+                        total_count = connection
+                            .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+                            .unwrap_or(total_count);
+                        network_total_count = connection
+                            .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
+                                row.get(0)
+                            })
+                            .unwrap_or(network_total_count);
+                        record_worker_error(
+                            &health,
+                            "Local storage could not import the session archive.",
+                            0,
+                        );
+                    }
+                }
+                let _ = reply.send(result);
+            }
             Command::Flush { reply } => {
                 let _ = reply.send(());
             }
@@ -2649,8 +3030,10 @@ fn upsert_session(
         "INSERT INTO sessions (
             id, application_ref_id, device_ref_id, client_name, client_version, capabilities_json,
             app_name, app_version, platform, device_name, device_id, os_version, runtime_version,
-            started_at_ms, ended_at_ms, event_count, dropped_reported, last_log_at_ms, created_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, 0, 0, NULL, ?15)
+            started_at_ms, ended_at_ms, event_count, dropped_reported, last_log_at_ms, created_at_ms,
+            status, imported
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, 0, 0, NULL, ?15,
+            'live', 0)
          ON CONFLICT(id) DO UPDATE SET
             application_ref_id = COALESCE(excluded.application_ref_id, sessions.application_ref_id),
             device_ref_id = COALESCE(excluded.device_ref_id, sessions.device_ref_id),
@@ -2876,12 +3259,20 @@ fn build_filter(query: &LogQuery, include_cursor: bool) -> (String, Vec<SqlValue
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let pattern = escape_like(&search.chars().take(128).collect::<String>());
-        clause.push_str(
-            " AND (e.message LIKE ? ESCAPE '\\' OR COALESCE(e.source, '') LIKE ? ESCAPE '\\' OR COALESCE(e.args_json, '') LIKE ? ESCAPE '\\')",
-        );
-        for _ in 0..3 {
-            params.push(SqlValue::Text(pattern.clone()));
+        let term: String = search.chars().take(128).collect();
+        if term.chars().count() >= 3 {
+            clause.push_str(
+                " AND e.id IN (SELECT rowid FROM log_events_fts WHERE log_events_fts MATCH ?)",
+            );
+            params.push(SqlValue::Text(sessions::fts_phrase(&term)));
+        } else {
+            let pattern = escape_like(&term);
+            clause.push_str(
+                " AND (e.message LIKE ? ESCAPE '\\' OR COALESCE(e.source, '') LIKE ? ESCAPE '\\' OR COALESCE(e.args_json, '') LIKE ? ESCAPE '\\')",
+            );
+            for _ in 0..3 {
+                params.push(SqlValue::Text(pattern.clone()));
+            }
         }
     }
     if include_cursor {
@@ -3196,6 +3587,15 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> Result<LogSessionSummary
             .unwrap_or_default(),
         device_id: row.get::<_, Option<String>>(18)?,
         runtime_version: row.get::<_, Option<String>>(19)?,
+        name: row
+            .get::<_, Option<String>>(20)?
+            .filter(|value| !value.is_empty()),
+        status: session_status_parse(
+            row.get::<_, Option<String>>(21)?
+                .as_deref()
+                .unwrap_or("completed"),
+        ),
+        imported: row.get::<_, i64>(22)? != 0,
     })
 }
 
@@ -3203,7 +3603,7 @@ const SESSION_SELECT: &str = "SELECT s.id, s.app_name, s.app_version, s.device_n
     s.os_version, s.client_name, s.client_version, s.started_at_ms, s.ended_at_ms,
     s.event_count, s.dropped_reported, s.last_log_at_ms, s.network_count,
     s.last_network_at_ms, d.identity_key, a.alias, s.capabilities_json,
-    s.device_id, s.runtime_version
+    s.device_id, s.runtime_version, s.name, s.status, s.imported
     FROM sessions s
     LEFT JOIN devices d ON d.id = s.device_ref_id
     LEFT JOIN device_aliases a ON a.identity_key = d.identity_key";
@@ -4667,6 +5067,19 @@ mod tests {
             logs.rows[0].message_preview,
             "Persisted before network support"
         );
+        let legacy_search = storage
+            .query_logs(LogQuery {
+                session_id: "sess-v1".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: Some("before network".to_string()),
+            })
+            .await
+            .expect("legacy migrated log is indexed by FTS");
+        assert_eq!(legacy_search.matched_count, 1);
 
         storage.insert_network_events(vec![network_start(
             "sess-v1",
@@ -5321,7 +5734,7 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         for expected in [
             "device_aliases",
             "state_stores",
@@ -6480,5 +6893,645 @@ mod tests {
             3
         );
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn session_library_renames_searches_paginates_and_deletes() {
+        let storage = open_test().await;
+        let mut meta_a = metadata("sess-a");
+        meta_a.app_name = Some("Orbit Tasks".to_string());
+        meta_a.device_name = Some("Pixel 8".to_string());
+        let mut meta_b = metadata("sess-b");
+        meta_b.app_name = Some("Ledger Lantern".to_string());
+        meta_b.device_name = Some("iPhone 15".to_string());
+        let mut meta_c = metadata("sess-c");
+        meta_c.app_name = Some("Orbit Tasks".to_string());
+        meta_c.device_name = Some("Pixel Fold".to_string());
+        storage.upsert_session(meta_a);
+        storage.upsert_session(meta_b);
+        storage.upsert_session(meta_c);
+        storage.insert_logs(vec![
+            captured("sess-a", 1, LogLevel::Info, "lowercase Needle in message"),
+            captured("sess-b", 2, LogLevel::Error, "Different session needle"),
+        ]);
+        storage.insert_network_events(vec![network_start(
+            "sess-a",
+            "req-a",
+            "evt-net-a",
+            1_700_000_000_000,
+            reactocrown_protocol::HttpMethod::Get,
+            "http://127.0.0.1:7070/api/Needle-Endpoint",
+        )]);
+        storage.flush().await.expect("flush");
+
+        storage
+            .rename_session("sess-a", Some("  QA   Pixel run  ".to_string()))
+            .await
+            .expect("rename");
+        let renamed = storage
+            .list_sessions(10)
+            .await
+            .expect("summary")
+            .into_iter()
+            .find(|session| session.session_id == "sess-a")
+            .expect("renamed session");
+        assert_eq!(renamed.name.as_deref(), Some("QA Pixel run"));
+        assert!(storage
+            .rename_session("missing", Some("x".to_string()))
+            .await
+            .is_err());
+
+        let search = storage
+            .list_session_library(SessionLibraryQuery {
+                search: Some("qa pixel".to_string()),
+                status: None,
+                offset: None,
+                limit: None,
+            })
+            .await
+            .expect("search");
+        assert_eq!(search.total, 1);
+        assert_eq!(search.entries[0].session.session_id, "sess-a");
+        assert!(search.entries[0].disk_bytes > 0);
+
+        let page = storage
+            .list_session_library(SessionLibraryQuery {
+                search: None,
+                status: Some("all".to_string()),
+                offset: Some(0),
+                limit: Some(2),
+            })
+            .await
+            .expect("first page");
+        assert_eq!(page.total, 3);
+        assert_eq!(page.entries.len(), 2);
+        assert!(page.has_more);
+        let second = storage
+            .list_session_library(SessionLibraryQuery {
+                search: None,
+                status: None,
+                offset: Some(2),
+                limit: Some(2),
+            })
+            .await
+            .expect("second page");
+        assert_eq!(second.entries.len(), 1);
+        assert!(!second.has_more);
+        assert!(storage
+            .list_session_library(SessionLibraryQuery {
+                search: None,
+                status: Some("bogus".to_string()),
+                offset: None,
+                limit: None,
+            })
+            .await
+            .is_err());
+
+        // FTS trigram search is case-insensitive substring search for indexed
+        // long terms and falls back to LIKE for short terms.
+        let logs = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: Some("needle".to_string()),
+            })
+            .await
+            .expect("fts logs");
+        assert_eq!(logs.matched_count, 1);
+        assert_eq!(logs.rows[0].session_id, "sess-a");
+        let short_logs = storage
+            .query_logs(LogQuery {
+                session_id: "sess-a".to_string(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: Some("lo".to_string()),
+            })
+            .await
+            .expect("short logs");
+        assert_eq!(short_logs.matched_count, 1);
+        let network = storage
+            .query_network(NetworkQuery {
+                session_id: "sess-a".to_string(),
+                direction: Default::default(),
+                cursor_id: None,
+                limit: 10,
+                search: Some("needle-endpoint".to_string()),
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("fts network");
+        assert_eq!(network.matched_count, 1);
+
+        let palette_search = storage
+            .search_session_data("sess-a", "needle", Some(5))
+            .await
+            .expect("palette search");
+        assert_eq!(palette_search.logs.len(), 1);
+        assert_eq!(palette_search.network.len(), 1);
+        assert!(palette_search.logs[0].message_preview.contains("Needle"));
+
+        let deleted = storage.delete_session("sess-b").await.expect("delete");
+        assert_eq!(deleted.deleted_logs, 1);
+        let remaining = storage
+            .list_session_library(SessionLibraryQuery::default())
+            .await
+            .expect("after delete");
+        assert_eq!(remaining.total, 2);
+        assert!(remaining
+            .entries
+            .iter()
+            .all(|entry| entry.session.session_id != "sess-b"));
+        assert!(storage.delete_session("sess-b").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn recovers_interrupted_sessions_and_enforces_retention_quota() {
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-session-recover-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("sessions.sqlite3");
+        {
+            let storage = Storage::open(&path, StorageConfig::default()).expect("open");
+            storage.upsert_session(metadata("sess-crash"));
+            storage.insert_logs(vec![captured(
+                "sess-crash",
+                1,
+                LogLevel::Info,
+                "before crash",
+            )]);
+            storage.flush().await.expect("flush");
+        }
+        let reopened = Storage::open(&path, StorageConfig::default()).expect("reopen");
+        let page = reopened
+            .list_session_library(SessionLibraryQuery::default())
+            .await
+            .expect("library");
+        assert_eq!(page.entries.len(), 1);
+        let recovered = &page.entries[0].session;
+        assert_eq!(recovered.status, SessionStatus::Interrupted);
+        assert!(recovered.ended_at_ms.is_some());
+        let usage = reopened.session_storage_usage().await.expect("usage");
+        assert!(usage.database_bytes > 0);
+        assert_eq!(usage.session_count, 1);
+        assert_eq!(usage.log_count, 1);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&directory);
+
+        let limited = Storage::open_in_memory(StorageConfig {
+            max_sessions: 2,
+            retention_days: 0,
+            ..StorageConfig::default()
+        })
+        .expect("open limited");
+        limited.upsert_session(metadata("sess-1"));
+        limited.end_session("sess-1", 1_700_000_000_100);
+        limited.upsert_session(metadata("sess-2"));
+        limited.end_session("sess-2", 1_700_000_000_200);
+        limited.upsert_session(metadata("sess-3"));
+        limited.end_session("sess-3", 1_700_000_000_300);
+        limited.flush().await.expect("flush");
+        let kept = limited
+            .list_session_library(SessionLibraryQuery::default())
+            .await
+            .expect("limited library");
+        assert_eq!(kept.total, 2);
+        assert!(kept
+            .entries
+            .iter()
+            .all(|entry| entry.session.session_id != "sess-1"));
+
+        let byte_limited = Storage::open_in_memory(StorageConfig {
+            max_total_session_bytes: 1024,
+            retention_days: 0,
+            max_sessions: 50,
+            ..StorageConfig::default()
+        })
+        .expect("open byte limited");
+        byte_limited.upsert_session(metadata("sess-big"));
+        let big = captured("sess-big", 1, LogLevel::Info, &"x".repeat(4000));
+        byte_limited.insert_logs(vec![big]);
+        byte_limited.end_session("sess-big", 1_700_000_000_100);
+        byte_limited.flush().await.expect("flush big");
+        byte_limited.upsert_session(metadata("sess-small"));
+        byte_limited.insert_logs(vec![captured("sess-small", 2, LogLevel::Info, "small")]);
+        byte_limited.end_session("sess-small", 1_700_000_000_200);
+        byte_limited.flush().await.expect("flush small");
+        let after_budget = byte_limited
+            .list_session_library(SessionLibraryQuery::default())
+            .await
+            .expect("budget library");
+        assert!(after_budget
+            .entries
+            .iter()
+            .all(|entry| entry.session.session_id != "sess-big"));
+        assert_eq!(after_budget.total, 1);
+    }
+
+    #[tokio::test]
+    async fn exports_and_imports_versioned_session_archives_safely() {
+        use reactocrown_protocol::{
+            QueryDetailPayload, QueryFetchStatus, QueryStatus, StorageValueDetail, StorageValueType,
+        };
+        let source = open_test().await;
+        source.upsert_session(SessionMetadata {
+            session_id: "sess-export".to_string(),
+            ..metadata("sess-export")
+        });
+        source
+            .rename_session("sess-export", Some("QA export".to_string()))
+            .await
+            .expect("rename");
+        source.insert_logs(vec![captured(
+            "sess-export",
+            1,
+            LogLevel::Error,
+            "exported log rc_pairing_secret",
+        )]);
+        source.insert_network_events(vec![
+            network_start(
+                "sess-export",
+                "req-export",
+                "evt-net-export-start",
+                1_700_000_000_000,
+                reactocrown_protocol::HttpMethod::Get,
+                "http://127.0.0.1:7070/v1/export",
+            ),
+            network_complete(
+                "sess-export",
+                "req-export",
+                "evt-net-export-complete",
+                1_700_000_001_000,
+                200,
+                1000,
+            ),
+        ]);
+        source.insert_state_events(vec![state_snapshot(
+            "sess-export",
+            "profile",
+            1,
+            1_700_000_000_500,
+            json!({ "name": "Synthetic", "token": "secret-token" }),
+        )]);
+        source.insert_storage_providers(vec![storage_provider_fixture("sess-export")]);
+        let storage_page = storage_list_page(
+            "mmkv-primary",
+            vec![("playground.note", "string", 7, "synthetic")],
+        );
+        source
+            .apply_storage_list_page(
+                "sess-export",
+                &storage_page,
+                1_700_000_000_700,
+                &["rc_pairing_secret"],
+            )
+            .await
+            .expect("apply storage page");
+        source
+            .apply_storage_value_detail(
+                "sess-export",
+                "mmkv-primary",
+                &StorageValueDetail {
+                    key: "playground.note".to_string(),
+                    value_type: StorageValueType::String,
+                    size_bytes: 7,
+                    preview: "synthetic".to_string(),
+                    masked: false,
+                    truncated: false,
+                    unsupported_reason: None,
+                    value: json!("synthetic"),
+                },
+                1_700_000_000_800,
+                &["rc_pairing_secret"],
+            )
+            .await
+            .expect("apply storage value");
+        source.insert_query_events(vec![
+            CapturedQueryEvent::Integration(CapturedQueryIntegration {
+                event_id: "evt-query-int".to_string(),
+                session_id: "sess-export".to_string(),
+                timestamp_ms: 1_700_000_000_400,
+                received_at_ms: 1_700_000_000_400,
+                actions: vec!["refetch".to_string()],
+                queries_truncated: false,
+                mutations_truncated: false,
+            }),
+            query_metadata_fixture(
+                "sess-export",
+                "q-export",
+                json!(["tasks", { "filter": "all" }]),
+                1_700_000_000_600,
+            ),
+        ]);
+        source
+            .apply_query_detail(
+                "sess-export",
+                &QueryDetailPayload {
+                    query_id: "q-export".to_string(),
+                    query_key: json!(["tasks", { "filter": "all" }]),
+                    status: QueryStatus::Success,
+                    fetch_status: QueryFetchStatus::Idle,
+                    stale: false,
+                    invalidated: false,
+                    active: true,
+                    observer_count: 1,
+                    data_updated_at: 1_700_000_000_600,
+                    error_updated_at: 0,
+                    fetch_failure_count: 0,
+                    has_data: true,
+                    has_error: false,
+                    data: json!({ "items": [1, 2], "token": "secret-query-token" }),
+                    data_truncated: false,
+                    data_bytes: 30,
+                    error: json!(null),
+                    error_truncated: false,
+                    config: Default::default(),
+                    captured_at_ms: 1_700_000_000_600,
+                },
+                1_700_000_000_600,
+                &["rc_pairing_secret"],
+            )
+            .await
+            .expect("apply query detail");
+        source.insert_navigation_events(vec![
+            CapturedNavigationEvent::Integration(CapturedNavigationIntegration {
+                event_id: "evt-nav-int".to_string(),
+                session_id: "sess-export".to_string(),
+                timestamp_ms: 1_700_000_000_100,
+                received_at_ms: 1_700_000_000_100,
+                provider: "expo-router".to_string(),
+                hierarchy: true,
+                stack: true,
+                tabs: true,
+                params: true,
+            }),
+            CapturedNavigationEvent::State(CapturedNavigationState {
+                event_id: "evt-nav-state".to_string(),
+                session_id: "sess-export".to_string(),
+                timestamp_ms: 1_700_000_000_200,
+                received_at_ms: 1_700_000_000_200,
+                state_revision: 1,
+                current_route_id: "root".to_string(),
+                previous_route_id: None,
+                captured_at_ms: 1_700_000_000_200,
+                routes_truncated: false,
+                nodes: vec![navigation_node(
+                    "root",
+                    None,
+                    "navigator",
+                    Some("root"),
+                    "Root",
+                    0,
+                    true,
+                    None,
+                    None,
+                    None,
+                )],
+            }),
+        ]);
+        source.insert_command_registries(vec![CapturedCommandRegistry {
+            event_id: "evt-cmd-reg".to_string(),
+            session_id: "sess-export".to_string(),
+            timestamp_ms: 1_700_000_000_300,
+            received_at_ms: 1_700_000_000_300,
+            registry_revision: 1,
+            captured_at_ms: 1_700_000_000_300,
+            truncated: false,
+            commands: vec![reactocrown_protocol::CommandDescriptorPayload {
+                id: "playground.ping".to_string(),
+                name: "Ping".to_string(),
+                description: "Synthetic command".to_string(),
+                parameters: vec![],
+                destructive: false,
+                mutating: false,
+                shortcut: None,
+            }],
+        }]);
+        source.insert_command_executions(vec![CommandExecutionRecord {
+            session_id: "sess-export".to_string(),
+            request_id: "cmd-req-1".to_string(),
+            command_id: "playground.ping".to_string(),
+            command_name: "Ping".to_string(),
+            params: json!({}),
+            status: "success".to_string(),
+            result: Some(json!({ "ok": true })),
+            result_truncated: false,
+            error: None,
+            duration_ms: Some(5),
+            started_at_ms: 1_700_000_000_350,
+            executed_at_ms: 1_700_000_000_355,
+        }]);
+        source.flush().await.expect("flush source");
+
+        let archive = source
+            .export_session_archive("sess-export", &["rc_pairing_secret"])
+            .await
+            .expect("export archive");
+        assert_eq!(archive.format, SESSION_ARCHIVE_FORMAT);
+        assert_eq!(archive.schema_version, SESSION_ARCHIVE_VERSION);
+        assert_eq!(archive.logs.len(), 1);
+        assert_eq!(archive.network.len(), 1);
+        assert_eq!(archive.state_stores.len(), 1);
+        assert_eq!(archive.storage_providers.len(), 1);
+        assert_eq!(archive.queries.len(), 1);
+        assert_eq!(archive.navigation_history.len(), 0);
+        let encoded = serde_json::to_vec(&archive).expect("serialize");
+        let text = String::from_utf8_lossy(&encoded);
+        assert!(!text.contains("secret-token"));
+        assert!(!text.contains("secret-query-token"));
+        assert!(!text.contains("secret-response-token"));
+        assert!(!text.contains("rc_pairing_secret"));
+        assert!(text.contains("[redacted]"));
+
+        let parsed = parse_session_archive(&encoded, &StorageConfig::default()).expect("parse");
+        assert_eq!(parsed.logs.len(), 1);
+        let imported = source
+            .import_session_archive(parsed.clone(), &["rc_pairing_secret"])
+            .await
+            .expect("import");
+        assert!(imported.duplicate);
+        assert_ne!(imported.session_id, "sess-export");
+        assert_eq!(imported.original_session_id, "sess-export");
+        assert_eq!(imported.session.status, SessionStatus::Imported);
+        assert!(imported.session.imported);
+        assert_eq!(imported.log_count, 1);
+        assert_eq!(imported.network_count, 1);
+        source.flush().await.expect("flush import");
+
+        let imported_id = imported.session_id.clone();
+        let logs = source
+            .query_logs(LogQuery {
+                session_id: imported_id.clone(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: Some("exported".to_string()),
+            })
+            .await
+            .expect("imported logs");
+        assert_eq!(logs.rows.len(), 1);
+        let detail = source
+            .get_log_detail(&imported_id, &logs.rows[0].event_id)
+            .await
+            .expect("detail")
+            .expect("log detail");
+        assert!(!detail.message.contains("rc_pairing_secret"));
+        let network = source
+            .query_network(NetworkQuery {
+                session_id: imported_id.clone(),
+                direction: Default::default(),
+                cursor_id: None,
+                limit: 10,
+                search: Some("export".to_string()),
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("imported network");
+        assert_eq!(network.rows.len(), 1);
+        let net_detail = source
+            .get_network_detail(&imported_id, "req-export")
+            .await
+            .expect("net detail")
+            .expect("detail exists");
+        assert_eq!(net_detail.request.state, NetworkRequestState::Success);
+        let net_json = serde_json::to_string(&net_detail).expect("net json");
+        assert!(!net_json.contains("secret-token-value"));
+        assert!(!net_json.contains("secret-cookie"));
+        assert!(!net_json.contains("secret-password"));
+
+        let stores = source
+            .list_state_stores(&imported_id)
+            .await
+            .expect("state stores");
+        assert_eq!(stores.len(), 1);
+        let store_detail = source
+            .get_state_store_detail(&imported_id, "profile")
+            .await
+            .expect("state detail")
+            .expect("state exists");
+        assert_eq!(store_detail.snapshot["name"], "Synthetic");
+        assert_eq!(store_detail.snapshot["token"], "[redacted]");
+        let providers = source
+            .list_storage_providers(&imported_id)
+            .await
+            .expect("providers");
+        assert_eq!(providers.len(), 1);
+        let storage_keys = source
+            .query_storage_keys(StorageKeyQuery {
+                session_id: imported_id.clone(),
+                provider_id: "mmkv-primary".to_string(),
+                search: None,
+                offset: None,
+                limit: None,
+            })
+            .await
+            .expect("keys")
+            .expect("keys page");
+        assert_eq!(storage_keys.captured_keys, 1);
+        let queries = source.list_queries(&imported_id).await.expect("queries");
+        assert_eq!(queries.len(), 1);
+        assert!(queries[0].has_detail);
+        let stored_query = source
+            .get_stored_query_detail(&imported_id, "q-export")
+            .await
+            .expect("query detail")
+            .expect("exists");
+        assert_eq!(stored_query.data["items"], json!([1, 2]));
+        assert_eq!(stored_query.data["token"], "[redacted]");
+        let nav = source
+            .get_navigation_state(&imported_id)
+            .await
+            .expect("nav")
+            .expect("nav exists");
+        assert_eq!(nav.current_route_id, "root");
+        let commands = source
+            .get_command_registry(&imported_id)
+            .await
+            .expect("registry")
+            .expect("exists");
+        assert_eq!(commands.commands.len(), 1);
+        let history = source
+            .list_command_history(&imported_id, None, None)
+            .await
+            .expect("command history");
+        assert_eq!(history.len(), 1);
+
+        // Original session is untouched and other sessions remain isolated.
+        let original = source.list_sessions(10).await.expect("sessions");
+        assert!(original
+            .iter()
+            .any(|session| session.session_id == "sess-export"
+                && session.status == SessionStatus::Live));
+        assert!(source.delete_session(&imported_id).await.is_ok());
+
+        // Invalid, oversized and unsupported-version imports fail visibly.
+        let config = StorageConfig {
+            max_logs_per_session: 1,
+            ..StorageConfig::default()
+        };
+        assert_eq!(
+            parse_session_archive(b"not json", &config).unwrap_err(),
+            StorageError::ImportInvalidFormat
+        );
+        assert_eq!(
+            parse_session_archive(
+                br#"{"format":"reactocrown.logs.v1","schemaVersion":1}"#,
+                &config
+            )
+            .unwrap_err(),
+            StorageError::ImportInvalidFormat
+        );
+        let mut future = archive.clone();
+        future.schema_version = 2;
+        let future_bytes = serde_json::to_vec(&future).expect("serialize future");
+        assert_eq!(
+            parse_session_archive(&future_bytes, &config).unwrap_err(),
+            StorageError::ImportUnsupportedVersion
+        );
+        let tiny_import_config = StorageConfig {
+            max_import_bytes: 512,
+            ..StorageConfig::default()
+        };
+        assert_eq!(
+            parse_session_archive(&vec![b' '; 1024], &tiny_import_config).unwrap_err(),
+            StorageError::ImportTooLarge
+        );
+        let mut too_many = archive.clone();
+        let duplicate_log = too_many.logs[0].clone();
+        too_many.logs.push(duplicate_log);
+        let too_many_bytes = serde_json::to_vec(&too_many).expect("serialize");
+        assert_eq!(
+            parse_session_archive(&too_many_bytes, &config).unwrap_err(),
+            StorageError::ImportInvalidData
+        );
+        let mut extra_field = serde_json::to_value(&too_many).expect("to value");
+        extra_field
+            .as_object_mut()
+            .expect("object")
+            .insert("unexpected".to_string(), json!(true));
+        let extra_bytes = serde_json::to_vec(&extra_field).expect("serialize extra");
+        assert_eq!(
+            parse_session_archive(&extra_bytes, &StorageConfig::default()).unwrap_err(),
+            StorageError::ImportInvalidData
+        );
     }
 }

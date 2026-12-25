@@ -45,3 +45,13 @@ export function releaseSessionQueries(
   void queryClient.cancelQueries({ predicate });
   queryClient.removeQueries({ predicate });
 }
+
+/** Removes every cached query scoped to a deleted session id. */
+export function purgeSessionQueries(queryClient: QueryClient, sessionId: string): void {
+  if (!sessionId) {
+    return;
+  }
+  const predicate = (query: { queryKey: readonly unknown[] }) => query.queryKey.includes(sessionId);
+  void queryClient.cancelQueries({ predicate });
+  queryClient.removeQueries({ predicate });
+}

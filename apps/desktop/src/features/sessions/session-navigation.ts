@@ -1,0 +1,29 @@
+import type { RouteId } from "@/app/navigation";
+import { useActiveDeviceStore } from "@/features/devices/active-device-store";
+import type { LogSessionSummary } from "@/features/logs/log-types";
+
+/**
+ * Opens a stored session in the shared workspace inspectors. The historical
+ * selection flag prevents an unrelated live reconnect under the same device
+ * identity from replacing the explicit historical session.
+ */
+export function openSessionInWorkspace(
+  session: Pick<
+    LogSessionSummary,
+    "sessionId" | "identityKey" | "appName" | "logCount" | "networkCount"
+  >,
+  navigate: (route: RouteId) => void,
+): void {
+  useActiveDeviceStore.getState().selectDevice({
+    identityKey: session.identityKey?.trim() || session.sessionId,
+    sessionId: session.sessionId,
+    historical: true,
+  });
+  if (session.logCount > 0) {
+    navigate("logs");
+  } else if (session.networkCount > 0) {
+    navigate("network-requests");
+  } else {
+    navigate("overview");
+  }
+}

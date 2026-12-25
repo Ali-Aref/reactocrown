@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use crate::sessions::fts_phrase;
 use crate::{escape_like, truncate_chars, StorageConfig, StorageError};
 
 pub const MAX_NETWORK_URL_CHARS: usize = 2048;
@@ -1074,9 +1075,17 @@ fn build_network_filter(query: &NetworkQuery) -> Result<(String, Vec<SqlValue>),
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let pattern = escape_like(&search.chars().take(128).collect::<String>());
-        clause.push_str(" AND n.url LIKE ? ESCAPE '\\'");
-        params.push(SqlValue::Text(pattern));
+        let term: String = search.chars().take(128).collect();
+        if term.chars().count() >= 3 {
+            clause.push_str(
+                " AND n.id IN (SELECT rowid FROM network_requests_fts WHERE network_requests_fts MATCH ?)",
+            );
+            params.push(SqlValue::Text(fts_phrase(&term)));
+        } else {
+            let pattern = escape_like(&term);
+            clause.push_str(" AND n.url LIKE ? ESCAPE '\\'");
+            params.push(SqlValue::Text(pattern));
+        }
     }
     Ok((clause, params))
 }
@@ -1345,7 +1354,164 @@ pub(crate) fn clear_session_network(
     })
 }
 
-fn redact_detail(detail: &mut NetworkDetail, secrets: &[&str]) {
+/// Imports already-validated network details into a freshly created session.
+/// Applies the same second-pass redaction/bounds as live ingestion and marks
+/// any still-pending request as interrupted because imported sessions are
+/// historical and read-only.
+pub(crate) fn import_network_details(
+    connection: &mut Connection,
+    config: &StorageConfig,
+    session_id: &str,
+    details: &[NetworkDetail],
+    secrets: &[&str],
+) -> Result<u64, StorageError> {
+    let _ = config;
+    let tx = connection
+        .transaction()
+        .map_err(|_| StorageError::WriteFailed)?;
+    let mut inserted = 0u64;
+    let mut latest_activity: i64 = 0;
+    for detail in details {
+        let mut detail = detail.clone();
+        detail.request.session_id = session_id.to_string();
+        if detail.request.request_id.is_empty() || detail.request.request_id.chars().count() > 64 {
+            continue;
+        }
+        redact_detail(&mut detail, secrets);
+        let (state, completed_at, error_message) =
+            if detail.request.state == NetworkRequestState::Pending {
+                (
+                    NetworkRequestState::Interrupted,
+                    detail
+                        .request
+                        .completed_at_ms
+                        .or(Some(detail.request.started_at_ms)),
+                    Some(detail.request.error_message.clone().unwrap_or_else(|| {
+                        "Imported while the request was still pending.".to_string()
+                    })),
+                )
+            } else {
+                (
+                    detail.request.state,
+                    detail.request.completed_at_ms,
+                    detail.request.error_message.clone(),
+                )
+            };
+        let started = detail.request.started_at_ms.min(i64::MAX as u64) as i64;
+        let completed = completed_at.map(|value| value.min(i64::MAX as u64) as i64);
+        latest_activity = latest_activity.max(started).max(completed.unwrap_or(0));
+        let duration = detail
+            .request
+            .duration_ms
+            .map(|value| value.min(MAX_NETWORK_TIMING_MS) as i64);
+        let status_code = detail
+            .request
+            .status_code
+            .map(|value| value.min(599) as i64);
+        let updated_at = completed.unwrap_or(started).max(1);
+        let inserted_row = tx
+            .execute(
+                "INSERT OR IGNORE INTO network_requests (
+                    session_id, request_id, transport, method, url, state,
+                    status_code, status_text, duration_ms, started_at_ms, completed_at_ms,
+                    request_size_bytes, response_size_bytes, error_message,
+                    has_request_body, has_response_body, request_body_truncated,
+                    response_body_truncated, request_body_omitted, response_body_omitted,
+                    has_timing, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                params![
+                    session_id,
+                    detail.request.request_id,
+                    detail
+                        .request
+                        .transport
+                        .map(|value| value.as_str().to_string()),
+                    detail
+                        .request
+                        .method
+                        .map(|value| value.as_str().to_string()),
+                    detail.request.url,
+                    state.as_str(),
+                    status_code,
+                    detail.request.status_text,
+                    duration,
+                    started,
+                    completed,
+                    detail
+                        .request
+                        .request_size_bytes
+                        .map(|value| value.min(1_000_000_000) as i64),
+                    detail
+                        .request
+                        .response_size_bytes
+                        .map(|value| value.min(1_000_000_000) as i64),
+                    error_message,
+                    i64::from(detail.request.has_request_body),
+                    i64::from(detail.request.has_response_body),
+                    i64::from(detail.request.request_body_truncated),
+                    i64::from(detail.request.response_body_truncated),
+                    detail
+                        .request
+                        .request_body_omitted
+                        .map(|value| value.as_str()),
+                    detail
+                        .request
+                        .response_body_omitted
+                        .map(|value| value.as_str()),
+                    i64::from(detail.request.has_timing),
+                    started,
+                    updated_at,
+                ],
+            )
+            .map_err(|_| StorageError::WriteFailed)?;
+        if inserted_row == 0 {
+            continue;
+        }
+        let request_headers = headers_json(detail.request_headers.as_ref());
+        let request_body = body_json(detail.request_body.as_ref());
+        let response_headers = headers_json(detail.response_headers.as_ref());
+        let response_body = body_json(detail.response_body.as_ref());
+        let timing = detail
+            .timing
+            .as_ref()
+            .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()));
+        upsert_details(
+            &tx,
+            session_id,
+            &detail.request.request_id,
+            updated_at,
+            request_headers,
+            request_body,
+            response_headers,
+            response_body,
+            timing,
+        )
+        .map_err(|_| StorageError::WriteFailed)?;
+        inserted += 1;
+    }
+    let count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM network_requests WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| StorageError::WriteFailed)?;
+    tx.execute(
+        "UPDATE sessions SET network_count = ?2,
+            last_network_at_ms = CASE
+                WHEN last_network_at_ms IS NULL OR last_network_at_ms < ?3 THEN ?3
+                ELSE last_network_at_ms
+            END
+         WHERE id = ?1",
+        params![session_id, count, latest_activity],
+    )
+    .map_err(|_| StorageError::WriteFailed)?;
+    tx.commit().map_err(|_| StorageError::WriteFailed)?;
+    Ok(inserted)
+}
+
+pub(crate) fn redact_detail(detail: &mut NetworkDetail, secrets: &[&str]) {
     let (url, _) = truncate_chars(
         &redact_text(&detail.request.url, secrets),
         MAX_NETWORK_URL_CHARS,

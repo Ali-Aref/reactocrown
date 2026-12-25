@@ -4,12 +4,19 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 10 adds the **Commands** inspector: registered command list with
-name/description/parameter count/shortcut/Execute action, typed parameter
-inputs, destructive confirmation dialogs, execution loading/result/error/
-timeout-unknown states, copy actions, a Commands-only sanitized execution
-history, and honest missing-capability/no-commands/waiting/demo/read-only
-states. Sprint 09 added the **Navigation** inspector backed by
+Sprint 11 adds the **Sessions** library: searchable/status-filtered paginated
+session metadata with renaming, opening historical sessions in the existing
+read-only inspector layouts, cascade deletion with confirmation, estimated
+session size and database usage/retention summary, crash recovery marking
+unclean sessions interrupted, versioned sanitized `reactocrown.session.v1`
+export/import through Rust-only native `.json` dialogs, SQLite FTS5 trigram
+indexed Logs/Network search, and separate Sessions/Logs/Network Requests
+command palette result groups. Sprint 10 delivered the **Commands** inspector:
+registered command list with name/description/parameter count/shortcut/Execute
+action, typed parameter inputs, destructive confirmation dialogs, execution
+loading/result/error/timeout-unknown states, copy actions, a Commands-only
+sanitized execution history, and honest missing-capability/no-commands/waiting/
+demo/read-only states. Sprint 09 added the **Navigation** inspector backed by
 `@reactocrown/navigation` and real Expo Router / React Navigation state:
 separate Route tree and navigation-only Action history views, expandable
 collapse hierarchy, current/previous/active-path/stack/tab metadata, search,
@@ -48,6 +55,7 @@ Sessions library arrive in later sprints; see the
 [query inspector architecture](../../docs/architecture/query-inspector.md),
 [navigation inspector architecture](../../docs/architecture/navigation-inspector.md),
 [commands inspector architecture](../../docs/architecture/commands-inspector.md),
+[sessions library/search/archive architecture](../../docs/architecture/sessions.md),
 [multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
 and [log storage architecture](../../docs/architecture/log-storage.md).
 
@@ -67,8 +75,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
 - `src/components/` — shared UI primitives in `ui/` plus reusable presentation
   components.
 - `src/features/` — feature modules such as shell, welcome, overview, logs,
-  network, state, storage, queries, navigation, commands, settings, connection, devices,
-  palette, demo fixtures and upcoming screens.
+  network, state, storage, queries, navigation, commands, sessions, settings,
+  connection, devices, palette, demo fixtures and upcoming screens.
 - `src/lib/` — formatting, theme, preferences schema, platform helpers and
   clipboard utilities.
 - `src/styles/index.css` — approved dark/light semantic design tokens and the
@@ -94,7 +102,11 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
   `fetch_query_detail`, `fetch_mutation_detail`, `request_query_resync`,
   `perform_query_action`, `get_navigation_integration`, `get_navigation_state`,
   `list_navigation_history`, `get_command_registry`, `list_command_history`,
-  `execute_command`.
+  `execute_command`, `list_session_library`, `rename_session`, `delete_session`,
+  `get_session_storage_usage`, `search_session_data`, `export_session_archive`,
+  `import_session_archive`. The Rust-only `tauri-plugin-dialog` integration
+  opens native `.json` archive dialogs; no dialog/filesystem permission is
+  granted to the webview.
 - `public/` — static frontend assets.
 
 ## Development
@@ -123,16 +135,24 @@ pnpm rust:test                                # Rust workspace tests
 pnpm check                                    # Formatting, lint, types and Rust checks
 ```
 
+Native archive file dialogs and the Tauri test binary require a running desktop
+session (and the platform WebKit/GTK libraries); on headless Linux without
+WebKitGTK development libraries the Rust workspace checks use temporary
+pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
+
 ## Security notes
 
-- The webview has no filesystem, shell, HTTP, opener or remote-content
+- The webview has no filesystem, shell, HTTP, opener, dialog or remote-content
   capabilities; its capabilities remain limited to the custom title bar and
   window events. Typed commands expose preferences, server status/actions, the
-  bounded live channel and typed log/network/state/storage queries, clear/
-  export and allowlisted confirmed state/storage mutations only — no raw SQL,
-  arbitrary file paths, generic property mutation or shell. Exports (logs,
-  sessions, requests, storage) are written by the backend into
-  `app-data/exports/` with mode `0600`.
+  bounded live channel, typed log/network/state/storage/query/navigation/
+  command/session queries, clear/export/import and confirmed allowlisted
+  mutations only — no raw SQL, arbitrary file paths, generic property mutation
+  or shell. Per-feature exports (logs, network, storage) are written by the
+  backend into `app-data/exports/` with mode `0600`; session archives are
+  written atomically with mode `0600` to the `.json` path chosen in a native
+  dialog initiated in Rust. Imported archives are validated/bounded,
+  re-redacted and always become read-only historical sessions.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never
   persisted, logged, put in URLs or exported), expires after 30 minutes and

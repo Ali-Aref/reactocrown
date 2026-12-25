@@ -7,22 +7,25 @@ use reactocrown_storage::{Storage, StorageConfig};
 use tauri::Manager;
 
 use server_manager::{
-    clear_session_logs, clear_session_network, disconnect_device, edit_state, execute_command,
-    export_network_request, export_session_logs, export_session_network, export_session_storage,
-    fetch_mutation_detail, fetch_query_detail, fetch_storage_value, get_command_registry,
-    get_log_detail, get_mutation_detail, get_navigation_integration, get_navigation_state,
-    get_network_request_detail, get_query_detail, get_query_integration, get_server_status,
-    get_session_overview, get_state_store_detail, get_storage_health, get_storage_key_detail,
+    clear_session_logs, clear_session_network, delete_session, disconnect_device, edit_state,
+    execute_command, export_network_request, export_session_archive, export_session_logs,
+    export_session_network, export_session_storage, fetch_mutation_detail, fetch_query_detail,
+    fetch_storage_value, get_command_registry, get_log_detail, get_mutation_detail,
+    get_navigation_integration, get_navigation_state, get_network_request_detail, get_query_detail,
+    get_query_integration, get_server_status, get_session_overview, get_session_storage_usage,
+    get_state_store_detail, get_storage_health, get_storage_key_detail, import_session_archive,
     list_command_history, list_log_sessions, list_mutations, list_navigation_history, list_queries,
-    list_state_stores, list_storage_providers, mutate_storage, perform_query_action, query_logs,
-    query_network, query_storage_keys, refresh_storage_keys, rename_device, request_query_resync,
-    request_state_resync, rotate_pairing_token, set_network_preservation, start_server,
-    stop_server, subscribe_live, ServerManager,
+    list_session_library, list_state_stores, list_storage_providers, mutate_storage,
+    perform_query_action, query_logs, query_network, query_storage_keys, refresh_storage_keys,
+    rename_device, rename_session, request_query_resync, request_state_resync,
+    rotate_pairing_token, search_session_data, set_network_preservation, start_server, stop_server,
+    subscribe_live, ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let storage_path = app
                 .path()
@@ -91,6 +94,13 @@ pub fn run() {
             subscribe_live,
             get_storage_health,
             list_log_sessions,
+            list_session_library,
+            rename_session,
+            delete_session,
+            get_session_storage_usage,
+            search_session_data,
+            export_session_archive,
+            import_session_archive,
             query_logs,
             get_log_detail,
             clear_session_logs,
