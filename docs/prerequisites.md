@@ -36,6 +36,20 @@ A running graphical session (X11 or Wayland) is required to open the desktop
 window. Headless CI machines can run every check and test without a display; a
 native window smoke test needs a display server.
 
+## Arch Linux
+
+Tauri v2 needs GTK 3 and WebKitGTK 4.1 development packages. On Arch:
+
+```bash
+sudo pacman -Syu --needed \
+  base-devel curl wget file pkgconf openssl \
+  gtk3 webkit2gtk-4.1 libsoup3 librsvg libayatana-appindicator
+```
+
+`webkit2gtk-4.1` provides both `libwebkit2gtk-4.1.so` and
+`libjavascriptcoregtk-4.1.so`. A running graphical session is required to open
+the desktop window.
+
 ## Windows
 
 - Install the Microsoft C++ Build Tools with the "Desktop development with C++"

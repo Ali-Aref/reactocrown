@@ -4,67 +4,8 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 12 added the complete **Settings** experience backed by real behavior:
-schema v2 preferences with v1 migration, live appearance density/font-size/locked
-teal accent, startup/launch/reopen-session preferences, connection port/pairing
-TTL/device authorization revocation and restoration, capture/retention limits,
-custom redaction/excluded endpoints, local data deletion with confirmation,
-customizable keyboard shortcuts, and About/licenses. See
-[settings-and-privacy](../../docs/architecture/settings-and-privacy.md) and
-[release](../../docs/release.md). Sprint 11 added the **Sessions** library: searchable/status-filtered paginated
-session metadata with renaming, opening historical sessions in the existing
-read-only inspector layouts, cascade deletion with confirmation, estimated
-session size and database usage/retention summary, crash recovery marking
-unclean sessions interrupted, versioned sanitized `reactocrown.session.v1`
-export/import through Rust-only native `.json` dialogs, SQLite FTS5 trigram
-indexed Logs/Network search, and separate Sessions/Logs/Network Requests
-command palette result groups. Sprint 10 delivered the **Commands** inspector:
-registered command list with name/description/parameter count/shortcut/Execute
-action, typed parameter inputs, destructive confirmation dialogs, execution
-loading/result/error/timeout-unknown states, copy actions, a Commands-only
-sanitized execution history, and honest missing-capability/no-commands/waiting/
-demo/read-only states. Sprint 09 added the **Navigation** inspector backed by
-`@reactocrown/navigation` and real Expo Router / React Navigation state:
-separate Route tree and navigation-only Action history views, expandable
-collapse hierarchy, current/previous/active-path/stack/tab metadata, search,
-lazy bounded history loading, redacted route parameter detail, resizable
-inspector, and clearly labeled read-only demo/history/missing-integration/
-error states. No remote navigation actions are offered. Sprint 08 delivered
-the **Queries** inspector backed by `@reactocrown/react-query`
-and real `QueryClient` registrations: separate Queries/Mutations tabs, search
-and status/state filters, status/fetch/fresh-stale/active/observer metadata,
-lazy bounded cache/data/error/config and mutation variables/data/error detail,
-resizable inspector, explicit allowlisted refetch/invalidate/reset/remove
-actions off by default with confirmations and visible errors, and clearly
-labeled read-only demo/history/missing-integration states. Mutations are
-never replayed. Sprint 07 delivered the **Storage** inspector backed by real
-`@reactocrown/mmkv` and `@reactocrown/async-storage` providers: registered
-provider/instance selector, searchable paginated key/value preview/type/size
-table, lazy raw/JSON detail, copy controls, confirmed add/edit/delete/clear
-actions (off by default and limited to explicitly allowlisted providers/keys/
-types), sanitized export and clearly labeled read-only demo/history/unsupported
-states. Sprint 06 delivered
-the **State** inspector and extension lifecycle; Sprint 05 added stable
-multi-device identity and the active-device switcher / management dialog (switch, local alias rename, disconnect, revoke future
-pairing, connection details, reconnect state, capability indicators), SQLite
-migration 3 for local aliases, typed Overview aggregates from local SQLite,
-the real Overview screen (metrics, application info, request activity, severity
-and HTTP status charts, recent errors/failed requests with deep links into the
-correct Logs/Network session) and synthetic multi-client test tooling
-(`pnpm dev:clients`) plus playground Instance A/B profiles. Sprint 04's Network
-Requests inspector, Network capture and fixture HTTP API (`pnpm dev:fixtures`)
-and Sprint 03's SQLite logs/Logs inspector remain. Further inspectors and the
-Sessions library arrive in later sprints; see the
-[MVP plan](../../docs/plans/project-plan.md),
-[protocol contract](../../docs/architecture/protocol.md),
-[state inspector architecture](../../docs/architecture/state-inspector.md),
-[storage inspector architecture](../../docs/architecture/storage-inspector.md),
-[query inspector architecture](../../docs/architecture/query-inspector.md),
-[navigation inspector architecture](../../docs/architecture/navigation-inspector.md),
-[commands inspector architecture](../../docs/architecture/commands-inspector.md),
-[sessions library/search/archive architecture](../../docs/architecture/sessions.md),
-[multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
-and [log storage architecture](../../docs/architecture/log-storage.md).
+See the [root README](../../README.md) to connect your React Native app or the
+[documentation index](../../docs/README.md) for architecture and release guides.
 
 ## Stack
 
@@ -125,6 +66,10 @@ then run these from the repository root:
 pnpm install
 pnpm dev:desktop
 ```
+
+The native window starts the loopback server on `127.0.0.1:9090` by default.
+Open **Connection setup** to copy the current pairing credential. The browser
+preview runs without the embedded server and uses demo data.
 
 Useful commands:
 

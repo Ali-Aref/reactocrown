@@ -32,7 +32,38 @@ Useful commands:
 | `pnpm build:web`     | Type-check and build the frontend bundle                         |
 | `pnpm build:desktop` | Build the Tauri desktop binary and local bundles where supported |
 
-See the root [README](README.md) for the complete command table.
+See the [desktop README](apps/desktop/README.md#development) for additional
+test commands, synthetic clients, SDK packaging and benchmarks. The browser
+preview uses demo data and doesn't run the server.
+
+### Test with the Android playground
+
+Start the native desktop app. With an Android emulator or USB device listed
+by `adb devices`, forward both Metro and the desktop server ports:
+
+```bash
+adb reverse tcp:8081 tcp:8081
+adb reverse tcp:9090 tcp:9090
+pnpm playground:android
+```
+
+For later launches, start Metro with `pnpm dev:playground` and open the
+installed **ReactoCrown Playground** app. Copy the pairing credential from
+the desktop app, connect to `ws://127.0.0.1:9090`, and send a sample log.
+For network and query tests, run `pnpm dev:fixtures` in a separate terminal
+and forward its port with `adb reverse tcp:7070 tcp:7070`.
+
+## Workspace layout
+
+| Directory          | Contents                                                     |
+| ------------------ | ------------------------------------------------------------ |
+| `apps/desktop/`    | React UI and Tauri backend                                   |
+| `apps/playground/` | Expo development build for live testing                      |
+| `crates/`          | Rust protocol, core, server and SQLite storage               |
+| `packages/`        | TypeScript SDK, protocol and first-party extensions          |
+| `schemas/`         | Protocol schemas and shared fixtures                         |
+| `tools/`           | Fixture API, synthetic clients, benchmarks and SDK packaging |
+| `docs/`            | Architecture, SDK integration, release and project history   |
 
 ## Making changes
 

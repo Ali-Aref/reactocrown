@@ -1,13 +1,13 @@
-# ReactoCrown SDK integration guide (Sprint 13)
+# ReactoCrown SDK integration guide
 
 ReactoCrown is development-only. Initialize the SDK behind an explicit
 development guard and keep it inert in production builds (`enabled: false` or
 `__DEV__ === false`). Never commit pairing credentials.
 
-## 1. Build or install the SDK packages
+## 1. Build and install the SDK
 
-Published names are subject to owner approval and are not published
-automatically. The workspace can produce local package tarballs:
+The packages aren't published to npm. From the ReactoCrown repository root,
+build the local package tarballs:
 
 ```bash
 pnpm build:sdk
@@ -33,24 +33,26 @@ Packages:
 | `@reactocrown/react-query`   | TanStack Query inspector extension                                  | `@tanstack/react-query >=5 <6`                                                       |
 | `@reactocrown/navigation`    | Expo Router / React Navigation inspector                            | optional `expo-router >=58 <59`, `@react-navigation/native >=7 <8`, `react >=19 <20` |
 
-For a clean independent project, install the tarballs you need plus compatible
-peers for your Expo SDK/React Native version. For example, after
-`pnpm build:sdk`:
+For an existing React Native or Expo app using pnpm, add these entries to
+`pnpm-workspace.yaml` at your app's workspace root. Adjust the paths to point
+to your ReactoCrown checkout. These overrides resolve the SDK's transitive
+dependencies without looking for unpublished packages on npm.
 
-```bash
-mkdir reactocrown-expo-smoke && cd reactocrown-expo-smoke
-# create a normal Expo app (or use your existing app), then:
-pnpm add \
-  file:../reactocrown/dist/sdk-packages/reactocrown-protocol-0.1.0.tgz \
-  file:../reactocrown/dist/sdk-packages/reactocrown-core-0.1.0.tgz \
-  file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.0.tgz
+```yaml
+overrides:
+  "@reactocrown/core": "file:../reactocrown/dist/sdk-packages/reactocrown-core-0.1.0.tgz"
+  "@reactocrown/protocol": "file:../reactocrown/dist/sdk-packages/reactocrown-protocol-0.1.0.tgz"
 ```
 
-When installing multiple first-party tarballs with pnpm, map their
-`@reactocrown/*` dependencies in `pnpm-workspace.yaml` `overrides` to the local
-tarballs if you are offline; the generated `dist/sdk/smoke/pnpm-workspace.yaml`
-is a working example. Do not add workspace `workspace:*` ranges outside the
-monorepo.
+From your app directory, install the React Native package:
+
+```bash
+pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.0.tgz
+```
+
+Install optional extensions from their tarballs the same way, using peer
+versions compatible with your app. The generated
+`dist/sdk/smoke/pnpm-workspace.yaml` shows the overrides for all packages.
 
 ## 2. Connect the app
 

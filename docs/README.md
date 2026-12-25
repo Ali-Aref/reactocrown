@@ -1,7 +1,9 @@
 # ReactoCrown Documentation
 
-Start with the root [README](../README.md) for the project overview and quick
-start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
+Start with the root [README](../README.md) to connect your React Native app.
+See the [desktop README](../apps/desktop/README.md#development) to run
+ReactoCrown from source and [CONTRIBUTING.md](../CONTRIBUTING.md) to test the
+playground or work on the project.
 
 ## Guides
 
