@@ -133,6 +133,24 @@
   --sidebar-collapsed-width: 52px;
   --titlebar-height: 40px;
   --statusbar-height: 26px;
+  --ui-zoom: 1;
+  --ui-zoom-inverse: 1;
+}
+
+/* Interface density and font size scale the workspace predictably without
+   changing the approved semantic token palette. */
+#root {
+  zoom: var(--ui-zoom);
+  width: calc(100% * var(--ui-zoom-inverse));
+  height: calc(100% * var(--ui-zoom-inverse));
+}
+
+:root[data-density="compact"] {
+  --sidebar-width: 204px;
+}
+
+:root[data-density="comfortable"] {
+  --sidebar-width: 216px;
 }
 
 @layer base {

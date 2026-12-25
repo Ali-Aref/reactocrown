@@ -6,9 +6,11 @@ import "./styles/index.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "@/app/App";
+import { applyAppearanceFromCache } from "@/lib/appearance";
 import { applyThemeFromCache } from "@/lib/theme";
 
 applyThemeFromCache();
+applyAppearanceFromCache();
 
 const container = document.getElementById("root");
 if (!container) {

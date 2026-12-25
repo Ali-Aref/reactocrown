@@ -87,7 +87,7 @@ describe("preferences IPC adapter", () => {
       "save_preferences",
       {
         preferences: expect.objectContaining({
-          schemaVersion: 1,
+          schemaVersion: 2,
           theme: "light",
           port: 9192,
         }),

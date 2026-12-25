@@ -20,14 +20,15 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use reactocrown_core::{now_ms, CommandExecutionInput, Core};
+use reactocrown_core::{device_identity_key, now_ms, CommandExecutionInput, Core};
 use reactocrown_protocol::{
-    parse_client_message, AckPayload, Capability, ClientMessage, CommandRequestPayload,
-    CommandResponsePayload, QueryAction, QueryOperation, QueryRequestPayload, QueryResponsePayload,
-    RejectionCode, ServerInfo, ServerMessage, StateEditResultPayload, StateResyncPayload,
-    StorageOperation, StorageRequestPayload, StorageResponsePayload, WelcomePayload,
-    DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS,
-    MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    parse_client_message, AckPayload, Capability, CapturePolicyPayload, ClientMessage,
+    CommandRequestPayload, CommandResponsePayload, QueryAction, QueryOperation,
+    QueryRequestPayload, QueryResponsePayload, RejectionCode, ServerInfo, ServerMessage,
+    StateEditResultPayload, StateResyncPayload, StorageOperation, StorageRequestPayload,
+    StorageResponsePayload, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS,
+    DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS, MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -262,6 +263,15 @@ impl ConnectionRegistry {
         {
             entry.cancel.cancel();
         }
+    }
+
+    fn session_ids(&self) -> Vec<String> {
+        self.connections
+            .lock()
+            .expect("connection registry lock")
+            .keys()
+            .cloned()
+            .collect()
     }
 }
 
@@ -649,6 +659,20 @@ impl ServerControl {
     pub fn cancel(&self) {
         self.registry.cancel_all();
         self.cancel.cancel();
+    }
+
+    /// Sends the narrow capture/privacy policy to every connected session.
+    /// Clients may only narrow their own capture or add redaction.
+    pub fn broadcast_capture_policy(&self, payload: CapturePolicyPayload) -> usize {
+        let mut sent = 0usize;
+        for session_id in self.registry.session_ids() {
+            let message =
+                ServerMessage::capture_policy(new_message_id("policy"), now_ms(), payload.clone());
+            if self.registry.send(&session_id, message) {
+                sent += 1;
+            }
+        }
+        sent
     }
 
     /// Sends an allowlisted server-to-client state resync request. This is only
@@ -1256,6 +1280,29 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         .await;
         return;
     }
+    if state
+        .core
+        .is_identity_revoked(&device_identity_key(&hello.client))
+    {
+        let message = "Device authorization was revoked. Re-authorize it in ReactoCrown.";
+        state
+            .core
+            .reject_handshake(RejectionCode::Unauthorized, message);
+        state
+            .rate_limiter
+            .lock()
+            .expect("rate limiter lock")
+            .record_failure(ip, Instant::now());
+        let _ = send_rejection(
+            &mut sender,
+            timeout,
+            RejectionCode::Unauthorized,
+            message,
+            None,
+        )
+        .await;
+        return;
+    }
 
     let (session_id, _device, _) = match state
         .core
@@ -1313,6 +1360,14 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         },
     );
     if !send_server_message(&mut sender, timeout, &welcome).await {
+        return;
+    }
+    let capture_policy = ServerMessage::capture_policy(
+        new_message_id("policy"),
+        now_ms(),
+        state.core.capture_policy(),
+    );
+    if !send_server_message(&mut sender, timeout, &capture_policy).await {
         return;
     }
 

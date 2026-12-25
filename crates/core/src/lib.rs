@@ -5,21 +5,22 @@
 //! and validation; the Tauri crate adapts this core to desktop IPC. Keeping the
 //! core free of Tauri makes it testable without a desktop window.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reactocrown_protocol::{
-    Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel,
-    NavigationNavigatorType, NavigationNodeKind, RejectionCode, StateChangeKind, MAX_CONNECTIONS,
+    Capability, CapturePolicyPayload, ClientMetadata, Event, EventBatchPayload, LogEntryPayload,
+    LogLevel, NavigationNavigatorType, NavigationNodeKind, RejectionCode, StateChangeKind,
+    MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
-    sanitize_captured_command_registry, sanitize_captured_log, sanitize_captured_navigation_event,
-    sanitize_captured_network_cancel, sanitize_captured_network_complete,
-    sanitize_captured_network_failure, sanitize_captured_network_start,
-    sanitize_captured_query_event, sanitize_captured_state_event,
+    redact_json_value_with, redact_text_with_keys, sanitize_captured_command_registry,
+    sanitize_captured_log, sanitize_captured_navigation_event, sanitize_captured_network_cancel,
+    sanitize_captured_network_complete, sanitize_captured_network_failure,
+    sanitize_captured_network_start, sanitize_captured_query_event, sanitize_captured_state_event,
     sanitize_captured_storage_provider, sanitize_command_execution, CapturedCommandRegistry,
     CapturedLog, CapturedMutationMetadata, CapturedNavigationAction, CapturedNavigationEvent,
     CapturedNavigationIntegration, CapturedNavigationNode, CapturedNavigationState,
@@ -189,6 +190,8 @@ struct PairingState {
 struct SessionState {
     seen_ids: VecDeque<String>,
     seen_set: HashSet<String>,
+    excluded_requests: VecDeque<String>,
+    excluded_request_set: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +225,17 @@ struct State {
     last_failure: Option<HandshakeFailure>,
     connecting: Option<ConnectingClient>,
     last_event_at_ms: Option<u64>,
+    revoked_identities: HashSet<String>,
+}
+
+/// Desktop privacy/capture rules applied in the engine before anything reaches
+/// SQLite. Redaction settings only ever add masking; built-in rules stay active.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RedactionPolicy {
+    pub fields: Vec<String>,
+    pub headers: Vec<String>,
+    pub query_params: Vec<String>,
+    pub excluded_endpoints: Vec<String>,
 }
 
 pub struct Core {
@@ -229,6 +243,9 @@ pub struct Core {
     events: broadcast::Sender<CoreEvent>,
     storage: Option<Storage>,
     network_preservation: AtomicBool,
+    redaction_policy: Mutex<RedactionPolicy>,
+    capture_policy: Mutex<CapturePolicyPayload>,
+    storage_config: Mutex<StorageConfig>,
 }
 
 impl fmt::Debug for Core {
@@ -324,11 +341,135 @@ impl Core {
                 last_failure: None,
                 connecting: None,
                 last_event_at_ms: None,
+                revoked_identities: HashSet::new(),
             }),
             events,
             storage,
             network_preservation: AtomicBool::new(true),
+            redaction_policy: Mutex::new(RedactionPolicy::default()),
+            capture_policy: Mutex::new(CapturePolicyPayload::default()),
+            storage_config: Mutex::new(StorageConfig::default()),
         }
+    }
+
+    pub fn set_storage_config(&self, config: StorageConfig) {
+        if let Ok(mut current) = self.storage_config.lock() {
+            *current = config;
+        }
+    }
+
+    pub fn storage_config(&self) -> StorageConfig {
+        self.storage_config
+            .lock()
+            .map(|config| config.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_redaction_policy(&self, policy: RedactionPolicy) {
+        if let Ok(mut current) = self.redaction_policy.lock() {
+            *current = policy;
+        }
+    }
+
+    pub fn redaction_policy(&self) -> RedactionPolicy {
+        self.redaction_policy
+            .lock()
+            .map(|policy| policy.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_capture_policy(&self, policy: CapturePolicyPayload) {
+        if let Ok(mut current) = self.capture_policy.lock() {
+            *current = policy;
+        }
+        let _ = self.events.send(CoreEvent::StatusChanged);
+    }
+
+    pub fn capture_policy(&self) -> CapturePolicyPayload {
+        self.capture_policy
+            .lock()
+            .map(|policy| policy.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_pairing_ttl(&self, ttl: Duration) {
+        let ttl_ms = u64::try_from(ttl.as_millis())
+            .unwrap_or(DEFAULT_PAIRING_TTL_MS)
+            .clamp(60_000, 24 * 60 * 60 * 1000);
+        let mut state = self.inner.lock().expect("core state lock");
+        state.pairing_ttl_ms = ttl_ms;
+        let now = now_ms();
+        let max_expiry = now.saturating_add(ttl_ms);
+        if state.pairing.expires_at_ms > max_expiry {
+            state.pairing.expires_at_ms = max_expiry;
+        }
+    }
+
+    /// Revokes a device identity and returns any live session IDs that must be
+    /// disconnected. Revoked identities are rejected on future handshakes until
+    /// explicitly restored/re-authorized in the desktop app.
+    pub fn revoke_identity(&self, identity_key: &str) -> Vec<String> {
+        let revoked = identity_key.trim();
+        if revoked.is_empty() || revoked.chars().count() > 256 {
+            return Vec::new();
+        }
+        let mut state = self.inner.lock().expect("core state lock");
+        state.revoked_identities.insert(revoked.to_string());
+        let sessions: Vec<String> = state
+            .devices
+            .iter()
+            .filter(|device| {
+                device.identity_key == revoked && device.status == DeviceStatus::Connected
+            })
+            .map(|device| device.session_id.clone())
+            .collect();
+        drop(state);
+        let _ = self.events.send(CoreEvent::StatusChanged);
+        sessions
+    }
+
+    pub fn restore_identity(&self, identity_key: &str) {
+        let revoked = identity_key.trim();
+        if let Ok(mut state) = self.inner.lock() {
+            if state.revoked_identities.remove(revoked) {
+                drop(state);
+                let _ = self.events.send(CoreEvent::StatusChanged);
+            }
+        }
+    }
+
+    pub fn is_identity_revoked(&self, identity_key: &str) -> bool {
+        self.inner
+            .lock()
+            .map(|state| state.revoked_identities.contains(identity_key.trim()))
+            .unwrap_or(false)
+    }
+
+    pub fn revoked_identities(&self) -> Vec<String> {
+        let mut values: Vec<String> = self
+            .inner
+            .lock()
+            .map(|state| state.revoked_identities.iter().cloned().collect())
+            .unwrap_or_default();
+        values.sort();
+        values
+    }
+
+    pub fn connected_sessions_for_identity(&self, identity_key: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|state| {
+                state
+                    .devices
+                    .iter()
+                    .filter(|device| {
+                        device.identity_key == identity_key
+                            && device.status == DeviceStatus::Connected
+                    })
+                    .map(|device| device.session_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Controls whether newly received network events are persisted. Existing
@@ -541,6 +682,8 @@ impl Core {
             SessionState {
                 seen_ids: VecDeque::new(),
                 seen_set: HashSet::new(),
+                excluded_requests: VecDeque::new(),
+                excluded_request_set: HashSet::new(),
             },
         );
         state.connecting = None;
@@ -702,6 +845,8 @@ impl Core {
     ) -> Result<BatchOutcome, CoreError> {
         let now = now_ms();
         let preserve_network = self.network_preservation_enabled();
+        let storage_config = self.storage_config();
+        let redaction_policy = self.redaction_policy();
         let mut state = self.inner.lock().expect("core state lock");
         let device_index = state
             .devices
@@ -755,10 +900,19 @@ impl Core {
                         timestamp,
                         now,
                         payload,
+                        &storage_config,
                         &pairing_token,
                     );
-                    captured_logs.push(captured);
-                    previews.push(preview);
+                    captured_logs.push(apply_redaction_policy_to_log(
+                        captured,
+                        &redaction_policy,
+                        &pairing_token,
+                    ));
+                    previews.push(apply_redaction_policy_to_preview(
+                        preview,
+                        &redaction_policy,
+                        &pairing_token,
+                    ));
                 }
                 Event::DeviceInfo { payload, .. } => {
                     accepted += 1;
@@ -795,6 +949,18 @@ impl Core {
                         rejected += 1;
                         continue;
                     }
+                    if matches_excluded_endpoint(&payload.url, &redaction_policy.excluded_endpoints)
+                    {
+                        mark_excluded_request(
+                            state
+                                .sessions
+                                .get_mut(session_id)
+                                .ok_or(CoreError::UnknownSession)?,
+                            &payload.request_id,
+                        );
+                        rejected += 1;
+                        continue;
+                    }
                     accepted += 1;
                     let device = &mut state.devices[device_index];
                     device.events_received = device.events_received.saturating_add(1);
@@ -814,6 +980,11 @@ impl Core {
                         request_size_bytes: payload.request_size_bytes,
                     };
                     sanitize_captured_network_start(&mut captured, &[&pairing_token]);
+                    apply_redaction_policy_to_network_start(
+                        &mut captured,
+                        &redaction_policy,
+                        &pairing_token,
+                    );
                     captured_network.push(CapturedNetworkEvent::Start(captured));
                 }
                 Event::NetworkComplete {
@@ -821,7 +992,15 @@ impl Core {
                     timestamp,
                     payload,
                 } => {
-                    if !preserve_network {
+                    if !preserve_network
+                        || take_excluded_request(
+                            state
+                                .sessions
+                                .get_mut(session_id)
+                                .ok_or(CoreError::UnknownSession)?,
+                            &payload.request_id,
+                        )
+                    {
                         rejected += 1;
                         continue;
                     }
@@ -846,6 +1025,11 @@ impl Core {
                         timing: payload.timing,
                     };
                     sanitize_captured_network_complete(&mut captured, &[&pairing_token]);
+                    apply_redaction_policy_to_network_complete(
+                        &mut captured,
+                        &redaction_policy,
+                        &pairing_token,
+                    );
                     captured_network.push(CapturedNetworkEvent::Complete(captured));
                 }
                 Event::NetworkFailure {
@@ -853,7 +1037,15 @@ impl Core {
                     timestamp,
                     payload,
                 } => {
-                    if !preserve_network {
+                    if !preserve_network
+                        || take_excluded_request(
+                            state
+                                .sessions
+                                .get_mut(session_id)
+                                .ok_or(CoreError::UnknownSession)?,
+                            &payload.request_id,
+                        )
+                    {
                         rejected += 1;
                         continue;
                     }
@@ -872,6 +1064,11 @@ impl Core {
                         timed_out: payload.timed_out.unwrap_or(false),
                     };
                     sanitize_captured_network_failure(&mut captured, &[&pairing_token]);
+                    captured.error_message = redact_policy_text(
+                        &captured.error_message,
+                        &[&pairing_token],
+                        &redaction_policy,
+                    );
                     captured_network.push(CapturedNetworkEvent::Failure(captured));
                 }
                 Event::NetworkCancel {
@@ -879,7 +1076,15 @@ impl Core {
                     timestamp,
                     payload,
                 } => {
-                    if !preserve_network {
+                    if !preserve_network
+                        || take_excluded_request(
+                            state
+                                .sessions
+                                .get_mut(session_id)
+                                .ok_or(CoreError::UnknownSession)?,
+                            &payload.request_id,
+                        )
+                    {
                         rejected += 1;
                         continue;
                     }
@@ -897,6 +1102,13 @@ impl Core {
                         reason: payload.reason,
                     };
                     sanitize_captured_network_cancel(&mut captured, &[&pairing_token]);
+                    if let Some(reason) = &captured.reason {
+                        captured.reason = Some(redact_policy_text(
+                            reason,
+                            &[&pairing_token],
+                            &redaction_policy,
+                        ));
+                    }
                     captured_network.push(CapturedNetworkEvent::Cancel(captured));
                 }
                 Event::StateSnapshot {
@@ -928,7 +1140,7 @@ impl Core {
                         editable: payload.editable,
                         allowed_paths: payload.allowed_paths.unwrap_or_default(),
                     };
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     let mut event = CapturedStateEvent::Snapshot(captured);
                     sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
                     captured_state.push(event);
@@ -971,7 +1183,7 @@ impl Core {
                         revision: payload.revision,
                         changes,
                     };
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     let mut event = CapturedStateEvent::Update(captured);
                     sanitize_captured_state_event(&mut event, &config, &[&pairing_token]);
                     captured_state.push(event);
@@ -999,7 +1211,7 @@ impl Core {
                         now,
                         &payload,
                     );
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_storage_provider(&mut captured, &config, &[&pairing_token]);
                     captured_storage.push(captured);
                 }
@@ -1032,7 +1244,7 @@ impl Core {
                         queries_truncated: payload.queries_truncated,
                         mutations_truncated: payload.mutations_truncated,
                     });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
                     captured_query.push(event);
                 }
@@ -1071,7 +1283,7 @@ impl Core {
                         has_data: payload.has_data,
                         has_error: payload.has_error,
                     });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
                     captured_query.push(event);
                 }
@@ -1106,7 +1318,7 @@ impl Core {
                         has_data: payload.has_data,
                         has_error: payload.has_error,
                     });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
                     captured_query.push(event);
                 }
@@ -1137,7 +1349,7 @@ impl Core {
                         },
                         target_id: payload.target_id,
                     });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
                     captured_query.push(event);
                 }
@@ -1169,7 +1381,7 @@ impl Core {
                             tabs: payload.tabs,
                             params: payload.params,
                         });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
@@ -1231,7 +1443,7 @@ impl Core {
                         routes_truncated: payload.routes_truncated,
                         nodes,
                     });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
@@ -1266,7 +1478,7 @@ impl Core {
                         stack_depth: payload.stack_depth,
                         action_timestamp_ms: payload.timestamp_ms,
                     });
-                    let config = StorageConfig::default();
+                    let config = storage_config.clone();
                     sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
                     captured_navigation.push(event);
                 }
@@ -1304,7 +1516,7 @@ impl Core {
                     };
                     sanitize_captured_command_registry(
                         &mut registry,
-                        &StorageConfig::default(),
+                        &storage_config,
                         &[&pairing_token],
                     );
                     captured_commands.push(registry);
@@ -1469,6 +1681,126 @@ fn build_preview(
     }
 }
 
+fn mark_excluded_request(session: &mut SessionState, request_id: &str) {
+    if session.excluded_request_set.insert(request_id.to_string()) {
+        session.excluded_requests.push_back(request_id.to_string());
+        while session.excluded_requests.len() > MAX_SEEN_EVENT_IDS {
+            if let Some(oldest) = session.excluded_requests.pop_front() {
+                session.excluded_request_set.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn take_excluded_request(session: &mut SessionState, request_id: &str) -> bool {
+    if session.excluded_request_set.remove(request_id) {
+        session.excluded_requests.retain(|item| item != request_id);
+        true
+    } else {
+        false
+    }
+}
+
+fn matches_excluded_endpoint(url: &str, excluded: &[String]) -> bool {
+    let lowered = url.to_ascii_lowercase();
+    excluded.iter().any(|endpoint| {
+        let needle = endpoint.trim().to_ascii_lowercase();
+        !needle.is_empty() && lowered.contains(&needle)
+    })
+}
+
+fn policy_text_keys(policy: &RedactionPolicy) -> Vec<String> {
+    policy
+        .query_params
+        .iter()
+        .chain(policy.fields.iter())
+        .cloned()
+        .collect()
+}
+
+fn redact_policy_text(text: &str, secrets: &[&str], policy: &RedactionPolicy) -> String {
+    redact_text_with_keys(text, secrets, &policy_text_keys(policy))
+}
+
+fn redact_headers_policy(
+    headers: &mut Option<BTreeMap<String, String>>,
+    policy: &RedactionPolicy,
+    secrets: &[&str],
+) {
+    let Some(map) = headers else {
+        return;
+    };
+    for (key, value) in map.iter_mut() {
+        if policy
+            .headers
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(key.trim()))
+        {
+            *value = "[redacted]".to_string();
+        } else {
+            *value = redact_policy_text(value, secrets, policy);
+        }
+    }
+}
+
+fn apply_redaction_policy_to_preview(
+    mut preview: LogPreview,
+    policy: &RedactionPolicy,
+    pairing_token: &str,
+) -> LogPreview {
+    preview.message = redact_policy_text(&preview.message, &[pairing_token], policy);
+    if let Some(source) = &preview.source {
+        preview.source = Some(redact_policy_text(source, &[pairing_token], policy));
+    }
+    preview
+}
+
+fn apply_redaction_policy_to_log(
+    mut log: CapturedLog,
+    policy: &RedactionPolicy,
+    pairing_token: &str,
+) -> CapturedLog {
+    log.message = redact_policy_text(&log.message, &[pairing_token], policy);
+    if let Some(source) = &log.source {
+        log.source = Some(redact_policy_text(source, &[pairing_token], policy));
+    }
+    if let Some(stack) = &log.stack {
+        log.stack = Some(redact_policy_text(stack, &[pairing_token], policy));
+    }
+    if let Some(args) = &mut log.args {
+        for arg in args.iter_mut() {
+            redact_json_value_with(arg, &policy.fields, &policy.query_params);
+        }
+    }
+    log
+}
+
+fn apply_redaction_policy_to_network_start(
+    captured: &mut CapturedNetworkStart,
+    policy: &RedactionPolicy,
+    pairing_token: &str,
+) {
+    captured.url = redact_policy_text(&captured.url, &[pairing_token], policy);
+    redact_headers_policy(&mut captured.request_headers, policy, &[pairing_token]);
+    if let Some(body) = &mut captured.request_body {
+        redact_json_value_with(&mut body.value, &policy.fields, &policy.query_params);
+    }
+}
+
+fn apply_redaction_policy_to_network_complete(
+    captured: &mut CapturedNetworkComplete,
+    policy: &RedactionPolicy,
+    pairing_token: &str,
+) {
+    if let Some(status_text) = &captured.status_text {
+        captured.status_text = Some(redact_policy_text(status_text, &[pairing_token], policy));
+    }
+    redact_headers_policy(&mut captured.response_headers, policy, &[pairing_token]);
+    if let Some(body) = &mut captured.response_body {
+        redact_json_value_with(&mut body.value, &policy.fields, &policy.query_params);
+    }
+}
+
 fn device_session_metadata(device: &DeviceSnapshot) -> SessionMetadata {
     SessionMetadata {
         session_id: device.session_id.clone(),
@@ -1499,6 +1831,7 @@ fn build_captured_log(
     timestamp: u64,
     received_at_ms: u64,
     payload: LogEntryPayload,
+    config: &StorageConfig,
     pairing_token: &str,
 ) -> CapturedLog {
     let mut log = CapturedLog {
@@ -1515,8 +1848,7 @@ fn build_captured_log(
         args_truncated: false,
         stack_truncated: false,
     };
-    let config = StorageConfig::default();
-    sanitize_captured_log(&mut log, &config, &[pairing_token]);
+    sanitize_captured_log(&mut log, config, &[pairing_token]);
     log
 }
 

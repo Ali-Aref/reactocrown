@@ -73,6 +73,15 @@ export interface ServerStatus {
   connecting: ConnectingClient | null;
   lastEventAtMs: number | null;
   storage: StorageHealth | null;
+  revokedIdentities?: string[];
+}
+
+export interface ClearAllLocalDataResult {
+  deletedSessions: number;
+  deletedLogs: number;
+  deletedNetworkRequests: number;
+  deletedDeviceAliases: number;
+  clearedAtMs: number;
 }
 
 export interface LiveLogPreview {

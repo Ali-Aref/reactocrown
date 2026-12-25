@@ -46,6 +46,7 @@ export interface ResolvedNetworkCaptureConfig {
   maxUrlChars: number;
   maxHeaders: number;
   maxHeaderValueChars: number;
+  excludedEndpoints: string[];
 }
 
 export interface NetworkCaptureSink {
@@ -108,6 +109,7 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
     maxUrlChars: DEFAULT_MAX_URL_CHARS,
     maxHeaders: DEFAULT_MAX_HEADERS,
     maxHeaderValueChars: DEFAULT_MAX_HEADER_VALUE_CHARS,
+    excludedEndpoints: [],
   };
   if (option === undefined || option === false) {
     return { enabled: false, config: defaults };
@@ -143,8 +145,24 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
         32,
         2048,
       ),
+      excludedEndpoints: (requested.excludedEndpoints ?? [])
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && item.length <= 256)
+        .slice(0, 32),
     },
   };
+}
+
+function isEndpointExcluded(url: string, excluded: readonly string[]): boolean {
+  if (excluded.length === 0) {
+    return false;
+  }
+  const lowered = url.toLowerCase();
+  return excluded.some((endpoint) => {
+    const needle = endpoint.trim().toLowerCase();
+    return needle.length > 0 && lowered.includes(needle);
+  });
 }
 
 function nowMs(): number {
@@ -994,7 +1012,10 @@ function createFetchStartEntries(call: CallInfo): PendingRequestEntry[] {
   const entries: PendingRequestEntry[] = [];
   for (const listener of Array.from(state.listeners)) {
     try {
-      if (!listener.config.fetch) {
+      if (
+        !listener.config.fetch ||
+        isEndpointExcluded(call.url, listener.config.excludedEndpoints)
+      ) {
         continue;
       }
       const requestId = listener.sink.nextRequestId();
@@ -1092,7 +1113,7 @@ function createXhrStartEntries(instance: XhrInstanceState): PendingRequestEntry[
   }
   for (const listener of Array.from(state.listeners)) {
     try {
-      if (!listener.config.xhr) {
+      if (!listener.config.xhr || isEndpointExcluded(call.url, listener.config.excludedEndpoints)) {
         continue;
       }
       const requestId = listener.sink.nextRequestId();

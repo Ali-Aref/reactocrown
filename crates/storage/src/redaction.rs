@@ -66,11 +66,19 @@ fn normalize_key(key: &str) -> String {
 }
 
 pub fn is_sensitive_key(key: &str) -> bool {
+    is_sensitive_key_with(key, &[])
+}
+
+pub fn is_sensitive_key_with(key: &str, extra_fields: &[String]) -> bool {
     let normalized = normalize_key(key);
     if normalized.is_empty() {
         return false;
     }
-    SENSITIVE_KEYS.iter().any(|item| *item == normalized)
+    extra_fields
+        .iter()
+        .map(|item| normalize_key(item))
+        .any(|item| !item.is_empty() && item == normalized)
+        || SENSITIVE_KEYS.iter().any(|item| *item == normalized)
         || normalized.ends_with("password")
         || normalized.ends_with("token")
         || normalized.ends_with("secret")
@@ -78,28 +86,40 @@ pub fn is_sensitive_key(key: &str) -> bool {
 }
 
 pub fn redact_json_value(value: &mut Value) {
+    redact_json_value_with(value, &[], &[]);
+}
+
+pub fn redact_json_value_with(
+    value: &mut Value,
+    extra_fields: &[String],
+    extra_query_keys: &[String],
+) {
     match value {
         Value::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                if is_sensitive_key(&key) {
+                if is_sensitive_key_with(&key, extra_fields) {
                     map.insert(key, Value::String(REDACTED.to_string()));
                 } else if let Some(entry) = map.get_mut(&key) {
-                    redact_json_value(entry);
+                    redact_json_value_with(entry, extra_fields, extra_query_keys);
                 }
             }
         }
         Value::Array(items) => {
             for item in items {
-                redact_json_value(item);
+                redact_json_value_with(item, extra_fields, extra_query_keys);
             }
         }
         Value::String(text) => {
-            let cleaned = redact_text(text, &[]);
+            let cleaned = redact_text_with_keys(text, &[], extra_query_keys);
             *text = cleaned;
         }
         _ => {}
     }
+}
+
+pub fn redact_text_with_keys(text: &str, secrets: &[&str], extra_keys: &[String]) -> String {
+    redact_text_internal(text, secrets, extra_keys)
 }
 
 fn replace_literal(text: &str, literal: &str) -> String {
@@ -119,6 +139,10 @@ fn is_delimiter(byte: u8) -> bool {
 
 /// Masks common `key=value` / `key: value` secret patterns and Bearer tokens.
 pub fn redact_text(text: &str, secrets: &[&str]) -> String {
+    redact_text_internal(text, secrets, &[])
+}
+
+fn redact_text_internal(text: &str, secrets: &[&str], extra_keys: &[String]) -> String {
     let mut result = text.to_string();
     for secret in secrets {
         result = replace_literal(&result, secret);
@@ -158,7 +182,14 @@ pub fn redact_text(text: &str, secrets: &[&str]) -> String {
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
 
     let mut keys: Vec<&str> = TEXT_KEYS.to_vec();
+    keys.extend(
+        extra_keys
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !key.is_empty()),
+    );
     keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+    keys.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     let lowered = text
         .as_bytes()
         .iter()

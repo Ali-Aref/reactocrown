@@ -5,6 +5,9 @@ import { desktopQueryClient } from "@/app/query-client";
 import { parseHash } from "@/app/navigation";
 import { useRouteStore } from "@/app/router";
 import { Logo } from "@/components/Logo";
+import { isDesktopBackend } from "@/features/connection/connection-ipc";
+import { openSessionInWorkspace } from "@/features/sessions/session-navigation";
+import { fetchSessionLibrary } from "@/features/sessions/session-ipc";
 import { AppShell } from "@/features/shell/AppShell";
 import { applyResolvedTheme } from "@/lib/theme";
 import { useResolvedTheme } from "@/lib/use-resolved-theme";
@@ -46,20 +49,52 @@ export function App() {
     void usePreferencesStore
       .getState()
       .hydrate()
-      .then(() => {
+      .then(async () => {
         const preferences = usePreferencesStore.getState().preferences;
         const explicitRoute = parseHash(window.location.hash);
+        const navigate = useRouteStore.getState().navigate;
 
         if (explicitRoute) {
           const desiredWorkspace = explicitRoute === "welcome" ? "welcome" : "demo";
           if (preferences.workspace !== desiredWorkspace) {
             usePreferencesStore.getState().update({ workspace: desiredWorkspace });
           }
-        } else {
-          useRouteStore
-            .getState()
-            .navigate(preferences.workspace === "demo" ? "logs" : "welcome", { replace: true });
+          setReady(true);
+          return;
         }
+
+        const desiredWorkspace =
+          preferences.startupWorkspace === "previous"
+            ? preferences.workspace
+            : preferences.startupWorkspace;
+
+        if (
+          isDesktopBackend() &&
+          preferences.reopenPreviousSession &&
+          preferences.rememberedSessionId &&
+          desiredWorkspace !== "welcome"
+        ) {
+          try {
+            const page = await fetchSessionLibrary({
+              search: preferences.rememberedSessionId,
+              status: "all",
+              offset: 0,
+              limit: 5,
+            });
+            const entry = page.entries.find(
+              (item) => item.sessionId === preferences.rememberedSessionId,
+            );
+            if (entry) {
+              openSessionInWorkspace(entry, navigate);
+              setReady(true);
+              return;
+            }
+          } catch {
+            // Fall back to the normal startup workspace if the library is unavailable.
+          }
+        }
+
+        navigate(desiredWorkspace === "demo" ? "logs" : "welcome", { replace: true });
         setReady(true);
       });
   }, []);

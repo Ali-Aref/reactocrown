@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "control.capture_policy",
+  "id": "policy-bad-2",
+  "timestamp": 1766544000000,
+  "payload": {
+    "maxMessageChars": 128,
+    "maxQueueEvents": 500,
+    "maxPayloadBytes": 16384,
+    "redactionFields": [],
+    "redactionHeaders": [],
+    "redactionQueryParams": [],
+    "excludedEndpoints": [],
+    "allowNetworkBodies": false
+  }
+}

@@ -1,6 +1,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { isTauriRuntime } from "@/lib/platform";
-import type { LiveUpdate, ServerStatus } from "@/features/connection/connection-types";
+import type {
+  ClearAllLocalDataResult,
+  LiveUpdate,
+  ServerStatus,
+} from "@/features/connection/connection-types";
 
 /**
  * Typed adapter over the desktop IPC bridge. Keeping every invoke in one
@@ -37,6 +41,18 @@ export async function invokeRenameDevice(
   alias: string | null,
 ): Promise<ServerStatus> {
   return invoke<ServerStatus>("rename_device", { identityKey, alias });
+}
+
+export async function invokeRevokeDeviceIdentity(identityKey: string): Promise<ServerStatus> {
+  return invoke<ServerStatus>("revoke_device_identity", { identityKey });
+}
+
+export async function invokeRestoreDeviceIdentity(identityKey: string): Promise<ServerStatus> {
+  return invoke<ServerStatus>("restore_device_identity", { identityKey });
+}
+
+export async function invokeClearAllLocalData(): Promise<ClearAllLocalDataResult> {
+  return invoke<ClearAllLocalDataResult>("clear_all_local_data");
 }
 
 export async function subscribeLive(onUpdate: (update: LiveUpdate) => void): Promise<() => void> {

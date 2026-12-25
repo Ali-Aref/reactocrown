@@ -17,8 +17,11 @@ import {
 describe("preferences schema", () => {
   it("uses Figma-matched stable defaults", () => {
     expect(DEFAULT_PREFERENCES).toEqual({
-      schemaVersion: 1,
+      schemaVersion: 2,
       theme: "dark",
+      density: "comfortable",
+      fontSize: "medium",
+      accent: "teal",
       sidebarCollapsed: false,
       inspectorPosition: "right",
       inspectorWidth: 380,
@@ -26,6 +29,30 @@ describe("preferences schema", () => {
       port: 9090,
       workspace: "welcome",
       preserveNetworkRequests: true,
+      startupWorkspace: "previous",
+      autoStartServer: true,
+      reopenPreviousSession: false,
+      rememberedSessionId: null,
+      pairingTtlMinutes: 30,
+      maxLogsPerSession: 100_000,
+      maxRequestsPerSession: 50_000,
+      retentionDays: 14,
+      autoCleanup: true,
+      maxSessions: 200,
+      maxTotalSessionMb: 512,
+      maxMessageChars: 8192,
+      maxPayloadKb: 32,
+      maxImportMb: 64,
+      sdkMaxQueueEvents: 20_000,
+      allowNetworkBodyCapture: true,
+      redactionFields: [],
+      redactionHeaders: [],
+      redactionQueryParams: [],
+      excludedEndpoints: [],
+      shortcutsEnabled: true,
+      shortcutPalette: "k",
+      shortcutSidebar: "b",
+      shortcutSearch: "f",
     });
     expect(DEFAULT_INSPECTOR_WIDTH).toBe(380);
     expect(DEFAULT_INSPECTOR_HEIGHT).toBe(300);
@@ -76,9 +103,73 @@ describe("preferences schema", () => {
   });
 
   it("discards fields from unsupported future schema versions", () => {
-    expect(normalizePreferences({ schemaVersion: 2, theme: "light", workspace: "demo" })).toEqual(
+    expect(normalizePreferences({ schemaVersion: 3, theme: "light", workspace: "demo" })).toEqual(
       DEFAULT_PREFERENCES,
     );
+  });
+
+  it("migrates schema v1 values and defaults new settings safely", () => {
+    const migrated = normalizePreferences({
+      schemaVersion: 1,
+      theme: "light",
+      sidebarCollapsed: true,
+      port: 9150,
+    });
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.theme).toBe("light");
+    expect(migrated.sidebarCollapsed).toBe(true);
+    expect(migrated.port).toBe(9150);
+    expect(migrated.autoStartServer).toBe(true);
+    expect(migrated.maxSessions).toBe(200);
+  });
+
+  it("normalizes capture, privacy and shortcut preferences", () => {
+    const normalized = normalizePreferences({
+      density: "compact",
+      fontSize: "large",
+      accent: "violet",
+      startupWorkspace: "demo",
+      pairingTtlMinutes: 1,
+      maxLogsPerSession: 1,
+      maxRequestsPerSession: 99999999,
+      retentionDays: 999,
+      maxSessions: 99999,
+      maxTotalSessionMb: 5,
+      maxMessageChars: 10,
+      maxPayloadKb: 999,
+      maxImportMb: 999,
+      sdkMaxQueueEvents: 1,
+      redactionFields: [" customerEmail ", "customerEmail", "", "bad\nfield"],
+      redactionHeaders: ["x-tenant-secret"],
+      redactionQueryParams: ["shareToken", "shareToken"],
+      excludedEndpoints: [" /v1/health ", "/v1/health"],
+      shortcutPalette: "p",
+      shortcutSidebar: "z",
+      shortcutSearch: "g",
+      rememberedSessionId: "../unsafe",
+    });
+    expect(normalized.density).toBe("compact");
+    expect(normalized.fontSize).toBe("large");
+    expect(normalized.accent).toBe("teal");
+    expect(normalized.startupWorkspace).toBe("demo");
+    expect(normalized.pairingTtlMinutes).toBe(5);
+    expect(normalized.maxLogsPerSession).toBe(100);
+    expect(normalized.maxRequestsPerSession).toBe(500_000);
+    expect(normalized.retentionDays).toBe(365);
+    expect(normalized.maxSessions).toBe(5000);
+    expect(normalized.maxTotalSessionMb).toBe(16);
+    expect(normalized.maxMessageChars).toBe(256);
+    expect(normalized.maxPayloadKb).toBe(64);
+    expect(normalized.maxImportMb).toBe(256);
+    expect(normalized.sdkMaxQueueEvents).toBe(10);
+    expect(normalized.redactionFields).toEqual(["customerEmail"]);
+    expect(normalized.redactionHeaders).toEqual(["x-tenant-secret"]);
+    expect(normalized.redactionQueryParams).toEqual(["shareToken"]);
+    expect(normalized.excludedEndpoints).toEqual(["/v1/health"]);
+    expect(normalized.shortcutPalette).toBe("p");
+    expect(normalized.shortcutSidebar).toBe("b");
+    expect(normalized.shortcutSearch).toBe("g");
+    expect(normalized.rememberedSessionId).toBeNull();
   });
 
   it("parses only whole ports in the allowed range", () => {

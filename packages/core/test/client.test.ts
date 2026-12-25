@@ -304,6 +304,51 @@ describe("disabled mode", () => {
     });
     expect(client.status.state).toBe("disabled");
   });
+
+  it("leaves console, fetch and WebSocket globals untouched in production-disabled mode", async () => {
+    (globalThis as { __DEV__?: unknown }).__DEV__ = false;
+    const originalFetch = globalThis.fetch;
+    const originalConsoleLog = console.log;
+    const socketCalls: unknown[] = [];
+    class SocketSpy {
+      constructor(...args: unknown[]) {
+        socketCalls.push(args);
+      }
+    }
+    const originalSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: SocketSpy,
+    });
+    try {
+      const client = createReactoCrown({
+        ...baseConfig({
+          enabled: true,
+          consoleCapture: true,
+          networkCapture: true,
+        }),
+      });
+      client.log("error", "production message");
+      await client.connect();
+      await client.flush();
+      expect(socketCalls).toHaveLength(0);
+      expect(globalThis.fetch).toBe(originalFetch);
+      expect(console.log).toBe(originalConsoleLog);
+      expect(client.status.state).toBe("disabled");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      if (originalSocket === undefined) {
+        Reflect.deleteProperty(globalThis, "WebSocket");
+      } else {
+        Object.defineProperty(globalThis, "WebSocket", {
+          configurable: true,
+          writable: true,
+          value: originalSocket,
+        });
+      }
+    }
+  });
 });
 
 describe("connection lifecycle", () => {

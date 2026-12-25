@@ -8,13 +8,18 @@ import { seedHydratedPreferences } from "@/test/helpers";
 import { setSystemPrefersDark } from "@/test/match-media";
 import { useEffect } from "react";
 import { applyResolvedTheme } from "@/lib/theme";
+import { applyAppearance } from "@/lib/appearance";
 import { useResolvedTheme } from "@/lib/use-resolved-theme";
 
 function ThemeSync() {
   const resolved = useResolvedTheme();
+  const preferences = usePreferencesStore((state) => state.preferences);
   useEffect(() => {
     applyResolvedTheme(resolved);
   }, [resolved]);
+  useEffect(() => {
+    applyAppearance(preferences);
+  }, [preferences]);
   return null;
 }
 
@@ -84,6 +89,61 @@ describe("SettingsPage", () => {
     expect(usePreferencesStore.getState().preferences.inspectorHeight).toBe(300);
   });
 
+  it("changes density and font size, applies them to the root and persists them", async () => {
+    const user = userEvent.setup();
+    seedHydratedPreferences({ workspace: "demo" });
+    render(<SettingsPage />);
+
+    await user.click(screen.getByRole("combobox", { name: "Interface density" }));
+    await user.click(await screen.findByRole("option", { name: "Compact" }));
+    expect(usePreferencesStore.getState().preferences.density).toBe("compact");
+    expect(document.documentElement.dataset.density).toBe("compact");
+    expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain('"density":"compact"');
+
+    await user.click(screen.getByRole("combobox", { name: "Font size" }));
+    await user.click(await screen.findByRole("option", { name: "Large" }));
+    expect(usePreferencesStore.getState().preferences.fontSize).toBe("large");
+    expect(document.documentElement.dataset.fontSize).toBe("large");
+    expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain('"fontSize":"large"');
+
+    expect(screen.getByText("Teal (locked)")).toBeInTheDocument();
+  });
+
+  it("changes startup, launch and shortcut preferences", async () => {
+    const user = userEvent.setup();
+    seedHydratedPreferences({ workspace: "demo" });
+    render(<SettingsPage />);
+
+    const nav = screen.getByRole("navigation", { name: "Settings categories" });
+    await user.click(within(nav).getByRole("button", { name: /General/ }));
+    expect(screen.getByRole("heading", { name: "General" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Startup workspace" }));
+    await user.click(await screen.findByRole("option", { name: "Demo workspace (fictional)" }));
+    expect(usePreferencesStore.getState().preferences.startupWorkspace).toBe("demo");
+
+    const autoStart = screen.getByRole("switch", { name: "Start local server on launch" });
+    await user.click(autoStart);
+    expect(autoStart).toHaveAttribute("aria-checked", "false");
+    expect(usePreferencesStore.getState().preferences.autoStartServer).toBe(false);
+
+    await user.click(screen.getByRole("switch", { name: "Reopen previous session" }));
+    expect(usePreferencesStore.getState().preferences.reopenPreviousSession).toBe(true);
+
+    await user.click(within(nav).getByRole("button", { name: /Keyboard shortcuts/ }));
+    await user.click(screen.getByRole("combobox", { name: "Command palette shortcut" }));
+    const paletteOptions = await screen.findAllByRole("option");
+    const pOption = paletteOptions.find((option) => option.textContent?.endsWith("P"));
+    expect(pOption).toBeDefined();
+    await user.click(pOption!);
+    expect(usePreferencesStore.getState().preferences.shortcutPalette).toBe("p");
+    await user.click(screen.getByRole("switch", { name: "Enable keyboard shortcuts" }));
+    expect(usePreferencesStore.getState().preferences.shortcutsEnabled).toBe(false);
+    expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain(
+      '"shortcutsEnabled":false',
+    );
+  });
+
   it("edits the saved connection port and shows the derived WebSocket address", async () => {
     const user = userEvent.setup();
     seedHydratedPreferences({ workspace: "demo", port: 9090 });
@@ -99,28 +159,106 @@ describe("SettingsPage", () => {
     await user.click(screen.getByRole("button", { name: "Save port" }));
     expect(usePreferencesStore.getState().preferences.port).toBe(9244);
     expect(screen.getByText("ws://127.0.0.1:9244", { selector: "code" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Credential lifetime" }));
+    await user.click(await screen.findByRole("option", { name: "60 minutes" }));
+    expect(usePreferencesStore.getState().preferences.pairingTtlMinutes).toBe(60);
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
   });
 
-  it("shows About information and clear planned states for later categories", async () => {
+  it("applies capture and retention limits with validation", async () => {
+    const user = userEvent.setup();
+    seedHydratedPreferences({ workspace: "demo" });
+    render(<SettingsPage />);
+
+    const nav = screen.getByRole("navigation", { name: "Settings categories" });
+    await user.click(within(nav).getByRole("button", { name: /Capture & performance/ }));
+    expect(screen.getByRole("heading", { name: "Capture & performance" })).toBeInTheDocument();
+
+    const payloadInput = screen.getByLabelText("Maximum structured payload");
+    await user.clear(payloadInput);
+    await user.type(payloadInput, "12");
+    const payloadRow = payloadInput.closest("div")?.parentElement?.parentElement;
+    if (!payloadRow) {
+      throw new Error("Payload row missing");
+    }
+    await user.click(within(payloadRow).getByRole("button", { name: "Apply" }));
+    expect(usePreferencesStore.getState().preferences.maxPayloadKb).toBe(12);
+
+    const retentionInput = screen.getByLabelText("Retention window");
+    await user.clear(retentionInput);
+    await user.type(retentionInput, "9");
+    await user.click(retentionInput.nextElementSibling?.nextElementSibling as HTMLElement);
+    expect(usePreferencesStore.getState().preferences.retentionDays).toBe(9);
+
+    const logsInput = screen.getByLabelText("Maximum logs per session");
+    await user.clear(logsInput);
+    await user.type(logsInput, "5");
+    const logsRow = logsInput.closest("div")?.parentElement?.parentElement;
+    if (!logsRow) {
+      throw new Error("Logs row missing");
+    }
+    await user.click(within(logsRow).getByRole("button", { name: "Apply" }));
+    expect(within(logsRow).getByRole("alert")).toHaveTextContent("between 100 and 1000000");
+
+    await user.click(screen.getByRole("switch", { name: "Allow request/response body capture" }));
+    expect(usePreferencesStore.getState().preferences.allowNetworkBodyCapture).toBe(false);
+    expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain(
+      '"allowNetworkBodyCapture":false',
+    );
+  });
+
+  it("saves custom redaction rules and shows built-in privacy protections", async () => {
+    const user = userEvent.setup();
+    seedHydratedPreferences({ workspace: "demo" });
+    render(<SettingsPage />);
+
+    const nav = screen.getByRole("navigation", { name: "Settings categories" });
+    await user.click(within(nav).getByRole("button", { name: /Privacy & security/ }));
+    expect(screen.getByRole("heading", { name: "Privacy & security" })).toBeInTheDocument();
+    expect(screen.getByText(/Authorization, Cookie, Set-Cookie, X-API-Key/)).toBeInTheDocument();
+
+    const fields = screen.getByLabelText("Additional sensitive fields");
+    await user.type(fields, "customerEmail{enter}accountNumber");
+    await user.click(screen.getByRole("button", { name: "Save additional sensitive fields" }));
+    expect(usePreferencesStore.getState().preferences.redactionFields).toEqual([
+      "customerEmail",
+      "accountNumber",
+    ]);
+
+    const endpoints = screen.getByLabelText("Excluded endpoints");
+    await user.type(endpoints, "/v1/health");
+    await user.click(screen.getByRole("button", { name: "Save excluded endpoints" }));
+    expect(usePreferencesStore.getState().preferences.excludedEndpoints).toEqual(["/v1/health"]);
+
+    expect(screen.getByRole("button", { name: "Delete all local data" })).toBeDisabled();
+  });
+
+  it("shows About information, licenses and active categories without planned placeholders", async () => {
     const user = userEvent.setup();
     seedHydratedPreferences({ workspace: "demo" });
     render(<SettingsPage />);
 
     await user.click(screen.getByRole("button", { name: "About" }));
     expect(screen.getByText("v0.1.0")).toBeInTheDocument();
-    expect(screen.getByText(/Tauri v2/)).toBeInTheDocument();
-    expect(screen.getByText("MIT License")).toBeInTheDocument();
-    expect(screen.getByText(/SIL OFL 1.1/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Tauri v2/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("MIT License").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/SIL Open Font License 1.1/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Sprint 12/).length).toBeGreaterThan(0);
+    expect(screen.getByText("Open-source licenses")).toBeInTheDocument();
 
+    const nav = screen.getByRole("navigation", { name: "Settings categories" });
     for (const category of [
-      { button: "General", title: "General arrives in Sprint 12" },
-      { button: "Capture & performance", title: "Capture & performance arrives in Sprint 12" },
-      { button: "Privacy & security", title: "Privacy & security arrives in Sprint 12" },
-      { button: "Keyboard shortcuts", title: "Keyboard shortcuts arrives in Sprint 12" },
+      "General",
+      "Appearance",
+      "Connection",
+      "Capture & performance",
+      "Privacy & security",
+      "Keyboard shortcuts",
+      "About",
     ]) {
-      const nav = screen.getByRole("navigation", { name: "Settings categories" });
-      await user.click(within(nav).getByRole("button", { name: new RegExp(category.button) }));
-      expect(screen.getByRole("heading", { name: category.title })).toBeInTheDocument();
+      await user.click(within(nav).getByRole("button", { name: new RegExp(category) }));
+      expect(screen.queryByText(/arrives in Sprint/i)).not.toBeInTheDocument();
     }
   });
 });

@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "control.capture_policy",
+  "id": "policy-1",
+  "timestamp": 1766544000000,
+  "payload": {
+    "maxMessageChars": 4096,
+    "maxQueueEvents": 500,
+    "maxPayloadBytes": 16384,
+    "redactionFields": ["customerEmail", "demoSecret"],
+    "redactionHeaders": ["x-synthetic-key"],
+    "redactionQueryParams": ["syntheticKey"],
+    "excludedEndpoints": ["/v1/health"],
+    "allowNetworkBodies": false
+  }
+}

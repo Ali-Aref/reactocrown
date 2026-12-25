@@ -1,4 +1,5 @@
 import type { RouteId } from "@/app/navigation";
+import { usePreferencesStore } from "@/app/preferences-store";
 import { useActiveDeviceStore } from "@/features/devices/active-device-store";
 import type { LogSessionSummary } from "@/features/logs/log-types";
 
@@ -19,6 +20,14 @@ export function openSessionInWorkspace(
     sessionId: session.sessionId,
     historical: true,
   });
+  const preferences = usePreferencesStore.getState();
+  if (
+    preferences.hydrated &&
+    !session.sessionId.startsWith("demo-") &&
+    preferences.preferences.rememberedSessionId !== session.sessionId
+  ) {
+    preferences.update({ rememberedSessionId: session.sessionId });
+  }
   if (session.logCount > 0) {
     navigate("logs");
   } else if (session.networkCount > 0) {

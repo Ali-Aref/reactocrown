@@ -44,6 +44,11 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   lifecycle/status/recovery, rename/delete/retention/quotas, est. disk usage,
   `reactocrown.session.v1` bounded export/import with Rust-only scoped dialogs,
   FTS5 indexed Logs/Network search and feature-separated command palette results.
+- [Settings, privacy and secure connections](architecture/settings-and-privacy.md) —
+  schema v2 preferences, runtime application to storage/SDK/server, capture
+  policy control message, redaction/exclusion rules, revocation, pairing TTL,
+  local data deletion and Settings UI.
+- [Dependency licenses](licenses.md) — Sprint 12/13 runtime license audit.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -82,6 +87,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Sprint 11](sprints/sprint-11.md) — Sessions library, lifecycle/recovery and
   retention quotas, versioned bounded session archives with Rust-only native
   dialogs, FTS5 indexed Logs/Network search and scoped command palette groups.
+- [Sprint 12](sprints/sprint-12.md) — Settings schema v2, capture/privacy policy
+  enforcement, SDK capture policy control channel, revocation/pairing lifetime
+  and complete Settings UI.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

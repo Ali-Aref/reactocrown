@@ -339,8 +339,95 @@
               "$ref": "common.schema.json#/$defs/commandRequestPayload"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["v", "type", "id", "timestamp", "payload"],
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "type": {
+              "const": "control.capture_policy"
+            },
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "timestamp": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "maxMessageChars",
+                "maxQueueEvents",
+                "maxPayloadBytes",
+                "redactionFields",
+                "redactionHeaders",
+                "redactionQueryParams",
+                "excludedEndpoints",
+                "allowNetworkBodies"
+              ],
+              "properties": {
+                "maxMessageChars": {
+                  "type": "integer",
+                  "minimum": 256,
+                  "maximum": 8192
+                },
+                "maxQueueEvents": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20000
+                },
+                "maxPayloadBytes": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65536
+                },
+                "redactionFields": {
+                  "$ref": "#/$defs/capturePolicyList"
+                },
+                "redactionHeaders": {
+                  "$ref": "#/$defs/capturePolicyList"
+                },
+                "redactionQueryParams": {
+                  "$ref": "#/$defs/capturePolicyList"
+                },
+                "excludedEndpoints": {
+                  "$ref": "#/$defs/captureEndpointList"
+                },
+                "allowNetworkBodies": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
         }
       ]
+    },
+    "capturePolicyList": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[^\\r\\n]+$"
+      }
+    },
+    "captureEndpointList": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^[^\\r\\n]+$"
+      }
     }
   }
 }

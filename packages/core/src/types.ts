@@ -108,6 +108,8 @@ export interface NetworkCaptureConfig {
   maxUrlChars?: number;
   maxHeaders?: number;
   maxHeaderValueChars?: number;
+  /** URL substrings/prefixes that must not produce captured network events. */
+  excludedEndpoints?: string[];
 }
 
 export interface ConsoleCaptureConfig {

@@ -14,6 +14,7 @@ import {
   serializeClientMessage,
   utf8ByteLength,
   type Capability,
+  type CapturePolicyPayload,
   type ClientMessage,
   type ClientMetadata,
   type CommandDescriptor,
@@ -115,12 +116,26 @@ interface ResolvedConfig {
   clientInfo: ClientMetadata;
   capabilities: Capability[];
   redactor: Redactor;
+  baseRedaction: {
+    fields: string[];
+    headers: string[];
+    queryParams: string[];
+    secrets: string[];
+  };
   queue: QueueConfig;
+  baseQueue: QueueConfig;
   batching: BatchConfig;
   reconnect: ReconnectConfig;
   handshakeTimeoutMs: number;
   consoleCapture: { enabled: boolean; levels: Set<ConsoleMethod> };
   networkCapture: { enabled: boolean; config: ResolvedNetworkCaptureConfig };
+  baseNetworkCapture: {
+    captureRequestBodies: boolean;
+    captureResponseBodies: boolean;
+    maxRequestBodyBytes: number;
+    maxResponseBodyBytes: number;
+    excludedEndpoints: string[];
+  };
   random: () => number;
   transportFactory: (url: string) => Transport;
 }
@@ -253,14 +268,15 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
   if (typeof config.token !== "string") {
     throw new Error("ReactoCrown requires a pairing credential.");
   }
-  const redactor = createRedactor({
-    fields: config.redaction?.fields,
-    headers: config.redaction?.headers,
-    queryParams: config.redaction?.queryParams,
+  const baseRedaction = {
+    fields: [...(config.redaction?.fields ?? [])],
+    headers: [...(config.redaction?.headers ?? [])],
+    queryParams: [...(config.redaction?.queryParams ?? [])],
     secrets: [...(config.redaction?.secrets ?? []), config.token].filter(
       (secret) => secret.length > 0,
     ),
-  });
+  };
+  const redactor = createRedactor(baseRedaction);
   const rawClient = config.client ?? {};
   const clientInfo: ClientMetadata = {
     name: sanitizeMetadataField(rawClient.name, 64, redactor) ?? "@reactocrown/core",
@@ -293,17 +309,21 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
   }
   const capabilities = Array.from(new Set(requestedCapabilities));
 
+  const queue: QueueConfig = {
+    maxEvents: clampNumber(config.queue?.maxEvents, 500, 1, 20_000),
+    maxBytes: clampNumber(config.queue?.maxBytes, 512 * 1024, 1024, 16 * 1024 * 1024),
+    maxAgeMs: clampNumber(config.queue?.maxAgeMs, 60_000, 1000, 24 * 60 * 60 * 1000),
+  };
+
   return {
     url: config.url,
     token: config.token,
     clientInfo,
     capabilities,
     redactor,
-    queue: {
-      maxEvents: clampNumber(config.queue?.maxEvents, 500, 1, 20_000),
-      maxBytes: clampNumber(config.queue?.maxBytes, 512 * 1024, 1024, 16 * 1024 * 1024),
-      maxAgeMs: clampNumber(config.queue?.maxAgeMs, 60_000, 1000, 24 * 60 * 60 * 1000),
-    },
+    baseRedaction,
+    queue: { ...queue },
+    baseQueue: { ...queue },
     batching: {
       maxEvents: clampNumber(config.batching?.maxEvents, 50, 1, MAX_EVENTS_PER_BATCH),
       maxBytes: clampNumber(config.batching?.maxBytes, 64 * 1024, 1024, MAX_BATCH_BYTES),
@@ -324,6 +344,13 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
     ),
     consoleCapture: normalizeConsoleCaptureConfig(config.consoleCapture),
     networkCapture,
+    baseNetworkCapture: {
+      captureRequestBodies: networkCapture.config.captureRequestBodies,
+      captureResponseBodies: networkCapture.config.captureResponseBodies,
+      maxRequestBodyBytes: networkCapture.config.maxRequestBodyBytes,
+      maxResponseBodyBytes: networkCapture.config.maxResponseBodyBytes,
+      excludedEndpoints: [...networkCapture.config.excludedEndpoints],
+    },
     random: config.random ?? Math.random,
     transportFactory: config.transportFactory ?? defaultTransportFactory,
   };
@@ -392,6 +419,52 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   }
 
   const resolved = resolveConfig(config);
+
+  // Remote capture policy can only narrow client capture limits or add
+  // redaction. Client-side configuration always wins when it is stricter.
+  let effectiveMaxMessageChars = MAX_MESSAGE_TEXT;
+  let effectiveMaxPayloadBytes = MAX_EVENT_BYTES;
+
+  function applyCapturePolicy(policy: CapturePolicyPayload): void {
+    resolved.redactor.configure({
+      fields: [...resolved.baseRedaction.fields, ...policy.redactionFields],
+      headers: [...resolved.baseRedaction.headers, ...policy.redactionHeaders],
+      queryParams: [...resolved.baseRedaction.queryParams, ...policy.redactionQueryParams],
+      secrets: resolved.baseRedaction.secrets,
+    });
+    resolved.queue.maxEvents = Math.min(resolved.baseQueue.maxEvents, policy.maxQueueEvents);
+    resolved.queue.maxBytes = resolved.baseQueue.maxBytes;
+    resolved.queue.maxAgeMs = resolved.baseQueue.maxAgeMs;
+    effectiveMaxMessageChars = Math.min(MAX_MESSAGE_TEXT, policy.maxMessageChars);
+    effectiveMaxPayloadBytes = Math.min(MAX_EVENT_BYTES, policy.maxPayloadBytes);
+    const configRef = resolved.networkCapture.config;
+    configRef.captureRequestBodies =
+      resolved.baseNetworkCapture.captureRequestBodies && policy.allowNetworkBodies;
+    configRef.captureResponseBodies =
+      resolved.baseNetworkCapture.captureResponseBodies && policy.allowNetworkBodies;
+    configRef.maxRequestBodyBytes = Math.min(
+      resolved.baseNetworkCapture.maxRequestBodyBytes,
+      policy.maxPayloadBytes,
+    );
+    configRef.maxResponseBodyBytes = Math.min(
+      resolved.baseNetworkCapture.maxResponseBodyBytes,
+      policy.maxPayloadBytes,
+    );
+    configRef.excludedEndpoints = Array.from(
+      new Set([...resolved.baseNetworkCapture.excludedEndpoints, ...policy.excludedEndpoints]),
+    ).slice(0, 32);
+    while (queue.length > resolved.queue.maxEvents || queueBytes > resolved.queue.maxBytes) {
+      const removed = queue.shift();
+      if (!removed) {
+        queueBytes = 0;
+        break;
+      }
+      queueBytes -= removed.bytes;
+      droppedTotal += 1;
+      pendingDropped += 1;
+    }
+    updateQueueStatus();
+  }
 
   let currentStatus: ReactoCrownStatus = {
     state: "idle",
@@ -522,7 +595,10 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   // ---- serialization / redaction of payloads ----
   function serializeArg(value: unknown): ReturnType<typeof safeSerialize> {
-    return safeSerialize(value, { redactor: resolved.redactor });
+    return safeSerialize(value, {
+      redactor: resolved.redactor,
+      maxBytes: effectiveMaxPayloadBytes,
+    });
   }
 
   function boundedText(value: string, maxChars: number): string {
@@ -543,14 +619,17 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     const redactedMessage = resolved.redactor.redactString(rawMessage);
     const message = boundedText(
       redactedMessage.length > 0 ? redactedMessage : "(empty log message)",
-      MAX_MESSAGE_TEXT,
+      effectiveMaxMessageChars,
     );
     const payload: LogEntryPayload = { level, message };
     if (typeof input.source === "string" && input.source.trim().length > 0) {
       payload.source = boundedText(resolved.redactor.redactString(input.source), MAX_SOURCE_TEXT);
     }
     if (input.stack) {
-      payload.stack = boundedText(resolved.redactor.redactString(input.stack), MAX_MESSAGE_TEXT);
+      payload.stack = boundedText(
+        resolved.redactor.redactString(input.stack),
+        effectiveMaxMessageChars,
+      );
     }
     if (input.args && input.args.length > 0) {
       payload.args = input.args.slice(0, 20).map(serializeArg);
@@ -1223,6 +1302,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       }
       case "control.ack":
       case "control.pong":
+        break;
+      case "control.capture_policy":
+        applyCapturePolicy(message.payload);
         break;
       case "control.state_edit":
         dispatchExtensionAction({ type: "state.edit", payload: message.payload });

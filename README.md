@@ -3,47 +3,46 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 11 — Sessions, persistence, import/export and
-search** of the approved MVP plan. It preserves all earlier work: loopback
-WebSocket server, canonical protocol v1, TypeScript core/React Native SDK and
-Expo playground, SQLite log/network/state/storage/query/navigation/command
-persistence, Logs, Network Requests, State, Storage, Queries, Navigation,
-Commands, multi-device switching and real Overview, and adds:
+Expo. This repository is at **Sprint 12 — Settings, privacy, secure connections
+and final MVP interactions** of the approved MVP plan, preserving Sprints 01–11:
+loopback WebSocket server, canonical protocol v1, TypeScript core/React Native
+SDK and Expo playground, SQLite persistence, Logs, Network Requests, State,
+Storage, Queries, Navigation, Commands, multi-device switching, Overview and the
+Sessions library/archives. Sprint 12 adds:
 
-- SQLite migration 9 session metadata (`name`, `status`, `imported`), crash
-  recovery marking unclean sessions and pending requests interrupted, session
-  names, estimated per-session disk usage, global database usage and
-  `max_sessions` / `max_total_session_bytes` cleanup alongside existing
-  retention limits;
-- session library backend (`list_session_library`, `rename_session`,
-  `delete_session`, `get_session_storage_usage`) with search, status filter,
-  pagination and cascade deletion; deleting a live connected session is
-  rejected until the device disconnects;
-- the complete desktop **Sessions** route (`#/sessions`) with compact summary
-  strip, search/status toolbar, paginated table (name, application, device,
-  platform, start, duration, logs, requests, estimated size, status badge),
-  Open/Rename/Export/Delete actions, confirmation dialogs, storage issue
-  banner, explanatory deletion/read-only copy, and a clearly labeled fictional
-  preview fixture;
-- versioned portable session archive format `reactocrown.session.v1`
-  (`schemaVersion: 1`) covering sanitized session metadata plus logs, network
-  details, state, storage, query/mutation, navigation and command data;
-  bounded streaming export/import, schema/count/id validation, import size
-  limits, duplicate-import copy ids, re-redaction with the current pairing
-  credential, imported read-only historical sessions, and Rust-only scoped
-  native `.json` file dialogs (no webview filesystem/dialog capability);
-- SQLite FTS5 trigram indexes for Logs and Network search with short-term
-  `LIKE` fallback, preserving separate Logs/Network pages with no aggregated
-  timeline; bounded metadata-only `search_session_data` hits;
-- command palette integration: separate **Sessions**, **Logs** and **Network
-  Requests** result groups scoped to the selected session, opening exact
-  sessions or rows through the existing workspace target stores.
+- typed/versioned preferences (`schemaVersion: 2`, with safe v1 migration) for
+  theme, density, font size, locked teal accent, layout, startup workspace,
+  server auto-start, reopening the last stored session, pairing lifetime,
+  capture/retention limits, custom privacy rules, shortcuts and SDK policy;
+- real runtime application of settings: engine `StorageConfig` updates with
+  immediate retention/quota/pruning, engine-side custom redaction and excluded
+  endpoint filtering before SQLite/export, SDK capture policy broadcast, and
+  pairing TTL updates;
+- additive protocol v1 `control.capture_policy` message (schemas, shared
+  fixtures, Rust/TS validators, server broadcast on connect/settings change)
+  that only narrows SDK capture or adds redaction — client-side limits always
+  win over remote widening requests — plus SDK handling for message/payload
+  limits, queue bounds, redaction, excluded endpoints and forced body-capture
+  disable;
+- pairing credential lifetime control (5–120 minutes), in-memory device
+  authorization revocation/restore that disconnects a device and rejects its
+  handshakes until reauthorized, loopback-only LAN-unavailable copy, and
+  confirmed local captured-data deletion;
+- complete Settings UI with General, Appearance, Connection, Capture &
+  performance, Privacy & security, Keyboard shortcuts and About/licenses
+  categories; density/font-size/shortcut/layout/theme preferences persist and
+  apply live; Figma visual acceptance remains blocked because Figma access was
+  unavailable;
+- production-disabled SDK verification covering sockets, timers, console/fetch
+  globals, queueing and extension startup, plus expanded license/data-policy
+  documentation.
 
-Sprint 11 does **not** include configurable settings/privacy/LAN controls (12)
-or QA/packaging (13). Session data persists locally only; there is no cloud
-sync, Reactotron dependency/protocol/compatibility layer, Redux adapter,
-SecureStore reading, request/mutation replay, remote navigation/command
-execution from history, unified timeline or generic remote execution channel.
+Sprint 12 keeps LAN mode unavailable rather than offering an insecure fallback,
+requires ADB reverse for physical devices, and preserves the local-first
+security posture: no telemetry, accounts, cloud sync, Reactotron
+dependency/protocol/compatibility layer, Redux adapter, SecureStore reading,
+request/mutation replay, remote navigation/command execution from history,
+unified timeline or generic remote execution channel.
 
 ## Quick start
 
@@ -698,7 +697,20 @@ invented beyond those documented states.
 
 ## Privacy and security posture
 
-- The server binds `127.0.0.1` only. There is no LAN or insecure fallback.
+- The server binds `127.0.0.1` only. There is no LAN or insecure fallback;
+  authenticated TLS LAN mode is not implemented and LAN controls are hidden.
+- Settings (`schemaVersion: 2`) apply real behavior and persist in the
+  validated local preferences file. Custom redaction fields/headers/query params
+  and excluded endpoint substrings apply to new captures in both the SDK capture
+  policy and the Rust engine; previously stored data is never rewritten.
+- `control.capture_policy` is an authenticated server-to-client control message
+  that can only narrow SDK limits (message/payload/queue/body capture) or add
+  redaction/exclusions; client-side limits always win over attempts to widen.
+- Device authorization revocation disconnects the identity and rejects future
+  handshakes until restored in Settings; the protocol still requires the current
+  pairing credential. Revocation state is in-memory per desktop run.
+- Production-disabled SDK mode creates no sockets or timers and leaves
+  console/fetch/XHR globals untouched; automated tests verify this behavior.
 - Every handshake must present the per-run, expiring development pairing
   credential in the first frame. Credentials never appear in URLs, logs,
   exports or preferences files.

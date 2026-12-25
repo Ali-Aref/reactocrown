@@ -7,19 +7,20 @@ use reactocrown_storage::{Storage, StorageConfig};
 use tauri::Manager;
 
 use server_manager::{
-    clear_session_logs, clear_session_network, delete_session, disconnect_device, edit_state,
-    execute_command, export_network_request, export_session_archive, export_session_logs,
-    export_session_network, export_session_storage, fetch_mutation_detail, fetch_query_detail,
-    fetch_storage_value, get_command_registry, get_log_detail, get_mutation_detail,
-    get_navigation_integration, get_navigation_state, get_network_request_detail, get_query_detail,
-    get_query_integration, get_server_status, get_session_overview, get_session_storage_usage,
-    get_state_store_detail, get_storage_health, get_storage_key_detail, import_session_archive,
-    list_command_history, list_log_sessions, list_mutations, list_navigation_history, list_queries,
-    list_session_library, list_state_stores, list_storage_providers, mutate_storage,
-    perform_query_action, query_logs, query_network, query_storage_keys, refresh_storage_keys,
-    rename_device, rename_session, request_query_resync, request_state_resync,
-    rotate_pairing_token, search_session_data, set_network_preservation, start_server, stop_server,
-    subscribe_live, ServerManager,
+    clear_all_local_data, clear_session_logs, clear_session_network, delete_session,
+    disconnect_device, edit_state, execute_command, export_network_request, export_session_archive,
+    export_session_logs, export_session_network, export_session_storage, fetch_mutation_detail,
+    fetch_query_detail, fetch_storage_value, get_command_registry, get_log_detail,
+    get_mutation_detail, get_navigation_integration, get_navigation_state,
+    get_network_request_detail, get_query_detail, get_query_integration, get_server_status,
+    get_session_overview, get_session_storage_usage, get_state_store_detail, get_storage_health,
+    get_storage_key_detail, import_session_archive, list_command_history, list_log_sessions,
+    list_mutations, list_navigation_history, list_queries, list_session_library, list_state_stores,
+    list_storage_providers, mutate_storage, perform_query_action, query_logs, query_network,
+    query_storage_keys, refresh_storage_keys, rename_device, rename_session, request_query_resync,
+    request_state_resync, restore_device_identity, revoke_device_identity, rotate_pairing_token,
+    search_session_data, set_network_preservation, start_server, stop_server, subscribe_live,
+    ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -47,11 +48,16 @@ pub fn run() {
             let loaded_preferences = preferences::load_preferences(app.handle().clone())
                 .unwrap_or_else(|_| preferences::AppPreferences::default());
             let startup_port = loaded_preferences.port;
-            manager.set_network_preservation(loaded_preferences.preserve_network_requests);
+            let auto_start_server = loaded_preferences.auto_start_server;
             let startup_manager = Arc::clone(&manager);
             app.manage(manager);
             tauri::async_runtime::spawn(async move {
-                let _ = startup_manager.start(startup_port).await;
+                let _ = startup_manager
+                    .apply_preferences(&loaded_preferences)
+                    .await;
+                if auto_start_server {
+                    let _ = startup_manager.start(startup_port).await;
+                }
             });
             Ok(())
         })
@@ -64,6 +70,9 @@ pub fn run() {
             rotate_pairing_token,
             disconnect_device,
             rename_device,
+            revoke_device_identity,
+            restore_device_identity,
+            clear_all_local_data,
             get_session_overview,
             list_state_stores,
             get_state_store_detail,

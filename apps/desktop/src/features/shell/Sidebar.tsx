@@ -115,6 +115,7 @@ function ServerStatusBlock({ view }: { view: ServerStatusView }) {
 
 export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
   const collapsed = usePreferencesStore((state) => state.preferences.sidebarCollapsed);
+  const sidebarShortcut = usePreferencesStore((state) => state.preferences.shortcutSidebar);
   const port = usePreferencesStore((state) => state.preferences.port);
   const updatePreferences = usePreferencesStore((state) => state.update);
   const activeRoute = useRouteStore((state) => state.route);
@@ -239,7 +240,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
               <StatusDot tone={serverView.tone} />
             </span>
           </Tooltip>
-          <Tooltip side="right" content={`Expand sidebar · ${modShortcut("B")}`}>
+          <Tooltip side="right" content={`Expand sidebar · ${modShortcut(sidebarShortcut)}`}>
             <button
               type="button"
               onClick={() => updatePreferences({ sidebarCollapsed: false })}
@@ -264,7 +265,7 @@ export function Sidebar({ onOpenDevices }: { onOpenDevices: () => void }) {
           <span className="px-0.5 font-sans text-[10px] font-medium uppercase leading-[14px] tracking-[0.07em] text-muted">
             {workspaceLabel}
           </span>
-          <Tooltip side="right" content={`Collapse sidebar · ${modShortcut("B")}`}>
+          <Tooltip side="right" content={`Collapse sidebar · ${modShortcut(sidebarShortcut)}`}>
             <button
               type="button"
               onClick={() => updatePreferences({ sidebarCollapsed: true })}

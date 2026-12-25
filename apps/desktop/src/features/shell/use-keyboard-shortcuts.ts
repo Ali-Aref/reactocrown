@@ -25,8 +25,13 @@ export function useKeyboardShortcuts({
 
       const key = event.key.toLowerCase();
       const openDialog = document.querySelector<HTMLElement>('[role="dialog"][data-state="open"]');
+      const preferences = usePreferencesStore.getState();
+      if (!preferences.preferences.shortcutsEnabled) {
+        return;
+      }
+      const { shortcutPalette, shortcutSidebar, shortcutSearch } = preferences.preferences;
 
-      if (key === "k") {
+      if (key === shortcutPalette) {
         if (openDialog && openDialog.id !== COMMAND_PALETTE_DIALOG_ID) {
           return;
         }
@@ -41,7 +46,7 @@ export function useKeyboardShortcuts({
         return;
       }
 
-      if (key === "b") {
+      if (key === shortcutSidebar) {
         const route = useRouteStore.getState().route;
         if (route === "welcome") {
           return;
@@ -50,8 +55,9 @@ export function useKeyboardShortcuts({
         if (event.repeat) {
           return;
         }
-        const preferences = usePreferencesStore.getState();
-        preferences.update({ sidebarCollapsed: !preferences.preferences.sidebarCollapsed });
+        preferences.update({
+          sidebarCollapsed: !preferences.preferences.sidebarCollapsed,
+        });
         return;
       }
 
@@ -62,7 +68,7 @@ export function useKeyboardShortcuts({
         return;
       }
 
-      if (key === "f") {
+      if (key === shortcutSearch) {
         event.preventDefault();
         const route = useRouteStore.getState().route;
         if (route === "logs" || route === "network-requests") {

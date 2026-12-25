@@ -10,32 +10,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use reactocrown_core::Core;
-use reactocrown_core::{now_ms, ConnectingClient, DeviceSnapshot, HandshakeFailure, LogPreview};
+use reactocrown_core::{
+    now_ms, ConnectingClient, Core, DeviceSnapshot, HandshakeFailure, LogPreview, RedactionPolicy,
+};
 use reactocrown_protocol::{
-    Capability, CommandDescriptorPayload, CommandParameterType, QueryAction, QueryOperation,
-    QueryRequestPayload, StateEditResultPayload, StorageOperation, StorageRequestPayload,
-    MAX_COMMAND_PARAM_VALUE_CHARS, MAX_STATE_EDIT_TEXT_CHARS, MAX_STORAGE_KEY_CHARS,
-    MAX_STORAGE_SEARCH_CHARS, MAX_STORAGE_WRITE_STRING_CHARS, PROTOCOL_VERSION,
+    Capability, CapturePolicyPayload, CommandDescriptorPayload, CommandParameterType, QueryAction,
+    QueryOperation, QueryRequestPayload, StateEditResultPayload, StorageOperation,
+    StorageRequestPayload, MAX_COMMAND_PARAM_VALUE_CHARS, MAX_STATE_EDIT_TEXT_CHARS,
+    MAX_STORAGE_KEY_CHARS, MAX_STORAGE_SEARCH_CHARS, MAX_STORAGE_WRITE_STRING_CHARS,
+    PROTOCOL_VERSION,
 };
 use reactocrown_server::{
     start_server as start_loopback_server, ServerActionError, ServerConfig, ServerControl,
     ServerHandle, ServerStartError,
 };
 use reactocrown_storage::{
-    parse_session_archive, ClearLogsResult, ClearNetworkResult, CommandExecutionRecord,
-    CommandRegistryRecord, DeletedSession, ImportSessionResult, LogDetail, LogExportDocument,
-    LogPage, LogQuery, LogSessionSummary, MutationDetailRecord, MutationSummary,
+    parse_session_archive, ClearAllDataResult, ClearLogsResult, ClearNetworkResult,
+    CommandExecutionRecord, CommandRegistryRecord, DeletedSession, ImportSessionResult, LogDetail,
+    LogExportDocument, LogPage, LogQuery, LogSessionSummary, MutationDetailRecord, MutationSummary,
     NavigationHistoryEntry, NavigationIntegrationSummary, NavigationStateRecord, NetworkDetail,
     NetworkExportDocument, NetworkPage, NetworkQuery, NetworkRequestExportDocument,
     QueryDetailRecord, QueryIntegrationSummary, QuerySummary, SessionArchive, SessionLibraryPage,
     SessionLibraryQuery, SessionOverview, SessionSearchResults, SessionStorageUsage,
-    StateStoreDetail, StateStoreSummary, Storage, StorageExportDocument, StorageHealth,
-    StorageKeyDetail, StorageKeyPage, StorageKeyQuery, StorageProviderSummary,
+    StateStoreDetail, StateStoreSummary, Storage, StorageConfig, StorageExportDocument,
+    StorageHealth, StorageKeyDetail, StorageKeyPage, StorageKeyQuery, StorageProviderSummary,
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::{broadcast, Mutex};
+
+use crate::preferences::AppPreferences;
 
 const PAIRING_TTL_MS: u64 = 30 * 60 * 1000;
 const DEFAULT_SERVER_PORT: u16 = 9090;
@@ -89,6 +93,7 @@ pub struct ServerStatus {
     pub connecting: Option<ConnectingClient>,
     pub last_event_at_ms: Option<u64>,
     pub storage: Option<StorageHealth>,
+    pub revoked_identities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -577,6 +582,7 @@ impl ServerManager {
             connecting: snapshot.connecting,
             last_event_at_ms: snapshot.last_event_at_ms,
             storage: self.storage_status(),
+            revoked_identities: self.core.revoked_identities(),
         }
     }
 
@@ -811,6 +817,128 @@ impl ServerManager {
     pub fn set_network_preservation(&self, enabled: bool) {
         self.core.set_network_preservation(enabled);
         self.notify_status();
+    }
+
+    /// Applies persisted settings to the live engine: storage capture/retention
+    /// bounds, engine redaction/exclusion policy, SDK capture policy, pairing
+    /// lifetime and network preservation. Client-side limits always win over
+    /// remote policy (the policy message only narrows or adds redaction).
+    pub async fn apply_preferences(&self, preferences: &AppPreferences) -> Result<(), String> {
+        let normalized = preferences.clone().normalized();
+        self.core.set_pairing_ttl(Duration::from_secs(
+            u64::from(normalized.pairing_ttl_minutes) * 60,
+        ));
+        self.core.set_redaction_policy(RedactionPolicy {
+            fields: normalized.redaction_fields.clone(),
+            headers: normalized.redaction_headers.clone(),
+            query_params: normalized.redaction_query_params.clone(),
+            excluded_endpoints: normalized.excluded_endpoints.clone(),
+        });
+        let capture_policy = CapturePolicyPayload {
+            max_message_chars: normalized.max_message_chars as u64,
+            max_queue_events: normalized.sdk_max_queue_events as u64,
+            max_payload_bytes: (normalized.max_payload_kb as u64) * 1024,
+            redaction_fields: normalized.redaction_fields.clone(),
+            redaction_headers: normalized.redaction_headers.clone(),
+            redaction_query_params: normalized.redaction_query_params.clone(),
+            excluded_endpoints: normalized.excluded_endpoints.clone(),
+            allow_network_bodies: normalized.allow_network_body_capture,
+        };
+        self.core.set_capture_policy(capture_policy.clone());
+
+        let config = StorageConfig {
+            max_logs_per_session: normalized.max_logs_per_session,
+            max_total_logs: normalized
+                .max_logs_per_session
+                .saturating_mul(2)
+                .max(normalized.max_logs_per_session),
+            max_requests_per_session: normalized.max_requests_per_session,
+            max_total_requests: normalized
+                .max_requests_per_session
+                .saturating_mul(2)
+                .max(normalized.max_requests_per_session),
+            retention_days: if normalized.auto_cleanup {
+                normalized.retention_days
+            } else {
+                0
+            },
+            max_sessions: normalized.max_sessions,
+            max_total_session_bytes: normalized.max_total_session_mb.saturating_mul(1024 * 1024),
+            max_message_chars: normalized.max_message_chars,
+            max_args_bytes: normalized.max_payload_kb.saturating_mul(1024),
+            max_import_bytes: normalized.max_import_mb.saturating_mul(1024 * 1024),
+            ..StorageConfig::default()
+        };
+        let updated = if let Some(storage) = &self.storage {
+            storage
+                .update_config(config)
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            config
+        };
+        self.core.set_storage_config(updated);
+        let runtime = self.runtime.lock().await;
+        if let Some(running) = &runtime.running {
+            running.control.broadcast_capture_policy(capture_policy);
+        }
+        drop(runtime);
+        self.core
+            .set_network_preservation(normalized.preserve_network_requests);
+        self.notify_status();
+        Ok(())
+    }
+
+    pub async fn revoke_device_identity(&self, identity_key: &str) -> Result<ServerStatus, String> {
+        let key = identity_key.trim();
+        if key.is_empty() || key.chars().count() > 256 {
+            return Err("Invalid device identity.".to_string());
+        }
+        let sessions = self.core.revoke_identity(key);
+        let runtime = self.runtime.lock().await;
+        if let Some(running) = &runtime.running {
+            for session_id in &sessions {
+                running.control.disconnect_device(session_id);
+            }
+        }
+        drop(runtime);
+        for session_id in sessions {
+            self.core.disconnect_session(&session_id);
+        }
+        self.notify_status();
+        Ok(self.status().await)
+    }
+
+    pub async fn restore_device_identity(
+        &self,
+        identity_key: &str,
+    ) -> Result<ServerStatus, String> {
+        let key = identity_key.trim();
+        if key.is_empty() || key.chars().count() > 256 {
+            return Err("Invalid device identity.".to_string());
+        }
+        self.core.restore_identity(key);
+        self.notify_status();
+        Ok(self.status().await)
+    }
+
+    pub async fn clear_all_local_data(&self) -> Result<ClearAllDataResult, String> {
+        if self.core.snapshot().connected_devices > 0 {
+            return Err(
+                "Disconnect live devices before deleting all local captured data.".to_string(),
+            );
+        }
+        let storage = self.require_storage()?;
+        let result = storage
+            .clear_all_data()
+            .await
+            .map_err(|error| error.to_string())?;
+        self.aliases_loaded.store(false, Ordering::SeqCst);
+        if let Ok(mut aliases) = self.aliases.lock() {
+            aliases.clear();
+        }
+        self.notify_status();
+        Ok(result)
     }
 
     pub async fn list_state_stores(
@@ -1968,6 +2096,29 @@ pub async fn rename_device(
     manager: tauri::State<'_, Arc<ServerManager>>,
 ) -> Result<ServerStatus, String> {
     manager.set_device_alias(&identity_key, alias).await
+}
+
+#[tauri::command]
+pub async fn revoke_device_identity(
+    identity_key: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    manager.revoke_device_identity(&identity_key).await
+}
+
+#[tauri::command]
+pub async fn restore_device_identity(
+    identity_key: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ServerStatus, String> {
+    manager.restore_device_identity(&identity_key).await
+}
+
+#[tauri::command]
+pub async fn clear_all_local_data(
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<ClearAllDataResult, String> {
+    manager.clear_all_local_data().await
 }
 
 #[tauri::command]

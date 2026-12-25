@@ -79,18 +79,15 @@ and security contract is in [protocol.md](protocol.md).
   remains authoritative in the desktop app. A localStorage mirror is also kept
   for instant no-flash theme paint on the next launch.
 
-## Preferences schema (`schemaVersion: 1`)
+## Preferences schema (`schemaVersion: 2`)
 
-| Field               | Type                      | Default   | Normalization            |
-| ------------------- | ------------------------- | --------- | ------------------------ |
-| `schemaVersion`     | `1`                       | `1`       | Future versions rejected |
-| `theme`             | `dark \| light \| system` | `dark`    | Invalid → `dark`         |
-| `sidebarCollapsed`  | boolean                   | `false`   | Invalid → `false`        |
-| `inspectorPosition` | `right \| bottom`         | `right`   | Invalid → `right`        |
-| `inspectorWidth`    | integer px                | `380`     | Clamped 320–760          |
-| `inspectorHeight`   | integer px                | `300`     | Clamped 200–560          |
-| `port`              | integer                   | `9090`    | 1024–65535 else `9090`   |
-| `workspace`         | `welcome \| demo`         | `welcome` | Invalid → `welcome`      |
+Schema v2 extends the Sprint 01 fields with appearance density/font size/locked
+teal accent, startup workspace/auto-start/reopen previous session, pairing TTL,
+capture/retention quotas, custom redaction fields/headers/query params, excluded
+endpoints, SDK queue/body policy and customizable palette/sidebar/search keys.
+Schema v1 documents migrate in place with safe defaults; future versions are
+rejected. See [settings-and-privacy.md](settings-and-privacy.md) for the full
+field table, runtime application path and `control.capture_policy` contract.
 
 The Rust and TypeScript normalizers mirror each other and have separate unit
 tests. The file is capped at 64 KiB; corrupt files fall back to defaults with a

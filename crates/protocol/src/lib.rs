@@ -1344,6 +1344,37 @@ pub struct CommandResponsePayload {
     pub duration_ms: Option<u64>,
 }
 
+/// Server-to-client capture/privacy policy broadcast after welcome and when the
+/// desktop privacy/capture settings change. Clients may only narrow their own
+/// limits or add redaction; this message can never widen client capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CapturePolicyPayload {
+    pub max_message_chars: u64,
+    pub max_queue_events: u64,
+    pub max_payload_bytes: u64,
+    pub redaction_fields: Vec<String>,
+    pub redaction_headers: Vec<String>,
+    pub redaction_query_params: Vec<String>,
+    pub excluded_endpoints: Vec<String>,
+    pub allow_network_bodies: bool,
+}
+
+impl Default for CapturePolicyPayload {
+    fn default() -> Self {
+        Self {
+            max_message_chars: MAX_TEXT_CHARS as u64,
+            max_queue_events: DEFAULT_MAX_QUEUE_EVENTS as u64,
+            max_payload_bytes: MAX_EVENT_BYTES as u64,
+            redaction_fields: Vec::new(),
+            redaction_headers: Vec::new(),
+            redaction_query_params: Vec::new(),
+            excluded_endpoints: Vec::new(),
+            allow_network_bodies: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -1746,6 +1777,13 @@ pub enum ServerMessage {
         timestamp: u64,
         payload: CommandRequestPayload,
     },
+    #[serde(rename = "control.capture_policy")]
+    CapturePolicy {
+        v: u32,
+        id: String,
+        timestamp: u64,
+        payload: CapturePolicyPayload,
+    },
 }
 
 impl ServerMessage {
@@ -1864,6 +1902,19 @@ impl ServerMessage {
         }
     }
 
+    pub fn capture_policy(
+        id: impl Into<String>,
+        timestamp: u64,
+        payload: CapturePolicyPayload,
+    ) -> Self {
+        Self::CapturePolicy {
+            v: PROTOCOL_VERSION,
+            id: id.into(),
+            timestamp,
+            payload,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Welcome { id, .. }
@@ -1874,7 +1925,8 @@ impl ServerMessage {
             | Self::StateResync { id, .. }
             | Self::StorageRequest { id, .. }
             | Self::QueryRequest { id, .. }
-            | Self::CommandRequest { id, .. } => id,
+            | Self::CommandRequest { id, .. }
+            | Self::CapturePolicy { id, .. } => id,
         }
     }
 }
@@ -3095,6 +3147,33 @@ fn validate_command_request(payload: &CommandRequestPayload) -> Result<(), Proto
     Ok(())
 }
 
+fn validate_capture_policy_list(values: &[String], max_chars: usize) -> Result<(), ProtocolError> {
+    if values.len() > 32 {
+        return Err(ProtocolError::InvalidPayload("control.capture_policy"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for value in values {
+        if !check_chars(value, 1, max_chars) || !is_single_line(value) || !seen.insert(value) {
+            return Err(ProtocolError::InvalidPayload("control.capture_policy"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_capture_policy(payload: &CapturePolicyPayload) -> Result<(), ProtocolError> {
+    if !(256..=MAX_TEXT_CHARS as u64).contains(&payload.max_message_chars)
+        || !(1..=20_000).contains(&payload.max_queue_events)
+        || !(1024..=MAX_EVENT_BYTES as u64).contains(&payload.max_payload_bytes)
+    {
+        return Err(ProtocolError::InvalidPayload("control.capture_policy"));
+    }
+    validate_capture_policy_list(&payload.redaction_fields, 64)?;
+    validate_capture_policy_list(&payload.redaction_headers, 64)?;
+    validate_capture_policy_list(&payload.redaction_query_params, 64)?;
+    validate_capture_policy_list(&payload.excluded_endpoints, 256)?;
+    Ok(())
+}
+
 fn validate_command_result_value(value: &Value) -> Result<(), ProtocolError> {
     validate_query_json_value(
         value,
@@ -3560,6 +3639,17 @@ pub fn parse_server_message(raw: &str) -> Result<ServerMessage, ProtocolError> {
                 .map_err(|_| ProtocolError::InvalidPayload("control.command_request"))?;
             validate_command_request(&payload)?;
             Ok(ServerMessage::CommandRequest {
+                v: PROTOCOL_VERSION,
+                id: envelope.id,
+                timestamp: envelope.timestamp,
+                payload,
+            })
+        }
+        "control.capture_policy" => {
+            let payload: CapturePolicyPayload = serde_json::from_value(envelope.payload)
+                .map_err(|_| ProtocolError::InvalidPayload("control.capture_policy"))?;
+            validate_capture_policy(&payload)?;
+            Ok(ServerMessage::CapturePolicy {
                 v: PROTOCOL_VERSION,
                 id: envelope.id,
                 timestamp: envelope.timestamp,

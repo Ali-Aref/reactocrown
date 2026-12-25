@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   invokeStopServer: vi.fn(),
   invokeRotatePairingToken: vi.fn(),
   invokeDisconnectDevice: vi.fn(),
+  invokeRenameDevice: vi.fn(),
+  invokeRevokeDeviceIdentity: vi.fn(),
+  invokeRestoreDeviceIdentity: vi.fn(),
+  invokeClearAllLocalData: vi.fn(),
 }));
 
 vi.mock("@/features/connection/connection-ipc", () => ({
@@ -21,6 +25,10 @@ vi.mock("@/features/connection/connection-ipc", () => ({
   invokeStopServer: (...args: unknown[]) => mocks.invokeStopServer(...args),
   invokeRotatePairingToken: (...args: unknown[]) => mocks.invokeRotatePairingToken(...args),
   invokeDisconnectDevice: (...args: unknown[]) => mocks.invokeDisconnectDevice(...args),
+  invokeRenameDevice: (...args: unknown[]) => mocks.invokeRenameDevice(...args),
+  invokeRevokeDeviceIdentity: (...args: unknown[]) => mocks.invokeRevokeDeviceIdentity(...args),
+  invokeRestoreDeviceIdentity: (...args: unknown[]) => mocks.invokeRestoreDeviceIdentity(...args),
+  invokeClearAllLocalData: (...args: unknown[]) => mocks.invokeClearAllLocalData(...args),
 }));
 
 import { useToastStore } from "@/app/toast-store";
@@ -50,6 +58,7 @@ function makeStatus(overrides: Partial<ServerStatus> = {}): ServerStatus {
     connecting: null,
     lastEventAtMs: null,
     storage: null,
+    revokedIdentities: [],
     ...overrides,
   };
 }
@@ -80,6 +89,10 @@ describe("connection store desktop bridge", () => {
     mocks.invokeStopServer.mockReset();
     mocks.invokeRotatePairingToken.mockReset();
     mocks.invokeDisconnectDevice.mockReset();
+    mocks.invokeRenameDevice.mockReset();
+    mocks.invokeRevokeDeviceIdentity.mockReset();
+    mocks.invokeRestoreDeviceIdentity.mockReset();
+    mocks.invokeClearAllLocalData.mockReset();
     useToastStore.setState({ toasts: [] });
     resetConnectionStoreForTests();
   });
@@ -209,6 +222,28 @@ describe("connection store desktop bridge", () => {
     await useConnectionStore.getState().disconnectDevice("sess_test");
     expect(mocks.invokeDisconnectDevice).toHaveBeenCalledWith("sess_test");
     expect(useConnectionStore.getState().status?.connectedDevices).toBe(0);
+
+    const revoked = makeStatus({ revokedIdentities: ["device-1"] });
+    mocks.invokeRevokeDeviceIdentity.mockResolvedValue(revoked);
+    expect(await useConnectionStore.getState().revokeDeviceIdentity("device-1")).toBe(true);
+    expect(mocks.invokeRevokeDeviceIdentity).toHaveBeenCalledWith("device-1");
+    expect(useConnectionStore.getState().status?.revokedIdentities).toEqual(["device-1"]);
+    expect(useToastStore.getState().toasts.at(-1)?.title).toBe("Device authorization revoked");
+
+    const restored = makeStatus({ revokedIdentities: [] });
+    mocks.invokeRestoreDeviceIdentity.mockResolvedValue(restored);
+    expect(await useConnectionStore.getState().restoreDeviceIdentity("device-1")).toBe(true);
+    expect(useToastStore.getState().toasts.at(-1)?.title).toBe("Device authorization restored");
+
+    mocks.invokeClearAllLocalData.mockResolvedValue({
+      deletedSessions: 2,
+      deletedLogs: 10,
+      deletedNetworkRequests: 3,
+      deletedDeviceAliases: 1,
+      clearedAtMs: Date.now(),
+    });
+    expect(await useConnectionStore.getState().clearAllLocalData()).toBe(true);
+    expect(useToastStore.getState().toasts.at(-1)?.title).toBe("Local captured data deleted");
   });
 
   it("turns action failures into error toasts without corrupting the last snapshot", async () => {

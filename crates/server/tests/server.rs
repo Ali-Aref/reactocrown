@@ -5,9 +5,10 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use reactocrown_core::{Core, CoreEvent, DeviceStatus};
 use reactocrown_protocol::{
-    parse_server_message, AckPayload, Capability, ClientMessage, ClientMetadata, Event,
-    EventBatchPayload, HelloPayload, LogEntryPayload, LogLevel, PingPayload, RejectionCode,
-    ServerMessage, StateEditResultPayload, StateResyncPayload, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    parse_server_message, AckPayload, Capability, CapturePolicyPayload, ClientMessage,
+    ClientMetadata, Event, EventBatchPayload, HelloPayload, LogEntryPayload, LogLevel, PingPayload,
+    RejectionCode, ServerMessage, StateEditResultPayload, StateResyncPayload, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 use reactocrown_server::{
     start_server, ServerActionError, ServerConfig, ServerHandle, ServerStartError,
@@ -104,7 +105,7 @@ async fn send_json(client: &mut Client, message: &ClientMessage) {
         .expect("send frame");
 }
 
-async fn recv_server(client: &mut Client) -> ServerMessage {
+async fn recv_server_raw(client: &mut Client) -> ServerMessage {
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(2), client.next())
             .await
@@ -113,6 +114,15 @@ async fn recv_server(client: &mut Client) -> ServerMessage {
             .expect("frame is ok");
         if let Message::Text(text) = frame {
             return parse_server_message(text.as_str()).expect("server frame matches v1 schema");
+        }
+    }
+}
+
+async fn recv_server(client: &mut Client) -> ServerMessage {
+    loop {
+        let message = recv_server_raw(client).await;
+        if !matches!(message, ServerMessage::CapturePolicy { .. }) {
+            return message;
         }
     }
 }
@@ -152,12 +162,14 @@ where
 async fn handshake(port: u16, token: &str) -> (Client, String) {
     let mut client = connect(port).await;
     send_json(&mut client, &hello_message(token)).await;
-    let welcome = recv_server(&mut client).await;
+    let welcome = recv_server_raw(&mut client).await;
     match welcome {
         ServerMessage::Welcome { payload, .. } => {
             assert_eq!(payload.protocol_version, 1);
             assert_eq!(payload.server.name, "ReactoCrown");
             assert!(!payload.resume);
+            let policy = recv_server_raw(&mut client).await;
+            assert!(matches!(policy, ServerMessage::CapturePolicy { .. }));
             (client, payload.session_id)
         }
         other => panic!("expected welcome, got {other:?}"),
@@ -1594,5 +1606,84 @@ async fn command_requests_validate_registration_round_trip_timeout_and_disconnec
         pending_request.await.expect("task joined").unwrap_err(),
         ServerActionError::ResponseLost
     );
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn capture_policy_is_sent_after_welcome_and_broadcast_to_clients() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let custom_policy = CapturePolicyPayload {
+        max_message_chars: 2048,
+        max_queue_events: 250,
+        max_payload_bytes: 8192,
+        redaction_fields: vec!["customerEmail".to_string()],
+        redaction_headers: vec!["x-tenant-secret".to_string()],
+        redaction_query_params: vec!["shareToken".to_string()],
+        excluded_endpoints: vec!["/v1/health".to_string()],
+        allow_network_bodies: false,
+    };
+    core.set_capture_policy(custom_policy.clone());
+
+    let mut client = connect(handle.port).await;
+    send_json(&mut client, &hello_message(&token)).await;
+    assert!(matches!(
+        recv_server_raw(&mut client).await,
+        ServerMessage::Welcome { .. }
+    ));
+    match recv_server_raw(&mut client).await {
+        ServerMessage::CapturePolicy { payload, .. } => assert_eq!(payload, custom_policy),
+        other => panic!("expected capture policy, got {other:?}"),
+    }
+    let encoded = ServerMessage::capture_policy("policy-1", 1, custom_policy.clone())
+        .to_json_string()
+        .expect("serialize");
+    assert!(parse_server_message(&encoded).is_ok());
+
+    let updated = CapturePolicyPayload {
+        max_message_chars: 1024,
+        ..custom_policy
+    };
+    assert_eq!(
+        handle.control().broadcast_capture_policy(updated.clone()),
+        1
+    );
+    match recv_server_raw(&mut client).await {
+        ServerMessage::CapturePolicy { payload, .. } => assert_eq!(payload, updated),
+        other => panic!("expected updated capture policy, got {other:?}"),
+    }
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn revoked_device_identity_is_rejected_until_authorization_is_restored() {
+    let (core, handle) = start(fast_config(0)).await;
+    let token = core.pairing_info().token;
+    let (client, session_id) = handshake(handle.port, &token).await;
+    let revoked_sessions = core.revoke_identity("emulator-5554");
+    assert_eq!(revoked_sessions, vec![session_id.clone()]);
+    assert!(core.is_identity_revoked("emulator-5554"));
+    handle.control().disconnect_device(&session_id);
+    core.disconnect_session(&session_id);
+    drop(client);
+
+    let mut rejected = connect(handle.port).await;
+    send_json(&mut rejected, &hello_message(&token)).await;
+    match recv_server_raw(&mut rejected).await {
+        ServerMessage::Rejected { payload, .. } => {
+            assert_eq!(payload.code, RejectionCode::Unauthorized);
+            assert!(payload.message.contains("revoked"));
+        }
+        other => panic!("expected unauthorized rejection, got {other:?}"),
+    }
+
+    core.restore_identity("emulator-5554");
+    assert!(!core.is_identity_revoked("emulator-5554"));
+    let mut restored = connect(handle.port).await;
+    send_json(&mut restored, &hello_message(&token)).await;
+    match recv_server_raw(&mut restored).await {
+        ServerMessage::Welcome { .. } => {}
+        other => panic!("expected welcome after restore, got {other:?}"),
+    }
     handle.shutdown().await;
 }

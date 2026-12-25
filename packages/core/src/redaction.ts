@@ -63,11 +63,20 @@ export interface RedactorOptions extends RedactionConfig {
 }
 
 export class Redactor {
-  private readonly sensitiveKeys: Set<string>;
-  private readonly secrets: string[];
-  private readonly queryPattern: RegExp;
+  private sensitiveKeys = new Set<string>();
+  private secrets: string[] = [];
+  private queryPattern = /$^/g;
 
   constructor(options: RedactorOptions = {}) {
+    this.configure(options);
+  }
+
+  /**
+   * Recomputes this redactor in place with the supplied options. Keeping the
+   * same instance lets long-lived capture listeners pick up server policy
+   * additions without reinstalling hooks.
+   */
+  configure(options: RedactorOptions = {}): void {
     const keys = [
       ...DEFAULT_SENSITIVE_KEYS,
       ...(options.fields ?? []),
@@ -82,10 +91,13 @@ export class Redactor {
           .sort((a, b) => b.length - a.length),
       ),
     );
+    const textKeys = DEFAULT_QUERY_KEYS.concat(
+      options.queryParams ?? [],
+      options.fields ?? [],
+      options.headers ?? [],
+    );
     this.queryPattern = new RegExp(
-      `(^|[?&\\s,;])((?:${DEFAULT_QUERY_KEYS.concat(options.queryParams ?? [])
-        .map((key) => escapeRegExp(key))
-        .join("|")})=)([^&#\\s,;]+)`,
+      `(^|[?&\\s,;])((?:${textKeys.map((key) => escapeRegExp(key)).join("|")})=)([^&#\\s,;]+)`,
       "gi",
     );
   }

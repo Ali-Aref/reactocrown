@@ -85,7 +85,10 @@ pub use query_inspector::{
     DEFAULT_MAX_MUTATIONS_PER_SESSION, DEFAULT_MAX_QUERIES_PER_SESSION,
     DEFAULT_MAX_QUERY_VALUE_BYTES, MAX_QUERY_VALUE_BYTES_CEILING,
 };
-pub use redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+pub use redaction::{
+    is_sensitive_key, is_sensitive_key_with, redact_json_value, redact_json_value_with,
+    redact_text, redact_text_with_keys, REDACTED,
+};
 use sessions::{
     delete_session, enforce_session_limits, list_session_library, recover_sessions_on_open,
     rename_session, search_session_data, session_status_parse, session_storage_usage,
@@ -747,16 +750,33 @@ enum Command {
         secrets: Vec<String>,
         reply: oneshot::Sender<Result<ImportSessionResult, StorageError>>,
     },
+    UpdateConfig {
+        config: StorageConfig,
+        reply: oneshot::Sender<Result<StorageConfig, StorageError>>,
+    },
+    ClearAllData {
+        reply: oneshot::Sender<Result<ClearAllDataResult, StorageError>>,
+    },
     Flush {
         reply: oneshot::Sender<()>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearAllDataResult {
+    pub deleted_sessions: u64,
+    pub deleted_logs: u64,
+    pub deleted_network_requests: u64,
+    pub deleted_device_aliases: u64,
+    pub cleared_at_ms: u64,
 }
 
 struct Inner {
     sender: Mutex<Option<mpsc::Sender<Command>>>,
     health: Arc<Mutex<StorageHealth>>,
     worker: Mutex<Option<JoinHandle<()>>>,
-    config: StorageConfig,
+    config: Mutex<StorageConfig>,
 }
 
 impl Drop for Inner {
@@ -1457,7 +1477,11 @@ impl Storage {
     }
 
     pub fn config(&self) -> StorageConfig {
-        self.inner.config.clone()
+        self.inner
+            .config
+            .lock()
+            .map(|config| config.clone())
+            .unwrap_or_default()
     }
 
     fn spawn_worker(
@@ -1478,9 +1502,36 @@ impl Storage {
                 sender: Mutex::new(Some(sender)),
                 health,
                 worker: Mutex::new(Some(handle)),
-                config: inner_config,
+                config: Mutex::new(inner_config),
             }),
         }
+    }
+
+    /// Applies new capture/retention bounds to the worker and immediately
+    /// prunes data that exceeds them. Existing redacted values are never
+    /// restored; new captures use the updated limits.
+    pub async fn update_config(
+        &self,
+        config: StorageConfig,
+    ) -> Result<StorageConfig, StorageError> {
+        let normalized = config.normalized();
+        let updated = self
+            .request(|reply| Command::UpdateConfig {
+                config: normalized,
+                reply,
+            })
+            .await?;
+        if let Ok(mut current) = self.inner.config.lock() {
+            *current = updated.clone();
+        }
+        Ok(updated)
+    }
+
+    /// Deletes all captured local data (sessions cascade across every feature
+    /// table plus local device aliases). Preferences and pairing credentials
+    /// are not stored here.
+    pub async fn clear_all_data(&self) -> Result<ClearAllDataResult, StorageError> {
+        self.request(|reply| Command::ClearAllData { reply }).await
     }
 
     pub fn health(&self) -> StorageHealth {
@@ -2175,7 +2226,7 @@ fn worker_loop(
     mut connection: Connection,
     mut receiver: mpsc::Receiver<Command>,
     health: Arc<Mutex<StorageHealth>>,
-    config: StorageConfig,
+    mut config: StorageConfig,
     database_path: Option<std::path::PathBuf>,
 ) {
     let mut session_counts: HashMap<String, i64> = HashMap::new();
@@ -2945,11 +2996,194 @@ fn worker_loop(
                 }
                 let _ = reply.send(result);
             }
+            Command::UpdateConfig {
+                config: next_config,
+                reply,
+            } => {
+                let next = next_config.normalized();
+                let result = (|| -> Result<StorageConfig, StorageError> {
+                    run_retention_cleanup(&connection, &next)
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    let _ = enforce_session_limits(&connection, &next, None);
+                    prune_existing_capture_limits(&connection, &next)
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    session_counts = query_session_counts(&connection);
+                    total_count = connection
+                        .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    network_session_counts = query_network_session_counts(&connection);
+                    network_total_count = connection
+                        .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
+                            row.get(0)
+                        })
+                        .unwrap_or(0);
+                    Ok(next.clone())
+                })();
+                if result.is_ok() {
+                    config = next;
+                }
+                let _ = reply.send(result);
+            }
+            Command::ClearAllData { reply } => {
+                let result = (|| -> Result<ClearAllDataResult, StorageError> {
+                    let deleted_sessions: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    let deleted_logs: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    let deleted_network_requests: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
+                            row.get(0)
+                        })
+                        .unwrap_or(0);
+                    let deleted_device_aliases: i64 = connection
+                        .query_row("SELECT COUNT(*) FROM device_aliases", [], |row| row.get(0))
+                        .unwrap_or(0);
+                    connection
+                        .execute("DELETE FROM sessions", [])
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    connection
+                        .execute("DELETE FROM device_aliases", [])
+                        .map_err(|_| StorageError::WriteFailed)?;
+                    session_counts.clear();
+                    total_count = 0;
+                    network_session_counts.clear();
+                    network_total_count = 0;
+                    Ok(ClearAllDataResult {
+                        deleted_sessions: deleted_sessions.max(0) as u64,
+                        deleted_logs: deleted_logs.max(0) as u64,
+                        deleted_network_requests: deleted_network_requests.max(0) as u64,
+                        deleted_device_aliases: deleted_device_aliases.max(0) as u64,
+                        cleared_at_ms: now_ms(),
+                    })
+                })();
+                if result.is_err() {
+                    record_worker_error(&health, "Local captured data could not be deleted.", 0);
+                } else {
+                    record_worker_success(&health, 1, 0);
+                }
+                let _ = reply.send(result);
+            }
             Command::Flush { reply } => {
                 let _ = reply.send(());
             }
         }
     }
+}
+
+fn query_session_counts(connection: &Connection) -> HashMap<String, i64> {
+    let mut counts = HashMap::new();
+    if let Ok(mut statement) =
+        connection.prepare("SELECT session_id, COUNT(*) FROM log_events GROUP BY session_id")
+    {
+        if let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                counts.insert(row.0, row.1);
+            }
+        }
+    }
+    counts
+}
+
+fn query_network_session_counts(connection: &Connection) -> HashMap<String, i64> {
+    let mut counts = HashMap::new();
+    if let Ok(mut statement) =
+        connection.prepare("SELECT session_id, COUNT(*) FROM network_requests GROUP BY session_id")
+    {
+        if let Ok(rows) = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                counts.insert(row.0, row.1);
+            }
+        }
+    }
+    counts
+}
+
+fn prune_existing_capture_limits(
+    connection: &Connection,
+    config: &StorageConfig,
+) -> Result<(), rusqlite::Error> {
+    // Per-session log caps.
+    let excess_sessions: Vec<(String, i64)> = {
+        let mut statement = connection.prepare(
+            "SELECT session_id, COUNT(*) FROM log_events GROUP BY session_id HAVING COUNT(*) > ?1",
+        )?;
+        let rows = statement.query_map(params![config.max_logs_per_session as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for (session_id, count) in excess_sessions {
+        let overflow = (count - config.max_logs_per_session as i64).max(0);
+        connection.execute(
+            "DELETE FROM log_events WHERE id IN (
+                SELECT id FROM log_events WHERE session_id = ?1 ORDER BY id ASC LIMIT ?2
+             )",
+            params![session_id, overflow],
+        )?;
+    }
+    let total_logs: i64 = connection
+        .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
+        .unwrap_or(0);
+    if total_logs > config.max_total_logs as i64 {
+        connection.execute(
+            "DELETE FROM log_events WHERE id IN (
+                SELECT id FROM log_events ORDER BY id ASC LIMIT ?1
+             )",
+            params![total_logs - config.max_total_logs as i64],
+        )?;
+    }
+    connection.execute(
+        "UPDATE sessions SET event_count = (
+            SELECT COUNT(*) FROM log_events WHERE session_id = sessions.id
+         )",
+        [],
+    )?;
+
+    // Per-session and global network request caps.
+    let excess_network: Vec<(String, i64)> = {
+        let mut statement = connection.prepare(
+            "SELECT session_id, COUNT(*) FROM network_requests GROUP BY session_id HAVING COUNT(*) > ?1",
+        )?;
+        let rows = statement.query_map(params![config.max_requests_per_session as i64], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for (session_id, count) in excess_network {
+        let overflow = (count - config.max_requests_per_session as i64).max(0);
+        connection.execute(
+            "DELETE FROM network_requests WHERE id IN (
+                SELECT id FROM network_requests WHERE session_id = ?1 ORDER BY id ASC LIMIT ?2
+             )",
+            params![session_id, overflow],
+        )?;
+    }
+    let total_network: i64 = connection
+        .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
+            row.get(0)
+        })
+        .unwrap_or(0);
+    if total_network > config.max_total_requests as i64 {
+        connection.execute(
+            "DELETE FROM network_requests WHERE id IN (
+                SELECT id FROM network_requests ORDER BY id ASC LIMIT ?1
+             )",
+            params![total_network - config.max_total_requests as i64],
+        )?;
+    }
+    connection.execute(
+        "UPDATE sessions SET network_count = (
+            SELECT COUNT(*) FROM network_requests WHERE session_id = sessions.id
+         )",
+        [],
+    )?;
+    Ok(())
 }
 
 fn upsert_session(

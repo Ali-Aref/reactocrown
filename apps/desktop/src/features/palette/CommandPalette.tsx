@@ -65,6 +65,7 @@ function PaletteContent({
   onOpenDevices: () => void;
 }) {
   const navigate = useRouteStore((state) => state.navigate);
+  const sidebarShortcut = usePreferencesStore((state) => state.preferences.shortcutSidebar);
   const openLogTarget = useWorkspaceTargetStore((state) => state.openLog);
   const openNetworkTarget = useWorkspaceTargetStore((state) => state.openNetwork);
   const logsContext = useLogsSelectionStore((state) => state.context);
@@ -157,7 +158,7 @@ function PaletteContent({
         id: "layout-toggle-sidebar",
         group: "Workspace",
         label: "Toggle sidebar",
-        hint: modShortcut("B"),
+        hint: modShortcut(sidebarShortcut),
         keywords: "collapse expand navigation panel layout",
         icon: Monitor,
         run: () => {
@@ -245,6 +246,7 @@ function PaletteContent({
     openLogTarget,
     openNetworkTarget,
     sessionMatches,
+    sidebarShortcut,
     sessionSearchResults,
   ]);
 

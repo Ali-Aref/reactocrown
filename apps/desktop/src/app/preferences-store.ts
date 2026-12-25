@@ -6,6 +6,7 @@ import {
 import { normalizePreferences, type AppPreferences } from "@/lib/preferences-schema";
 import { pushToast } from "@/app/toast-store";
 import { applyResolvedTheme, resolveTheme, getSystemPrefersDark } from "@/lib/theme";
+import { applyAppearance } from "@/lib/appearance";
 import { create } from "zustand";
 
 interface PreferencesState {
@@ -39,6 +40,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         persistenceError: result.error,
       });
       applyResolvedTheme(resolveTheme(result.preferences.theme, getSystemPrefersDark()));
+      applyAppearance(result.preferences);
       if (result.error) {
         pushToast({
           title: "Preferences reset for this session",
@@ -64,6 +66,13 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
 
     if (next.theme !== previous.theme) {
       applyResolvedTheme(resolveTheme(next.theme, getSystemPrefersDark()));
+    }
+    if (
+      next.density !== previous.density ||
+      next.fontSize !== previous.fontSize ||
+      next.accent !== previous.accent
+    ) {
+      applyAppearance(next);
     }
 
     void savePreferencesToBackend(next)

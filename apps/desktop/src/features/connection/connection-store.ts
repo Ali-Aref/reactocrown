@@ -2,8 +2,11 @@ import { create } from "zustand";
 import { pushToast } from "@/app/toast-store";
 import {
   fetchServerStatus,
+  invokeClearAllLocalData,
   invokeDisconnectDevice,
   invokeRenameDevice,
+  invokeRestoreDeviceIdentity,
+  invokeRevokeDeviceIdentity,
   invokeRotatePairingToken,
   invokeStartServer,
   invokeStopServer,
@@ -47,6 +50,9 @@ interface ConnectionState {
   rotatePairingToken: () => Promise<void>;
   disconnectDevice: (sessionId: string) => Promise<void>;
   renameDevice: (identityKey: string, alias: string | null) => Promise<boolean>;
+  revokeDeviceIdentity: (identityKey: string) => Promise<boolean>;
+  restoreDeviceIdentity: (identityKey: string) => Promise<boolean>;
+  clearAllLocalData: () => Promise<boolean>;
 }
 
 let bridgeInitialized = false;
@@ -268,6 +274,69 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
       const message = describeError(error, "The local device alias could not be saved.");
       set({ bridgeError: message });
       pushToast({ title: "Rename failed", description: message, variant: "error" });
+      return false;
+    }
+  },
+
+  revokeDeviceIdentity: async (identityKey) => {
+    if (!isDesktopBackend()) {
+      return false;
+    }
+    try {
+      const status = await invokeRevokeDeviceIdentity(identityKey);
+      set({ status, mode: "desktop", bridgeError: null });
+      pushToast({
+        title: "Device authorization revoked",
+        description:
+          "The device was disconnected and future connections are rejected until you restore authorization.",
+        variant: "info",
+      });
+      return true;
+    } catch (error) {
+      const message = describeError(error, "The device authorization could not be revoked.");
+      set({ bridgeError: message });
+      pushToast({ title: "Revoke failed", description: message, variant: "error" });
+      return false;
+    }
+  },
+
+  restoreDeviceIdentity: async (identityKey) => {
+    if (!isDesktopBackend()) {
+      return false;
+    }
+    try {
+      const status = await invokeRestoreDeviceIdentity(identityKey);
+      set({ status, mode: "desktop", bridgeError: null });
+      pushToast({
+        title: "Device authorization restored",
+        description: "The app can reconnect using the current pairing credential.",
+        variant: "success",
+      });
+      return true;
+    } catch (error) {
+      const message = describeError(error, "The device authorization could not be restored.");
+      set({ bridgeError: message });
+      pushToast({ title: "Restore failed", description: message, variant: "error" });
+      return false;
+    }
+  },
+
+  clearAllLocalData: async () => {
+    if (!isDesktopBackend()) {
+      return false;
+    }
+    try {
+      const result = await invokeClearAllLocalData();
+      pushToast({
+        title: "Local captured data deleted",
+        description: `Removed ${result.deletedSessions} session(s), ${result.deletedLogs} log(s), ${result.deletedNetworkRequests} request(s) and ${result.deletedDeviceAliases} alias(es). Local SQLite deletion is not a forensic erasure guarantee.`,
+        variant: "success",
+      });
+      return true;
+    } catch (error) {
+      const message = describeError(error, "Local captured data could not be deleted.");
+      set({ bridgeError: message });
+      pushToast({ title: "Delete failed", description: message, variant: "error" });
       return false;
     }
   },

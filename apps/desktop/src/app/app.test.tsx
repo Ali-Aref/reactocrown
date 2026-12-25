@@ -284,6 +284,39 @@ describe("ReactoCrown app integration", () => {
     expect(usePreferencesStore.getState().preferences.sidebarCollapsed).toBe(false);
   });
 
+  it("honors the configured startup workspace and customized shortcuts", async () => {
+    const user = userEvent.setup();
+    writeStoredPreferences({
+      workspace: "demo",
+      startupWorkspace: "welcome",
+      shortcutPalette: "p",
+      shortcutSidebar: "s",
+    });
+    const { unmount } = render(<App />);
+    await screen.findByRole("heading", { name: "Connect your application" });
+    unmount();
+
+    resetPreferencesStoreForTests();
+    useRouteStore.setState({ route: "welcome" });
+    window.history.replaceState(null, "", "/");
+    writeStoredPreferences({
+      workspace: "demo",
+      startupWorkspace: "demo",
+      shortcutPalette: "p",
+      shortcutSidebar: "s",
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Logs" });
+
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.queryByRole("combobox", { name: "Search commands" })).not.toBeInTheDocument();
+    await user.keyboard("{Control>}p{/Control}");
+    expect(await screen.findByRole("combobox", { name: "Search commands" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Control>}s{/Control}");
+    expect(usePreferencesStore.getState().preferences.sidebarCollapsed).toBe(true);
+  });
+
   it("supports the keyboard workflow, command palette and live system theme changes", async () => {
     const user = userEvent.setup();
     await renderDemoApp();

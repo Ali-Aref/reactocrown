@@ -1,4 +1,5 @@
 import { Lock, Search } from "lucide-react";
+import { usePreferencesStore } from "@/app/preferences-store";
 import { useRouteStore } from "@/app/router";
 import { Kbd } from "@/components/ui/kbd";
 import { Logo } from "@/components/Logo";
@@ -17,6 +18,7 @@ import { useWindowControls } from "@/features/shell/use-window-controls";
 import { modShortcut } from "@/lib/platform";
 
 export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
+  const paletteShortcut = usePreferencesStore((state) => state.preferences.shortcutPalette);
   const route = useRouteStore((state) => state.route);
   const connectionMode = useConnectionStore((state) => state.mode);
   const serverStatus = useConnectionStore((state) => state.status);
@@ -181,13 +183,13 @@ export function TitleBar({ onOpenPalette }: { onOpenPalette: () => void }) {
           <button
             type="button"
             onClick={onOpenPalette}
-            aria-label={`Open command palette (${modShortcut("K")})`}
-            aria-keyshortcuts="Control+K Meta+K"
+            aria-label={`Open command palette (${modShortcut(paletteShortcut)})`}
+            aria-keyshortcuts={`Control+${paletteShortcut.toUpperCase()} Meta+${paletteShortcut.toUpperCase()}`}
             className="flex h-[26px] w-[232px] shrink-0 items-center gap-2 rounded-[4px] border border-border bg-surface px-2 text-left text-[12px] leading-4 text-muted transition-colors duration-150 hover:border-border-strong hover:text-secondary"
           >
             <Search aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate">Search or jump to…</span>
-            <Kbd className="shrink-0">{modShortcut("K")}</Kbd>
+            <Kbd className="shrink-0">{modShortcut(paletteShortcut)}</Kbd>
           </button>
         </>
       )}

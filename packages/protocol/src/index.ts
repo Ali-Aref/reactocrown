@@ -579,6 +579,17 @@ export interface CommandResponsePayload {
   durationMs?: number;
 }
 
+export interface CapturePolicyPayload {
+  maxMessageChars: number;
+  maxQueueEvents: number;
+  maxPayloadBytes: number;
+  redactionFields: string[];
+  redactionHeaders: string[];
+  redactionQueryParams: string[];
+  excludedEndpoints: string[];
+  allowNetworkBodies: boolean;
+}
+
 export type Event =
   | {
       id: string;
@@ -845,6 +856,13 @@ export type ServerMessage =
       id: string;
       timestamp: number;
       payload: CommandRequestPayload;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: "control.capture_policy";
+      id: string;
+      timestamp: number;
+      payload: CapturePolicyPayload;
     };
 
 type UnknownRecord = Record<string, unknown>;
@@ -2812,6 +2830,59 @@ function validateQueryResponsePayload(value: unknown): asserts value is QueryRes
   }
 }
 
+function validateCapturePolicyList(value: unknown, maxChars: number, context: string): string[] {
+  if (!Array.isArray(value) || value.length > 32) {
+    malformed(`${context} is invalid.`);
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (
+      typeof item !== "string" ||
+      charLength(item) < 1 ||
+      charLength(item) > maxChars ||
+      /[\r\n]/.test(item) ||
+      seen.has(item)
+    ) {
+      malformed(`${context} is invalid.`);
+    }
+    seen.add(item);
+    result.push(item);
+  }
+  return result;
+}
+
+function validateCapturePolicyPayload(value: unknown): asserts value is CapturePolicyPayload {
+  const record = requireRecord(value, "control.capture_policy payload");
+  assertExactKeys(
+    record,
+    [
+      "maxMessageChars",
+      "maxQueueEvents",
+      "maxPayloadBytes",
+      "redactionFields",
+      "redactionHeaders",
+      "redactionQueryParams",
+      "excludedEndpoints",
+      "allowNetworkBodies",
+    ],
+    [],
+    "control.capture_policy payload",
+  );
+  if (
+    !isIntegerInRange(record.maxMessageChars, 256, MAX_TEXT_CHARS) ||
+    !isIntegerInRange(record.maxQueueEvents, 1, 20_000) ||
+    !isIntegerInRange(record.maxPayloadBytes, 1024, MAX_EVENT_BYTES) ||
+    typeof record.allowNetworkBodies !== "boolean"
+  ) {
+    malformed("control.capture_policy limits are invalid.");
+  }
+  validateCapturePolicyList(record.redactionFields, 64, "capture policy fields");
+  validateCapturePolicyList(record.redactionHeaders, 64, "capture policy headers");
+  validateCapturePolicyList(record.redactionQueryParams, 64, "capture policy query params");
+  validateCapturePolicyList(record.excludedEndpoints, 256, "capture policy excluded endpoints");
+}
+
 function validateEvent(value: unknown): asserts value is Event {
   const record = requireRecord(value, "event");
   assertExactKeys(record, ["id", "type", "timestamp", "payload"], [], "event");
@@ -3197,6 +3268,14 @@ export function parseServerMessage(raw: string): ServerMessage {
       ...base,
       type: "control.command_request",
       payload: payload as CommandRequestPayload,
+    };
+  }
+  if (envelope.type === "control.capture_policy") {
+    validateCapturePolicyPayload(payload);
+    return {
+      ...base,
+      type: "control.capture_policy",
+      payload: payload as CapturePolicyPayload,
     };
   }
   malformed("Unknown message type.");
