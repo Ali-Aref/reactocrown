@@ -1,7 +1,8 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { usePreferencesStore } from "@/app/preferences-store";
 import { createDesktopQueryClient } from "@/app/query-client";
 import type * as ConnectionIpcModule from "@/features/connection/connection-ipc";
 import {
@@ -303,6 +304,23 @@ describe("CommandsPage", () => {
       within(history).getAllByRole("button", { name: /Copy result for/ }).length,
     ).toBeGreaterThan(0);
     expect(screen.getByText(/Command execution history only/)).toBeInTheDocument();
+  });
+
+  it("docks the command inspector to the bottom without collapsing the commands list", async () => {
+    mocks.desktop = false;
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("commands-list");
+    await user.click(screen.getByRole("button", { name: "Dock inspector to bottom" }));
+    expect(usePreferencesStore.getState().preferences.inspectorPosition).toBe("bottom");
+
+    expect(screen.getByTestId("command-inspector").parentElement).toHaveClass("flex-col");
+    expect(screen.getByTestId("commands-list")).toBeInTheDocument();
+    const separator = screen.getByRole("separator", { name: "Resize inspector" });
+    expect(separator).toHaveAttribute("aria-orientation", "horizontal");
+    fireEvent.keyDown(separator, { key: "ArrowUp" });
+    expect(usePreferencesStore.getState().preferences.inspectorHeight).toBe(316);
   });
 
   it("validates typed parameters and executes a live non-destructive command with a result", async () => {

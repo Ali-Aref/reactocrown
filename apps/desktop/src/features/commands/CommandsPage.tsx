@@ -1066,8 +1066,13 @@ export function CommandsPage() {
               </div>
             ) : null}
 
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="min-w-0 flex-1 overflow-auto">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 overflow-hidden",
+                inspectorPosition === "right" ? "flex-row" : "flex-col",
+              )}
+            >
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                 {filteredCommands.length === 0 ? (
                   <EmptyState
                     icon={commands.length === 0 ? Terminal : SearchX}

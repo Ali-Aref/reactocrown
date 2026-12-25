@@ -891,280 +891,287 @@ export function StoragePage() {
     );
   } else {
     content = (
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside
-          aria-label="Registered storage providers"
-          className="flex w-[248px] shrink-0 flex-col border-r border-border bg-surface"
-        >
-          <div className="flex shrink-0 items-center justify-between border-b border-border px-2.5 py-2">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-secondary">
-              Providers
-            </span>
-            <span className="font-mono text-[10px] text-muted">{providers.length}</span>
-          </div>
-          <ul className="min-h-0 flex-1 overflow-auto">
-            {providers.map((provider) => (
-              <ProviderListItem
-                key={provider.providerId}
-                provider={provider}
-                selected={provider.providerId === effectiveProviderId}
-                onSelect={() => {
-                  setSelectedProviderId(provider.providerId);
-                  setSelectedKey(null);
-                  setOffset(0);
-                  setInspectorOpen(true);
-                }}
-              />
-            ))}
-          </ul>
-        </aside>
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 overflow-hidden",
+          inspectorPosition === "right" ? "flex-row" : "flex-col",
+        )}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <aside
+            aria-label="Registered storage providers"
+            className="flex w-[248px] shrink-0 flex-col border-r border-border bg-surface"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-border px-2.5 py-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-secondary">
+                Providers
+              </span>
+              <span className="font-mono text-[10px] text-muted">{providers.length}</span>
+            </div>
+            <ul className="min-h-0 flex-1 overflow-auto">
+              {providers.map((provider) => (
+                <ProviderListItem
+                  key={provider.providerId}
+                  provider={provider}
+                  selected={provider.providerId === effectiveProviderId}
+                  onSelect={() => {
+                    setSelectedProviderId(provider.providerId);
+                    setSelectedKey(null);
+                    setOffset(0);
+                    setInspectorOpen(true);
+                  }}
+                />
+              ))}
+            </ul>
+          </aside>
 
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          {effectiveProvider ? (
-            <>
-              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <h2 className="truncate font-display text-[14px] font-semibold leading-5 text-foreground">
-                      {effectiveProvider.name}
-                    </h2>
-                    <Badge
-                      tone="neutral"
-                      className="font-mono text-[10px] uppercase tracking-[0.04em]"
-                    >
-                      {effectiveProvider.adapter}
-                    </Badge>
-                    <Badge
-                      tone={effectiveProvider.mutationsEnabled ? "info" : "neutral"}
-                      className="font-mono text-[10px] uppercase tracking-[0.04em]"
-                    >
-                      {effectiveProvider.mutationsEnabled ? "Mutations enabled" : "Read-only"}
-                    </Badge>
-                    {effectiveProvider.keysTruncated ? (
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+            {effectiveProvider ? (
+              <>
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h2 className="truncate font-display text-[14px] font-semibold leading-5 text-foreground">
+                        {effectiveProvider.name}
+                      </h2>
                       <Badge
-                        tone="warning"
+                        tone="neutral"
                         className="font-mono text-[10px] uppercase tracking-[0.04em]"
                       >
-                        Keys truncated
+                        {effectiveProvider.adapter}
                       </Badge>
-                    ) : null}
+                      <Badge
+                        tone={effectiveProvider.mutationsEnabled ? "info" : "neutral"}
+                        className="font-mono text-[10px] uppercase tracking-[0.04em]"
+                      >
+                        {effectiveProvider.mutationsEnabled ? "Mutations enabled" : "Read-only"}
+                      </Badge>
+                      {effectiveProvider.keysTruncated ? (
+                        <Badge
+                          tone="warning"
+                          className="font-mono text-[10px] uppercase tracking-[0.04em]"
+                        >
+                          Keys truncated
+                        </Badge>
+                      ) : null}
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted">
+                      {effectiveProvider.providerId} · reads{" "}
+                      {effectiveProvider.readableTypes.join(", ")}
+                      {" · "}writes{" "}
+                      {effectiveProvider.writableTypes.length > 0
+                        ? effectiveProvider.writableTypes.join(", ")
+                        : "nothing"}
+                    </div>
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[10px] leading-4 text-muted">
-                    {effectiveProvider.providerId} · reads{" "}
-                    {effectiveProvider.readableTypes.join(", ")}
-                    {" · "}writes{" "}
-                    {effectiveProvider.writableTypes.length > 0
-                      ? effectiveProvider.writableTypes.join(", ")
-                      : "nothing"}
-                  </div>
-                </div>
-                {!inspectorOpen ? (
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => setInspectorOpen(true)}
-                    aria-label="Open storage detail inspector"
+                  {!inspectorOpen ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setInspectorOpen(true)}
+                      aria-label="Open storage detail inspector"
+                    >
+                      <PanelRight aria-hidden="true" className="size-3.5" />
+                      Detail
+                    </Button>
+                  ) : null}
+                  <span
+                    title={
+                      canAdd
+                        ? "Add a key to the allowlisted storage provider"
+                        : (mutationUnavailableReason ??
+                          "Adding storage keys is disabled for this provider.")
+                    }
                   >
-                    <PanelRight aria-hidden="true" className="size-3.5" />
-                    Detail
-                  </Button>
-                ) : null}
-                <span
-                  title={
-                    canAdd
-                      ? "Add a key to the allowlisted storage provider"
-                      : (mutationUnavailableReason ??
-                        "Adding storage keys is disabled for this provider.")
-                  }
-                >
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={openAddDialog}
-                    disabled={!canAdd}
-                    aria-label="Add storage key"
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={openAddDialog}
+                      disabled={!canAdd}
+                      aria-label="Add storage key"
+                    >
+                      <Plus aria-hidden="true" className="size-3.5" />
+                      Add key
+                    </Button>
+                  </span>
+                  <span
+                    title={
+                      canClear
+                        ? "Clear all keys in this registered provider"
+                        : (mutationUnavailableReason ??
+                          "Clearing storage is disabled for this provider.")
+                    }
                   >
-                    <Plus aria-hidden="true" className="size-3.5" />
-                    Add key
-                  </Button>
-                </span>
-                <span
-                  title={
-                    canClear
-                      ? "Clear all keys in this registered provider"
-                      : (mutationUnavailableReason ??
-                        "Clearing storage is disabled for this provider.")
-                  }
-                >
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => {
-                      setClearError(null);
-                      setClearOpen(true);
-                    }}
-                    disabled={!canClear}
-                    aria-label="Clear storage provider"
-                  >
-                    <Trash2 aria-hidden="true" className="size-3.5" />
-                    Clear
-                  </Button>
-                </span>
-              </div>
-
-              <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
-                <div className="relative min-w-[180px] flex-1">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted"
-                  />
-                  <Input
-                    aria-label="Search storage keys"
-                    placeholder="Search keys…"
-                    value={searchInput}
-                    onChange={(event) => setSearchInput(event.target.value)}
-                    className="h-7 pl-7 text-[12px]"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted">
-                  <span aria-live="polite">
-                    {page
-                      ? `${page.matchedKeys.toLocaleString()} matched · ${page.totalKeys.toLocaleString()} total · ${page.capturedKeys.toLocaleString()} captured`
-                      : "—"}
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => {
+                        setClearError(null);
+                        setClearOpen(true);
+                      }}
+                      disabled={!canClear}
+                      aria-label="Clear storage provider"
+                    >
+                      <Trash2 aria-hidden="true" className="size-3.5" />
+                      Clear
+                    </Button>
                   </span>
                 </div>
-                <div className="flex items-center gap-1">
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    aria-label="Previous storage keys page"
-                    onClick={() => {
-                      setOffset(Math.max(0, offset - STORAGE_PAGE_SIZE));
-                      setSelectedKey(null);
-                    }}
-                    disabled={offset === 0 || keysQuery.isFetching}
-                  >
-                    Prev
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    aria-label="Next storage keys page"
-                    onClick={() => {
-                      setOffset(page?.nextOffset ?? offset + STORAGE_PAGE_SIZE);
-                      setSelectedKey(null);
-                    }}
-                    disabled={!page?.hasMore || keysQuery.isFetching}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
 
-              {page?.keysTruncated ? (
-                <div
-                  role="status"
-                  className="flex shrink-0 items-start gap-1.5 border-b border-warning/30 bg-surface px-3 py-1.5 text-[11px] leading-4 text-warning"
-                >
-                  <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                  Key enumeration was truncated at the adapter scan bound. Use search to narrow the
-                  list; values are only loaded for the visible page and selected key.
-                </div>
-              ) : null}
-
-              {!isDemo && keysQuery.isPending ? (
-                <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
-                  <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-                  Loading storage keys…
-                </div>
-              ) : !isDemo && keysQuery.isError ? (
-                <EmptyState
-                  icon={AlertTriangle}
-                  title="Storage keys unavailable"
-                  description={describeError(
-                    keysQuery.error,
-                    "Storage keys could not be read from local storage or the connected application.",
-                  )}
-                  action={
-                    <Button variant="secondary" size="sm" onClick={() => void refetchKeys()}>
-                      Retry
+                <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2">
+                  <div className="relative min-w-[180px] flex-1">
+                    <Search
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                    />
+                    <Input
+                      aria-label="Search storage keys"
+                      placeholder="Search keys…"
+                      value={searchInput}
+                      onChange={(event) => setSearchInput(event.target.value)}
+                      className="h-7 pl-7 text-[12px]"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted">
+                    <span aria-live="polite">
+                      {page
+                        ? `${page.matchedKeys.toLocaleString()} matched · ${page.totalKeys.toLocaleString()} total · ${page.capturedKeys.toLocaleString()} captured`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      aria-label="Previous storage keys page"
+                      onClick={() => {
+                        setOffset(Math.max(0, offset - STORAGE_PAGE_SIZE));
+                        setSelectedKey(null);
+                      }}
+                      disabled={offset === 0 || keysQuery.isFetching}
+                    >
+                      Prev
                     </Button>
-                  }
-                />
-              ) : !page || page.keys.length === 0 ? (
-                <EmptyState
-                  icon={SearchX}
-                  title={
-                    appliedSearch.length > 0
-                      ? "No matching storage keys"
-                      : "No storage keys captured"
-                  }
-                  description={
-                    appliedSearch.length > 0
-                      ? `No keys in ${effectiveProvider.name} match “${appliedSearch}”.`
-                      : effectiveProvider.totalKeys > 0
-                        ? "Keys are listed lazily from the connected application; refresh while live to capture the first page."
-                        : `${effectiveProvider.name} reported no keys. Values are never loaded until a key page is requested.`
-                  }
-                  action={
-                    appliedSearch.length > 0 ? (
-                      <Button variant="secondary" size="sm" onClick={() => setSearchInput("")}>
-                        Clear search
-                      </Button>
-                    ) : !isDemo && isLive ? (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void refetchKeys()}
-                        disabled={keysQuery.isFetching}
-                      >
-                        <RefreshCw aria-hidden="true" className="size-3.5" />
-                        Refresh
-                      </Button>
-                    ) : undefined
-                  }
-                />
-              ) : (
-                <div className="min-h-0 flex-1 overflow-auto" data-testid="storage-table">
-                  <table className="w-full table-fixed border-collapse text-[11px]">
-                    <thead className="sticky top-0 z-10 bg-surface">
-                      <tr className="border-b border-border text-left font-mono text-[9px] uppercase tracking-[0.04em] text-muted">
-                        <th scope="col" className="w-[30%] px-2 py-1.5 font-semibold">
-                          Key
-                        </th>
-                        <th scope="col" className="px-2 py-1.5 font-semibold">
-                          Value preview
-                        </th>
-                        <th scope="col" className="w-[104px] px-2 py-1.5 font-semibold">
-                          Type
-                        </th>
-                        <th scope="col" className="w-[76px] px-2 py-1.5 text-right font-semibold">
-                          Size
-                        </th>
-                        <th scope="col" className="w-[132px] px-2 py-1.5 font-semibold">
-                          Flags
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {page.keys.map((row) => (
-                        <KeyRow
-                          key={row.key}
-                          row={row}
-                          selected={row.key === selectedKey}
-                          onSelect={() => {
-                            setSelectedKey(row.key);
-                            setInspectorOpen(true);
-                          }}
-                        />
-                      ))}
-                    </tbody>
-                  </table>
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      aria-label="Next storage keys page"
+                      onClick={() => {
+                        setOffset(page?.nextOffset ?? offset + STORAGE_PAGE_SIZE);
+                        setSelectedKey(null);
+                      }}
+                      disabled={!page?.hasMore || keysQuery.isFetching}
+                    >
+                      Next
+                    </Button>
+                  </div>
                 </div>
-              )}
-            </>
-          ) : null}
-        </section>
+
+                {page?.keysTruncated ? (
+                  <div
+                    role="status"
+                    className="flex shrink-0 items-start gap-1.5 border-b border-warning/30 bg-surface px-3 py-1.5 text-[11px] leading-4 text-warning"
+                  >
+                    <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                    Key enumeration was truncated at the adapter scan bound. Use search to narrow
+                    the list; values are only loaded for the visible page and selected key.
+                  </div>
+                ) : null}
+
+                {!isDemo && keysQuery.isPending ? (
+                  <div className="flex flex-1 items-center justify-center gap-2 p-8 font-mono text-[11px] text-muted">
+                    <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
+                    Loading storage keys…
+                  </div>
+                ) : !isDemo && keysQuery.isError ? (
+                  <EmptyState
+                    icon={AlertTriangle}
+                    title="Storage keys unavailable"
+                    description={describeError(
+                      keysQuery.error,
+                      "Storage keys could not be read from local storage or the connected application.",
+                    )}
+                    action={
+                      <Button variant="secondary" size="sm" onClick={() => void refetchKeys()}>
+                        Retry
+                      </Button>
+                    }
+                  />
+                ) : !page || page.keys.length === 0 ? (
+                  <EmptyState
+                    icon={SearchX}
+                    title={
+                      appliedSearch.length > 0
+                        ? "No matching storage keys"
+                        : "No storage keys captured"
+                    }
+                    description={
+                      appliedSearch.length > 0
+                        ? `No keys in ${effectiveProvider.name} match “${appliedSearch}”.`
+                        : effectiveProvider.totalKeys > 0
+                          ? "Keys are listed lazily from the connected application; refresh while live to capture the first page."
+                          : `${effectiveProvider.name} reported no keys. Values are never loaded until a key page is requested.`
+                    }
+                    action={
+                      appliedSearch.length > 0 ? (
+                        <Button variant="secondary" size="sm" onClick={() => setSearchInput("")}>
+                          Clear search
+                        </Button>
+                      ) : !isDemo && isLive ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void refetchKeys()}
+                          disabled={keysQuery.isFetching}
+                        >
+                          <RefreshCw aria-hidden="true" className="size-3.5" />
+                          Refresh
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ) : (
+                  <div className="min-h-0 flex-1 overflow-auto" data-testid="storage-table">
+                    <table className="w-full table-fixed border-collapse text-[11px]">
+                      <thead className="sticky top-0 z-10 bg-surface">
+                        <tr className="border-b border-border text-left font-mono text-[9px] uppercase tracking-[0.04em] text-muted">
+                          <th scope="col" className="w-[30%] px-2 py-1.5 font-semibold">
+                            Key
+                          </th>
+                          <th scope="col" className="px-2 py-1.5 font-semibold">
+                            Value preview
+                          </th>
+                          <th scope="col" className="w-[104px] px-2 py-1.5 font-semibold">
+                            Type
+                          </th>
+                          <th scope="col" className="w-[76px] px-2 py-1.5 text-right font-semibold">
+                            Size
+                          </th>
+                          <th scope="col" className="w-[132px] px-2 py-1.5 font-semibold">
+                            Flags
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {page.keys.map((row) => (
+                          <KeyRow
+                            key={row.key}
+                            row={row}
+                            selected={row.key === selectedKey}
+                            onSelect={() => {
+                              setSelectedKey(row.key);
+                              setInspectorOpen(true);
+                            }}
+                          />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </section>
+        </div>
 
         {effectiveProvider && inspectorOpen ? (
           <ResizableInspector

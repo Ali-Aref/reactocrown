@@ -223,6 +223,7 @@ describe("NetworkPage demo fixture", () => {
     renderNetworkPage();
 
     await user.click(screen.getByRole("button", { name: "Dock inspector to bottom" }));
+    expect(screen.getByTestId("network-inspector").parentElement).toHaveClass("flex-col");
     expect(screen.getByRole("separator", { name: "Resize inspector" })).toHaveAttribute(
       "aria-orientation",
       "horizontal",

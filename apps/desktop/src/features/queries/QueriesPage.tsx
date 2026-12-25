@@ -922,8 +922,13 @@ export function QueriesPage() {
               </div>
             ) : null}
 
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="min-w-0 flex-1 overflow-auto">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 overflow-hidden",
+                inspectorPosition === "right" ? "flex-row" : "flex-col",
+              )}
+            >
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                 {filteredQueries.length === 0 ? (
                   <EmptyState
                     icon={queries.length === 0 ? RefreshCw : SearchX}
@@ -1054,8 +1059,13 @@ export function QueriesPage() {
               </div>
             ) : null}
 
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="min-w-0 flex-1 overflow-auto">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 overflow-hidden",
+                inspectorPosition === "right" ? "flex-row" : "flex-col",
+              )}
+            >
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto">
                 {filteredMutations.length === 0 ? (
                   <EmptyState
                     icon={mutations.length === 0 ? History : SearchX}
