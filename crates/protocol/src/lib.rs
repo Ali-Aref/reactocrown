@@ -5,6 +5,7 @@
 //! Validation is intentionally manual and order-stable so both languages reject
 //! the same malformed or out-of-bounds documents with the same error codes.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,23 @@ pub const MAX_QUERY_ERROR_CHARS: usize = 256;
 pub const MAX_QUERY_OBSERVERS: u64 = 64;
 /// Maximum retry/failure counter accepted on the wire.
 pub const MAX_QUERY_FAILURE_COUNT: u64 = 1_000_000;
+
+/// Maximum nodes in one navigation state snapshot.
+pub const MAX_NAVIGATION_NODES: usize = 200;
+/// Maximum depth of the normalized route hierarchy.
+pub const MAX_NAVIGATION_DEPTH: u32 = 16;
+/// Maximum characters for a route or navigator name.
+pub const MAX_NAVIGATION_NAME_CHARS: usize = 128;
+/// Maximum characters for a route path.
+pub const MAX_NAVIGATION_PATH_CHARS: usize = 512;
+/// Maximum characters for a navigation history label.
+pub const MAX_NAVIGATION_LABEL_CHARS: usize = 256;
+/// Maximum characters for strings inside route params.
+pub const MAX_NAVIGATION_PARAM_STRING_CHARS: usize = 1024;
+/// Maximum items or properties inside route params.
+pub const MAX_NAVIGATION_PARAM_ITEMS: usize = 32;
+/// Maximum stack depth reported in a navigation history action.
+pub const MAX_NAVIGATION_STACK_DEPTH: u32 = 64;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -1099,6 +1117,120 @@ pub struct QueryResponsePayload {
     pub changed: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NavigationProvider {
+    ExpoRouter,
+    ReactNavigation,
+}
+
+impl NavigationProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExpoRouter => "expo-router",
+            Self::ReactNavigation => "react-navigation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavigationNodeKind {
+    Navigator,
+    Screen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavigationNavigatorType {
+    Root,
+    Stack,
+    Tabs,
+    Drawer,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationActionKind {
+    Initial,
+    RouteChange,
+    Back,
+}
+
+impl NavigationActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::RouteChange => "route_change",
+            Self::Back => "back",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationIntegrationPayload {
+    pub provider: NavigationProvider,
+    pub hierarchy: bool,
+    pub stack: bool,
+    pub tabs: bool,
+    pub params: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationNodePayload {
+    pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub kind: NavigationNodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigator_type: Option<NavigationNavigatorType>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub depth: u32,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+    pub params_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationStatePayload {
+    pub state_revision: u64,
+    pub current_route_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_route_id: Option<String>,
+    pub captured_at_ms: u64,
+    pub routes_truncated: bool,
+    pub nodes: Vec<NavigationNodePayload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NavigationActionPayload {
+    pub action_id: String,
+    pub kind: NavigationActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_path: Option<String>,
+    pub to_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_path: Option<String>,
+    pub to_route_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_depth: Option<u32>,
+    pub timestamp_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Event {
@@ -1180,6 +1312,24 @@ pub enum Event {
         timestamp: u64,
         payload: QueryRemovedPayload,
     },
+    #[serde(rename = "navigation.integration")]
+    NavigationIntegration {
+        id: String,
+        timestamp: u64,
+        payload: NavigationIntegrationPayload,
+    },
+    #[serde(rename = "navigation.state")]
+    NavigationState {
+        id: String,
+        timestamp: u64,
+        payload: NavigationStatePayload,
+    },
+    #[serde(rename = "navigation.action")]
+    NavigationAction {
+        id: String,
+        timestamp: u64,
+        payload: NavigationActionPayload,
+    },
 }
 
 impl Event {
@@ -1197,7 +1347,10 @@ impl Event {
             | Self::QueryIntegration { id, .. }
             | Self::QueryMetadata { id, .. }
             | Self::MutationMetadata { id, .. }
-            | Self::QueryRemoved { id, .. } => id,
+            | Self::QueryRemoved { id, .. }
+            | Self::NavigationIntegration { id, .. }
+            | Self::NavigationState { id, .. }
+            | Self::NavigationAction { id, .. } => id,
         }
     }
 
@@ -1215,7 +1368,10 @@ impl Event {
             | Self::QueryIntegration { timestamp, .. }
             | Self::QueryMetadata { timestamp, .. }
             | Self::MutationMetadata { timestamp, .. }
-            | Self::QueryRemoved { timestamp, .. } => *timestamp,
+            | Self::QueryRemoved { timestamp, .. }
+            | Self::NavigationIntegration { timestamp, .. }
+            | Self::NavigationState { timestamp, .. }
+            | Self::NavigationAction { timestamp, .. } => *timestamp,
         }
     }
 
@@ -1234,6 +1390,9 @@ impl Event {
             Self::QueryMetadata { .. } => "query.query",
             Self::MutationMetadata { .. } => "query.mutation",
             Self::QueryRemoved { .. } => "query.removed",
+            Self::NavigationIntegration { .. } => "navigation.integration",
+            Self::NavigationState { .. } => "navigation.state",
+            Self::NavigationAction { .. } => "navigation.action",
         }
     }
 }
@@ -2518,6 +2677,152 @@ fn validate_query_response(payload: &QueryResponsePayload) -> Result<(), Protoco
     Ok(())
 }
 
+fn validate_navigation_text(value: &str, max_chars: usize) -> bool {
+    check_chars(value, 1, max_chars) && !value.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
+}
+
+fn validate_navigation_integration(
+    _payload: &NavigationIntegrationPayload,
+) -> Result<(), ProtocolError> {
+    Ok(())
+}
+
+fn validate_navigation_state(payload: &NavigationStatePayload) -> Result<(), ProtocolError> {
+    if payload.state_revision == 0
+        || payload.state_revision > MAX_SAFE_INTEGER
+        || !is_valid_id(&payload.current_route_id)
+        || !is_valid_timestamp(payload.captured_at_ms)
+        || payload.nodes.is_empty()
+        || payload.nodes.len() > MAX_NAVIGATION_NODES
+    {
+        return Err(ProtocolError::InvalidPayload("navigation.state"));
+    }
+    let mut by_id: HashMap<&str, &NavigationNodePayload> = HashMap::new();
+    for node in &payload.nodes {
+        if !is_valid_id(&node.node_id) {
+            return Err(ProtocolError::InvalidPayload("navigation.state"));
+        }
+        if let Some(parent_id) = &node.parent_id {
+            if !is_valid_id(parent_id) {
+                return Err(ProtocolError::InvalidPayload("navigation.state"));
+            }
+        }
+        if let Some(navigator_type) = node.navigator_type {
+            match node.kind {
+                NavigationNodeKind::Navigator => {
+                    let _ = navigator_type;
+                }
+                NavigationNodeKind::Screen => {
+                    return Err(ProtocolError::InvalidPayload("navigation.state"));
+                }
+            }
+        } else if matches!(node.kind, NavigationNodeKind::Navigator) {
+            return Err(ProtocolError::InvalidPayload("navigation.state"));
+        }
+        if !validate_navigation_text(&node.name, MAX_NAVIGATION_NAME_CHARS) {
+            return Err(ProtocolError::InvalidPayload("navigation.state"));
+        }
+        if let Some(path) = &node.path {
+            if !validate_navigation_text(path, MAX_NAVIGATION_PATH_CHARS) {
+                return Err(ProtocolError::InvalidPayload("navigation.state"));
+            }
+        }
+        if node.depth > MAX_NAVIGATION_DEPTH
+            || (node.stack_index.is_some() && node.stack_index.unwrap() > 1000)
+            || (node.tab_index.is_some() && node.tab_index.unwrap() > 1000)
+        {
+            return Err(ProtocolError::InvalidPayload("navigation.state"));
+        }
+        if let Some(params) = &node.params {
+            validate_query_json_value(
+                params,
+                MAX_NAVIGATION_PARAM_STRING_CHARS,
+                MAX_NAVIGATION_PARAM_ITEMS,
+                "navigation params",
+            )?;
+        }
+        if by_id.insert(node.node_id.as_str(), node).is_some() {
+            return Err(ProtocolError::InvalidPayload("navigation.state"));
+        }
+    }
+    for node in &payload.nodes {
+        match &node.parent_id {
+            None => {
+                if node.depth != 0 {
+                    return Err(ProtocolError::InvalidPayload("navigation.state"));
+                }
+            }
+            Some(parent_id) => {
+                if parent_id == &node.node_id {
+                    return Err(ProtocolError::InvalidPayload("navigation.state"));
+                }
+                let parent = by_id
+                    .get(parent_id.as_str())
+                    .ok_or(ProtocolError::InvalidPayload("navigation.state"))?;
+                if node.depth != parent.depth.saturating_add(1) {
+                    return Err(ProtocolError::InvalidPayload("navigation.state"));
+                }
+            }
+        }
+    }
+    let current = by_id
+        .get(payload.current_route_id.as_str())
+        .ok_or(ProtocolError::InvalidPayload("navigation.state"))?;
+    if !matches!(current.kind, NavigationNodeKind::Screen) || !current.active {
+        return Err(ProtocolError::InvalidPayload("navigation.state"));
+    }
+    if let Some(previous_id) = &payload.previous_route_id {
+        if previous_id == &payload.current_route_id || !by_id.contains_key(previous_id.as_str()) {
+            return Err(ProtocolError::InvalidPayload("navigation.state"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_navigation_action(payload: &NavigationActionPayload) -> Result<(), ProtocolError> {
+    if !is_valid_id(&payload.action_id)
+        || !validate_navigation_text(&payload.to_label, MAX_NAVIGATION_LABEL_CHARS)
+        || !is_valid_id(&payload.to_route_id)
+        || !is_valid_timestamp(payload.timestamp_ms)
+    {
+        return Err(ProtocolError::InvalidPayload("navigation.action"));
+    }
+    if let Some(from_label) = &payload.from_label {
+        if !validate_navigation_text(from_label, MAX_NAVIGATION_LABEL_CHARS) {
+            return Err(ProtocolError::InvalidPayload("navigation.action"));
+        }
+    }
+    if let Some(to_path) = &payload.to_path {
+        if !validate_navigation_text(to_path, MAX_NAVIGATION_PATH_CHARS) {
+            return Err(ProtocolError::InvalidPayload("navigation.action"));
+        }
+    }
+    if let Some(from_path) = &payload.from_path {
+        if !validate_navigation_text(from_path, MAX_NAVIGATION_PATH_CHARS) {
+            return Err(ProtocolError::InvalidPayload("navigation.action"));
+        }
+    }
+    if payload
+        .stack_depth
+        .is_some_and(|depth| depth > MAX_NAVIGATION_STACK_DEPTH)
+    {
+        return Err(ProtocolError::InvalidPayload("navigation.action"));
+    }
+    match payload.kind {
+        NavigationActionKind::Initial => {
+            if payload.from_label.is_some() || payload.from_path.is_some() {
+                return Err(ProtocolError::InvalidPayload("navigation.action"));
+            }
+        }
+        NavigationActionKind::RouteChange | NavigationActionKind::Back => {
+            if payload.from_label.is_none() {
+                return Err(ProtocolError::InvalidPayload("navigation.action"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_event(event: &Event) -> Result<(), ProtocolError> {
     if !is_valid_id(event.id()) || !is_valid_timestamp(event.timestamp()) {
         return Err(ProtocolError::InvalidPayload("event identity"));
@@ -2612,6 +2917,9 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
         Event::QueryMetadata { payload, .. } => validate_query_metadata_fields(payload)?,
         Event::MutationMetadata { payload, .. } => validate_mutation_metadata_fields(payload)?,
         Event::QueryRemoved { payload, .. } => validate_query_removed(payload)?,
+        Event::NavigationIntegration { payload, .. } => validate_navigation_integration(payload)?,
+        Event::NavigationState { payload, .. } => validate_navigation_state(payload)?,
+        Event::NavigationAction { payload, .. } => validate_navigation_action(payload)?,
     }
     let encoded = serde_json::to_vec(event).map_err(|_| ProtocolError::InvalidPayload("event"))?;
     if encoded.len() > MAX_EVENT_BYTES {

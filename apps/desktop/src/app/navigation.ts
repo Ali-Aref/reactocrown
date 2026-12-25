@@ -111,7 +111,6 @@ export const ROUTES: readonly RouteMeta[] = [
     label: "Navigation",
     group: "Inspectors",
     icon: Navigation,
-    upcomingSprint: 9,
     summary:
       "Current route, hierarchy, redacted parameters and navigation-specific action history.",
   },

@@ -1,0 +1,16 @@
+export const C = {
+  bg: "#0C1219",
+  sidebar: "#101821",
+  surface: "#131E28",
+  elevated: "#192630",
+  border: "#293B45",
+  borderStrong: "#3B505B",
+  primary: "#38DFC0",
+  primaryMuted: "#173B36",
+  text: "#E2ECF2",
+  secondary: "#A6BAC8",
+  muted: "#788D9C",
+  error: "#F87171",
+  warning: "#F4C56A",
+  info: "#60A5FA",
+} as const;

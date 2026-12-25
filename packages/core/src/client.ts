@@ -22,6 +22,9 @@ import {
   type LogEntryPayload,
   type LogLevel,
   type MutationMetadataPayload,
+  type NavigationActionPayload,
+  type NavigationIntegrationPayload,
+  type NavigationStatePayload,
   type QueryIntegrationPayload,
   type QueryMetadataPayload,
   type QueryRemovedPayload,
@@ -50,6 +53,11 @@ import {
 } from "./network";
 import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
+import {
+  sanitizeNavigationActionPayload,
+  sanitizeNavigationIntegrationPayload,
+  sanitizeNavigationStatePayload,
+} from "./navigation";
 import {
   MAX_QUERY_RESPONSE_VALUE_BYTES,
   buildQueryErrorMessage,
@@ -538,6 +546,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   function buildEvent(type: "query.query", payload: QueryMetadataPayload): Event;
   function buildEvent(type: "query.mutation", payload: MutationMetadataPayload): Event;
   function buildEvent(type: "query.removed", payload: QueryRemovedPayload): Event;
+  function buildEvent(type: "navigation.integration", payload: NavigationIntegrationPayload): Event;
+  function buildEvent(type: "navigation.state", payload: NavigationStatePayload): Event;
+  function buildEvent(type: "navigation.action", payload: NavigationActionPayload): Event;
   function buildEvent(
     type:
       | "log.entry"
@@ -548,7 +559,10 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       | "query.integration"
       | "query.query"
       | "query.mutation"
-      | "query.removed",
+      | "query.removed"
+      | "navigation.integration"
+      | "navigation.state"
+      | "navigation.action",
     payload:
       | LogEntryPayload
       | DeviceInfoPayload
@@ -558,7 +572,10 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       | QueryIntegrationPayload
       | QueryMetadataPayload
       | MutationMetadataPayload
-      | QueryRemovedPayload,
+      | QueryRemovedPayload
+      | NavigationIntegrationPayload
+      | NavigationStatePayload
+      | NavigationActionPayload,
   ): Event {
     return {
       id: nextId("evt"),
@@ -2028,6 +2045,39 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
             return null;
           }
           const built = buildEvent("query.removed", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "navigation.integration") {
+          const payload = sanitizeNavigationIntegrationPayload(event.payload);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("navigation.integration", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "navigation.state") {
+          const payload = sanitizeNavigationStatePayload(event.payload, resolved.redactor);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("navigation.state", payload);
+          if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
+            return null;
+          }
+          return enqueueEvent(built);
+        }
+        if (event.type === "navigation.action") {
+          const payload = sanitizeNavigationActionPayload(event.payload, resolved.redactor);
+          if (!payload) {
+            return null;
+          }
+          const built = buildEvent("navigation.action", payload);
           if (utf8ByteLength(JSON.stringify(built)) > MAX_EVENT_BYTES) {
             return null;
           }

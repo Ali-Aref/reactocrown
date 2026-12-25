@@ -648,6 +648,63 @@
               "$ref": "#/$defs/queryRemovedPayload"
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "navigation.integration"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/navigationIntegrationPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "navigation.state"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/navigationStatePayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "navigation.action"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/navigationActionPayload"
+            }
+          }
         }
       ]
     },
@@ -1685,6 +1742,205 @@
         },
         "changed": {
           "type": "boolean"
+        }
+      }
+    },
+    "navigationProvider": {
+      "type": "string",
+      "enum": ["expo-router", "react-navigation"]
+    },
+    "navigationNodeKind": {
+      "type": "string",
+      "enum": ["navigator", "screen"]
+    },
+    "navigationNavigatorType": {
+      "type": "string",
+      "enum": ["root", "stack", "tabs", "drawer", "other"]
+    },
+    "navigationActionKind": {
+      "type": "string",
+      "enum": ["initial", "route_change", "back"]
+    },
+    "navigationParamsValue": {
+      "description": "Bounded redacted navigation route params; strings max 1024 chars, containers max 32 items, depth max 8.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 1024
+        },
+        {
+          "type": "array",
+          "maxItems": 32
+        },
+        {
+          "type": "object",
+          "maxProperties": 32
+        }
+      ]
+    },
+    "navigationIntegrationPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "hierarchy", "stack", "tabs", "params"],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/navigationProvider"
+        },
+        "hierarchy": {
+          "type": "boolean"
+        },
+        "stack": {
+          "type": "boolean"
+        },
+        "tabs": {
+          "type": "boolean"
+        },
+        "params": {
+          "type": "boolean"
+        }
+      }
+    },
+    "navigationNodePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodeId", "kind", "name", "depth", "active", "paramsTruncated"],
+      "properties": {
+        "nodeId": {
+          "$ref": "#/$defs/id"
+        },
+        "parentId": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/navigationNodeKind"
+        },
+        "navigatorType": {
+          "$ref": "#/$defs/navigationNavigatorType"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "stackIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "tabIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "params": {
+          "$ref": "#/$defs/navigationParamsValue"
+        },
+        "paramsTruncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "navigationStatePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stateRevision", "currentRouteId", "capturedAtMs", "routesTruncated", "nodes"],
+      "properties": {
+        "stateRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "currentRouteId": {
+          "$ref": "#/$defs/id"
+        },
+        "previousRouteId": {
+          "$ref": "#/$defs/id"
+        },
+        "capturedAtMs": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "routesTruncated": {
+          "type": "boolean"
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/navigationNodePayload"
+          }
+        }
+      }
+    },
+    "navigationActionPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actionId", "kind", "toLabel", "toRouteId", "timestampMs"],
+      "properties": {
+        "actionId": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/navigationActionKind"
+        },
+        "fromLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "fromPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "toLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "toPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "toRouteId": {
+          "$ref": "#/$defs/id"
+        },
+        "stackDepth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "timestampMs": {
+          "$ref": "#/$defs/timestamp"
         }
       }
     }

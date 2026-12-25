@@ -1,4 +1,4 @@
-# Desktop shell architecture (through Sprint 08)
+# Desktop shell architecture (through Sprint 09)
 
 ## Runtime shape
 
@@ -18,15 +18,17 @@ Tauri window (native OS WebView)
               ├── list_storage_providers / query_storage_keys /
               │   refresh_storage_keys / get_storage_key_detail /
               │   fetch_storage_value / mutate_storage / export_session_storage
-        ├── get_query_integration / list_queries / list_mutations /
+              ├── get_query_integration / list_queries / list_mutations /
               │   get_query_detail / get_mutation_detail / fetch_query_detail /
               │   fetch_mutation_detail / request_query_resync /
               │   perform_query_action
+              ├── get_navigation_integration / get_navigation_state /
+              │   list_navigation_history
               └── list_log_sessions / query_logs / get_log_detail /
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
                           ├── crates/core: pairing, sessions, normalized capture
-                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–6)
+                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–7)
                           ├── crates/server: Tokio/Axum WebSocket loopback :9090
                           ├── crates/protocol: v1 wire types/validation
                           ├── reactocrown.sqlite3 + exports/ in app-data dir
@@ -120,8 +122,8 @@ data:`; `font-src 'self' data:`; `connect-src 'self' ipc: http://ipc.localhost`;
 - **Routing**: a small typed hash router (`app/router.ts`, `app/navigation.ts`)
   with route metadata, `hashchange`/`popstate` sync and workspace alignment.
   Each primary feature is a separate route (`#/logs`, `#/network-requests`,
-  `#/state`, `#/storage`, `#/queries`, `#/welcome`, `#/settings`; remaining
-  planned routes render clear upcoming states).
+  `#/state`, `#/storage`, `#/queries`, `#/navigation`, `#/welcome`,
+  `#/settings`; remaining planned routes render clear upcoming states).
 - **Preferences store** (`app/preferences-store.ts`): Zustand store; guarded
   hydration, optimistic normalized updates, async persistence with error toasts.
 - **Theme** (`lib/theme.ts`, `lib/use-resolved-theme.ts`): semantic CSS variables
@@ -159,6 +161,45 @@ preferences store). It supports:
 | Native window smoke       | Sprint 01 report                               | Tauri release/dev binary launch on Linux                                                      |
 
 Native macOS/Windows behavior is not claimed from jsdom or Linux results.
+
+## Sprint 09 Navigation inspector boundaries
+
+- **Package (`packages/navigation`):** `@reactocrown/navigation` exposes
+  `createExpoRouterNavigationExtension`, `createReactNavigationExtension`,
+  `createNavigationExtension`, `normalizeNavigationState` and the
+  `@reactocrown/navigation/expo-router` `ExpoRouterNavigationBridge` component.
+  Expo Router uses only `useRootNavigationState()` and `usePathname()`; React
+  Navigation uses only an explicitly supplied ref's public `isReady`,
+  `getRootState` and `addListener("state")`. No private internals or global
+  container discovery; provider differences/missing metadata are documented in
+  [navigation-inspector.md](navigation-inspector.md).
+- **Events/bounds:** `navigation.integration`, `navigation.state` and
+  `navigation.action` additive v1 events with shared schemas/fixtures and
+  strict Rust/TS validators. Stable hashed node IDs, hierarchy/depth ≤16,
+  ≤200 nodes (extension default 100), redacted names/paths/params (≤32 items,
+  1024-char strings, depth 8, 2 KiB default params) and observed-only
+  `initial`/`route_change`/`back` history. Requires the `navigation`
+  capability; no remote navigation commands exist.
+- **Storage migration 7:** `navigation_integrations`, `navigation_states`,
+  `navigation_nodes` (ordinal pre-order), `navigation_history` (event-ID
+  idempotent, newest-first cap default 200/max 1000) with node cap default
+  200, param bytes default 4 KiB, second-pass redaction, active-path-preserving
+  truncation, cascade retention and session isolation.
+- **IPC/UI:** typed Tauri commands `get_navigation_integration`,
+  `get_navigation_state`, `list_navigation_history(sessionId, limit?, offset?)`;
+  coalesced live `{kind:"navigation",events}` count triggers only.
+  `/navigation` renders a Route tree (expandable/collapsible nested hierarchy,
+  current/previous/active path/params/indices/truncation badges, search with
+  ancestor preservation) and navigation-only Action history (lazy load older
+  up to 200 rows), with a resizable right/bottom route detail inspector,
+  read-only history/demo states, and fictional isolated fixtures in
+  `features/demo/demo-navigation.ts`. No remote navigation controls.
+- **Playground:** restructured to Expo Router (`expo-router/entry`) with root
+  Stack, bottom Tabs, nested Tasks Stack and dynamic `/tasks/[id]`, preserved
+  Setup lab cards plus a Navigation lab next-connect source toggle, and a real
+  React Navigation fixture screen (bottom tabs + native stack) captured via an
+  explicit `createNavigationContainerRef()`. `__DEV__` entry guard stays in
+  `app/_layout.tsx`.
 
 ## Sprint 08 TanStack Query inspector boundaries
 
@@ -232,9 +273,10 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   next-connect toggle enabling allowlisted MMKV test mutations only
   (AsyncStorage stays read-only). Native dev client rebuild is required for
   the new MMKV/AsyncStorage native modules.
-- **Still later sprint scope:** Query/Navigation/Commands inspectors (08–10),
-  full Sessions library/import (11), configurable settings/privacy/LAN
-  controls (12) and packaging/benchmarks (13).
+- **Still later sprint scope:** Commands inspector (10), full Sessions
+  library/import (11), configurable settings/privacy/LAN controls (12) and
+  packaging/benchmarks (13). Navigation inspection is delivered in Sprint 09
+  above.
 
 ## Sprint 06 State inspector and extension boundaries
 
@@ -290,10 +332,10 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   (read-only) and Profile Store (edits enabled only for `profile.displayName`)
   with synthetic secrets, nested objects, rapid-update/coalescing and
   sensitive-rotation controls; teardown runs on client replacement/unmount.
-- **Later sprint scope:** Query/Navigation/Commands inspectors (08–10),
-  Sessions library/import (11), configurable settings/privacy/LAN controls
-  (12) and packaging/benchmarks (13). Storage inspection is delivered in
-  Sprint 07 above.
+- **Later sprint scope:** Commands inspector (10), Sessions library/import (11),
+  configurable settings/privacy/LAN controls (12) and packaging/benchmarks
+  (13). Query inspection is delivered in Sprint 08 and navigation inspection
+  in Sprint 09 above.
 
 ## Sprint 05 multi-device and Overview boundaries
 
@@ -332,8 +374,9 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   instances. See [devices-overview.md](devices-overview.md).
 - Still later sprint scope after Sprint 05: state/storage/queries/navigation/
   commands inspectors (06–10), full Sessions library/import/rename (11),
-  settings/privacy/LAN controls (12), packaging/benchmarks (13). Sprint 06 now
-  implements the State inspector and extension lifecycle above.
+  settings/privacy/LAN controls (12), packaging/benchmarks (13). State,
+  storage, queries and navigation inspectors are delivered in Sprints 06–09
+  above; commands remain next.
 
 ## Sprint 04 network capture boundaries
 
@@ -370,9 +413,9 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   testing. The playground adds an explicit body-capture opt-in toggle and a
   Network lab using real fetch/XHR/Axios requests.
 - Still later sprint scope after Sprint 04: multi-device switching/Overview
-  (delivered in Sprint 05), state/storage/queries/navigation/commands (state
-  delivered in Sprint 06), full Sessions library/import, settings/privacy/LAN
-  controls and packaging/benchmarks.
+  (delivered in Sprint 05), state/storage/queries/navigation/commands (state,
+  storage, queries and navigation delivered in Sprints 06–09), full Sessions
+  library/import, settings/privacy/LAN controls and packaging/benchmarks.
 
 ## Sprint 03 persistent logs boundaries
 

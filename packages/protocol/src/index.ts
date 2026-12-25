@@ -140,6 +140,27 @@ export type QueryRemovedKind = (typeof QUERY_REMOVED_KINDS)[number];
 export const QUERY_NETWORK_MODES = ["online", "always", "offlineFirst"] as const;
 export type QueryNetworkMode = (typeof QUERY_NETWORK_MODES)[number];
 
+export const MAX_NAVIGATION_NODES = 200;
+export const MAX_NAVIGATION_DEPTH = 16;
+export const MAX_NAVIGATION_NAME_CHARS = 128;
+export const MAX_NAVIGATION_PATH_CHARS = 512;
+export const MAX_NAVIGATION_LABEL_CHARS = 256;
+export const MAX_NAVIGATION_PARAM_STRING_CHARS = 1024;
+export const MAX_NAVIGATION_PARAM_ITEMS = 32;
+export const MAX_NAVIGATION_STACK_DEPTH = 64;
+
+export const NAVIGATION_PROVIDERS = ["expo-router", "react-navigation"] as const;
+export type NavigationProvider = (typeof NAVIGATION_PROVIDERS)[number];
+
+export const NAVIGATION_NODE_KINDS = ["navigator", "screen"] as const;
+export type NavigationNodeKind = (typeof NAVIGATION_NODE_KINDS)[number];
+
+export const NAVIGATION_NAVIGATOR_TYPES = ["root", "stack", "tabs", "drawer", "other"] as const;
+export type NavigationNavigatorType = (typeof NAVIGATION_NAVIGATOR_TYPES)[number];
+
+export const NAVIGATION_ACTION_KINDS = ["initial", "route_change", "back"] as const;
+export type NavigationActionKind = (typeof NAVIGATION_ACTION_KINDS)[number];
+
 export const REJECTION_CODES = [
   "unauthorized",
   "unsupported_protocol",
@@ -452,6 +473,50 @@ export interface QueryResponsePayload {
   changed?: boolean;
 }
 
+export interface NavigationIntegrationPayload {
+  provider: NavigationProvider;
+  hierarchy: boolean;
+  stack: boolean;
+  tabs: boolean;
+  params: boolean;
+}
+
+export interface NavigationNodePayload {
+  nodeId: string;
+  parentId?: string;
+  kind: NavigationNodeKind;
+  navigatorType?: NavigationNavigatorType;
+  name: string;
+  path?: string;
+  depth: number;
+  active: boolean;
+  stackIndex?: number;
+  tabIndex?: number;
+  params?: JsonValue;
+  paramsTruncated: boolean;
+}
+
+export interface NavigationStatePayload {
+  stateRevision: number;
+  currentRouteId: string;
+  previousRouteId?: string;
+  capturedAtMs: number;
+  routesTruncated: boolean;
+  nodes: NavigationNodePayload[];
+}
+
+export interface NavigationActionPayload {
+  actionId: string;
+  kind: NavigationActionKind;
+  fromLabel?: string;
+  fromPath?: string;
+  toLabel: string;
+  toPath?: string;
+  toRouteId: string;
+  stackDepth?: number;
+  timestampMs: number;
+}
+
 export type Event =
   | {
       id: string;
@@ -530,6 +595,24 @@ export type Event =
       type: "query.removed";
       timestamp: number;
       payload: QueryRemovedPayload;
+    }
+  | {
+      id: string;
+      type: "navigation.integration";
+      timestamp: number;
+      payload: NavigationIntegrationPayload;
+    }
+  | {
+      id: string;
+      type: "navigation.state";
+      timestamp: number;
+      payload: NavigationStatePayload;
+    }
+  | {
+      id: string;
+      type: "navigation.action";
+      timestamp: number;
+      payload: NavigationActionPayload;
     };
 
 export interface EventBatchPayload {
@@ -2129,6 +2212,224 @@ function validateQueryRequestPayload(value: unknown): asserts value is QueryRequ
   }
 }
 
+function isNavigationProvider(value: unknown): value is NavigationProvider {
+  return typeof value === "string" && (NAVIGATION_PROVIDERS as readonly string[]).includes(value);
+}
+
+function isNavigationNodeKind(value: unknown): value is NavigationNodeKind {
+  return typeof value === "string" && (NAVIGATION_NODE_KINDS as readonly string[]).includes(value);
+}
+
+function isNavigationNavigatorType(value: unknown): value is NavigationNavigatorType {
+  return (
+    typeof value === "string" && (NAVIGATION_NAVIGATOR_TYPES as readonly string[]).includes(value)
+  );
+}
+
+function isNavigationActionKind(value: unknown): value is NavigationActionKind {
+  return (
+    typeof value === "string" && (NAVIGATION_ACTION_KINDS as readonly string[]).includes(value)
+  );
+}
+
+function isNavigationText(value: unknown, maxChars: number): value is string {
+  return isBoundedString(value, 1, maxChars) && !hasControlCharacter(value);
+}
+
+function validateNavigationParams(value: unknown, context: string): void {
+  validateQueryJsonValue(
+    value,
+    0,
+    MAX_NAVIGATION_PARAM_STRING_CHARS,
+    MAX_NAVIGATION_PARAM_ITEMS,
+    context,
+  );
+}
+
+function validateNavigationIntegrationPayload(
+  value: unknown,
+): asserts value is NavigationIntegrationPayload {
+  const record = requireRecord(value, "navigation.integration payload");
+  assertExactKeys(
+    record,
+    ["provider", "hierarchy", "stack", "tabs", "params"],
+    [],
+    "navigation.integration payload",
+  );
+  if (
+    !isNavigationProvider(record.provider) ||
+    typeof record.hierarchy !== "boolean" ||
+    typeof record.stack !== "boolean" ||
+    typeof record.tabs !== "boolean" ||
+    typeof record.params !== "boolean"
+  ) {
+    malformed("navigation.integration payload is invalid.");
+  }
+}
+
+const NAVIGATION_NODE_REQUIRED = [
+  "nodeId",
+  "kind",
+  "name",
+  "depth",
+  "active",
+  "paramsTruncated",
+] as const;
+const NAVIGATION_NODE_OPTIONAL = [
+  "parentId",
+  "navigatorType",
+  "path",
+  "stackIndex",
+  "tabIndex",
+  "params",
+] as const;
+
+function validateNavigationNodeShape(record: UnknownRecord, context: string): void {
+  if (!isId(record.nodeId)) {
+    malformed(`${context} nodeId is invalid.`);
+  }
+  if (record.parentId !== undefined && !isId(record.parentId)) {
+    malformed(`${context} parentId is invalid.`);
+  }
+  if (!isNavigationNodeKind(record.kind)) {
+    malformed(`${context} kind is invalid.`);
+  }
+  if (record.kind === "navigator") {
+    if (!isNavigationNavigatorType(record.navigatorType)) {
+      malformed(`${context} navigatorType is invalid.`);
+    }
+  } else if (record.navigatorType !== undefined) {
+    malformed(`${context} screen must not include navigatorType.`);
+  }
+  if (!isNavigationText(record.name, MAX_NAVIGATION_NAME_CHARS)) {
+    malformed(`${context} name is invalid.`);
+  }
+  if (record.path !== undefined && !isNavigationText(record.path, MAX_NAVIGATION_PATH_CHARS)) {
+    malformed(`${context} path is invalid.`);
+  }
+  if (!isIntegerInRange(record.depth, 0, MAX_NAVIGATION_DEPTH)) {
+    malformed(`${context} depth is invalid.`);
+  }
+  if (typeof record.active !== "boolean" || typeof record.paramsTruncated !== "boolean") {
+    malformed(`${context} flags are invalid.`);
+  }
+  for (const field of ["stackIndex", "tabIndex"] as const) {
+    if (record[field] !== undefined && !isIntegerInRange(record[field], 0, 1000)) {
+      malformed(`${context} ${field} is invalid.`);
+    }
+  }
+  if (record.params !== undefined) {
+    validateNavigationParams(record.params, `${context} params`);
+  }
+}
+
+function validateNavigationStatePayload(value: unknown): asserts value is NavigationStatePayload {
+  const record = requireRecord(value, "navigation.state payload");
+  assertExactKeys(
+    record,
+    ["stateRevision", "currentRouteId", "capturedAtMs", "routesTruncated", "nodes"],
+    ["previousRouteId"],
+    "navigation.state payload",
+  );
+  if (
+    !isIntegerInRange(record.stateRevision, 1, MAX_SAFE_INTEGER) ||
+    !isId(record.currentRouteId) ||
+    (record.previousRouteId !== undefined && !isId(record.previousRouteId)) ||
+    !isTimestamp(record.capturedAtMs) ||
+    typeof record.routesTruncated !== "boolean" ||
+    !Array.isArray(record.nodes) ||
+    record.nodes.length < 1 ||
+    record.nodes.length > MAX_NAVIGATION_NODES
+  ) {
+    malformed("navigation.state payload is invalid.");
+  }
+  const nodes = new Map<string, UnknownRecord>();
+  for (const candidate of record.nodes) {
+    const node = requireRecord(candidate, "navigation.state node");
+    assertExactKeys(
+      node,
+      NAVIGATION_NODE_REQUIRED,
+      NAVIGATION_NODE_OPTIONAL,
+      "navigation.state node",
+    );
+    if (nodes.has(node.nodeId as string)) {
+      malformed("navigation.state nodeId must be unique.");
+    }
+    validateNavigationNodeShape(node, "navigation.state node");
+    nodes.set(node.nodeId as string, node);
+  }
+  for (const node of nodes.values()) {
+    if (node.parentId === undefined) {
+      if (node.depth !== 0) {
+        malformed("navigation.state root nodes must have depth 0.");
+      }
+      continue;
+    }
+    const parent = nodes.get(node.parentId as string);
+    if (!parent || node.parentId === node.nodeId) {
+      malformed("navigation.state node parentId is invalid.");
+    }
+    if ((node.depth as number) !== (parent.depth as number) + 1) {
+      malformed("navigation.state node depth must follow its parent.");
+    }
+  }
+  const current = nodes.get(record.currentRouteId as string);
+  if (!current || current.kind !== "screen" || current.active !== true) {
+    malformed("navigation.state currentRouteId is invalid.");
+  }
+  if (
+    record.previousRouteId !== undefined &&
+    (!nodes.has(record.previousRouteId as string) ||
+      record.previousRouteId === record.currentRouteId)
+  ) {
+    malformed("navigation.state previousRouteId is invalid.");
+  }
+}
+
+function validateNavigationActionPayload(value: unknown): asserts value is NavigationActionPayload {
+  const record = requireRecord(value, "navigation.action payload");
+  assertExactKeys(
+    record,
+    ["actionId", "kind", "toLabel", "toRouteId", "timestampMs"],
+    ["fromLabel", "fromPath", "toPath", "stackDepth"],
+    "navigation.action payload",
+  );
+  if (
+    !isId(record.actionId) ||
+    !isNavigationActionKind(record.kind) ||
+    !isNavigationText(record.toLabel, MAX_NAVIGATION_LABEL_CHARS) ||
+    !isId(record.toRouteId) ||
+    !isTimestamp(record.timestampMs)
+  ) {
+    malformed("navigation.action payload is invalid.");
+  }
+  for (const field of ["fromLabel", "toLabel"] as const) {
+    const candidate = record[field];
+    if (candidate !== undefined && !isNavigationText(candidate, MAX_NAVIGATION_LABEL_CHARS)) {
+      malformed(`navigation.action ${field} is invalid.`);
+    }
+  }
+  for (const field of ["fromPath", "toPath"] as const) {
+    const candidate = record[field];
+    if (candidate !== undefined && !isNavigationText(candidate, MAX_NAVIGATION_PATH_CHARS)) {
+      malformed(`navigation.action ${field} is invalid.`);
+    }
+  }
+  if (
+    record.stackDepth !== undefined &&
+    !isIntegerInRange(record.stackDepth, 0, MAX_NAVIGATION_STACK_DEPTH)
+  ) {
+    malformed("navigation.action stackDepth is invalid.");
+  }
+  if (record.kind === "initial") {
+    if (record.fromLabel !== undefined || record.fromPath !== undefined) {
+      malformed("navigation.action initial must not include previous route fields.");
+    }
+  } else if (record.fromLabel === undefined) {
+    malformed("navigation.action transition requires fromLabel.");
+  }
+}
+
 function validateQueryResponsePayload(value: unknown): asserts value is QueryResponsePayload {
   const record = requireRecord(value, "control.query_response payload");
   if (
@@ -2270,6 +2571,12 @@ function validateEvent(value: unknown): asserts value is Event {
     validateMutationMetadataPayload(record.payload);
   } else if (record.type === "query.removed") {
     validateQueryRemovedPayload(record.payload);
+  } else if (record.type === "navigation.integration") {
+    validateNavigationIntegrationPayload(record.payload);
+  } else if (record.type === "navigation.state") {
+    validateNavigationStatePayload(record.payload);
+  } else if (record.type === "navigation.action") {
+    validateNavigationActionPayload(record.payload);
   } else {
     malformed("Unknown event type.");
   }

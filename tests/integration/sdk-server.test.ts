@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ReactoCrownError, createReactoCrown } from "../../packages/react-native/src/index";
 import { QueryClient } from "@tanstack/react-query";
 import { createReactQueryExtension } from "../../packages/react-query/src/index";
+import { createReactNavigationExtension } from "../../packages/navigation/src/index";
 import { createZustandStateExtension } from "../../packages/zustand/src/index";
 import { createStorageExtension, type StorageProviderAdapter } from "../../packages/core/src/index";
 
@@ -25,12 +26,14 @@ interface ServerHarness {
   stateLines: string[];
   storageLines: string[];
   queryLines: string[];
+  navigationLines: string[];
   waitForLog(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForDevice(predicate: (line: string) => boolean, timeoutMs?: number): Promise<string>;
   waitForNetwork(timeoutMs?: number): Promise<string>;
   waitForStateCount(count: number, timeoutMs?: number): Promise<void>;
   waitForStorageCount(count: number, timeoutMs?: number): Promise<void>;
   waitForQueryCount(count: number, timeoutMs?: number): Promise<void>;
+  waitForNavigationCount(count: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -59,6 +62,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     const stateLines: string[] = [];
     const storageLines: string[] = [];
     const queryLines: string[] = [];
+    const navigationLines: string[] = [];
     const stateWaiters: Array<{
       count: number;
       resolve: () => void;
@@ -72,6 +76,12 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       timer: ReturnType<typeof setTimeout>;
     }> = [];
     const queryWaiters: Array<{
+      count: number;
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    const navigationWaiters: Array<{
       count: number;
       resolve: () => void;
       reject: (error: Error) => void;
@@ -103,6 +113,16 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
         if (queryLines.length >= waiter.count) {
           clearTimeout(waiter.timer);
           queryWaiters.splice(index, 1);
+          waiter.resolve();
+        }
+      }
+    };
+    const notifyNavigationWaiters = () => {
+      for (let index = navigationWaiters.length - 1; index >= 0; index -= 1) {
+        const waiter = navigationWaiters[index]!;
+        if (navigationLines.length >= waiter.count) {
+          clearTimeout(waiter.timer);
+          navigationWaiters.splice(index, 1);
           waiter.resolve();
         }
       }
@@ -154,6 +174,9 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
       } else if (line === "QUERY") {
         queryLines.push(line);
         notifyQueryWaiters();
+      } else if (line === "NAVIGATION") {
+        navigationLines.push(line);
+        notifyNavigationWaiters();
       } else if (line.startsWith("READY ") && !harness) {
         try {
           const ready = JSON.parse(line.slice(6)) as ReadyInfo;
@@ -198,6 +221,7 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
             stateLines,
             storageLines,
             queryLines,
+            navigationLines,
             waitForLog: (predicate, timeoutMs) => wait(logLines, logWaiters, predicate, timeoutMs),
             waitForDevice: (predicate, timeoutMs) =>
               wait(deviceLines, deviceWaiters, predicate, timeoutMs),
@@ -292,6 +316,30 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
                   }, timeoutMs),
                 };
                 queryWaiters.push(waiter);
+              });
+            },
+            waitForNavigationCount: (count, timeoutMs = 5000) => {
+              if (navigationLines.length >= count) {
+                return Promise.resolve();
+              }
+              return new Promise<void>((resolveNavigation, rejectNavigation) => {
+                const waiter = {
+                  count,
+                  resolve: resolveNavigation,
+                  reject: rejectNavigation,
+                  timer: setTimeout(() => {
+                    const index = navigationWaiters.indexOf(waiter);
+                    if (index >= 0) {
+                      navigationWaiters.splice(index, 1);
+                    }
+                    rejectNavigation(
+                      new Error(
+                        `Timed out waiting for ${count} navigation event line(s); saw ${navigationLines.length}.`,
+                      ),
+                    );
+                  }, timeoutMs),
+                };
+                navigationWaiters.push(waiter);
               });
             },
             stop: () =>
@@ -714,6 +762,95 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       unregister();
       client.disconnect();
       queryClient.clear();
+    }
+  });
+
+  it("registers the real navigation extension and publishes redacted route snapshots over a real socket", async () => {
+    let rootState: Record<string, unknown> = {
+      type: "stack",
+      index: 1,
+      routes: [
+        { key: "home", name: "Home" },
+        {
+          key: "detail",
+          name: "Detail",
+          path: "/detail/7",
+          params: {
+            id: "7",
+            password: "integration-navigation-password",
+            note: "integration-navigation-secret",
+          },
+        },
+      ],
+    };
+    const listeners = new Set<() => void>();
+    const navigationRef = {
+      isReady: () => true,
+      getRootState: () => rootState,
+      addListener: (_event: "state", callback: () => void) => {
+        listeners.add(callback);
+        return () => {
+          listeners.delete(callback);
+        };
+      },
+    };
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: {
+        deviceName: "Navigation Integration Pixel",
+        appName: "Navigation Integration App",
+        platform: "android",
+      },
+      capabilities: ["logs"],
+      consoleCapture: false,
+      networkCapture: false,
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    const baseline = server.navigationLines.length;
+    const extension = createReactNavigationExtension({
+      navigationRef,
+      redaction: {
+        fields: ["customerEmail"],
+        secrets: ["integration-navigation-secret"],
+      },
+    });
+    const unregister = client.use(extension);
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      const sessionId = client.status.sessionId!;
+      const deviceLine = await server.waitForDevice(
+        (line) =>
+          JSON.parse(line).sessionId === sessionId &&
+          JSON.parse(line).capabilities.includes("navigation"),
+      );
+      expect(JSON.parse(deviceLine).capabilities).toEqual(["logs", "navigation"]);
+      await server.waitForNavigationCount(baseline + 1);
+
+      // Navigate back, then forward; listener teardown removes callbacks.
+      rootState = {
+        type: "stack",
+        index: 0,
+        routes: [
+          { key: "home", name: "Home", params: { tab: "home" } },
+          (rootState.routes as Array<Record<string, unknown>>)[1]!,
+        ],
+      };
+      for (const listener of [...listeners]) {
+        listener();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await client.flush();
+      await server.waitForNavigationCount(baseline + 2);
+      expect(listeners.size).toBe(1);
+      expect(server.logLines.join("\n")).not.toContain("integration-navigation-password");
+      expect(server.logLines.join("\n")).not.toContain("integration-navigation-secret");
+    } finally {
+      unregister();
+      expect(listeners.size).toBe(0);
+      client.disconnect();
     }
   });
 

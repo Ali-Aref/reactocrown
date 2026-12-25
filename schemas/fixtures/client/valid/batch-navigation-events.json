@@ -1,0 +1,143 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-navigation-1",
+  "timestamp": 1766500001000,
+  "payload": {
+    "seq": 1,
+    "dropped": 0,
+    "events": [
+      {
+        "id": "evt-navigation-integration-1",
+        "type": "navigation.integration",
+        "timestamp": 1766500001000,
+        "payload": {
+          "provider": "expo-router",
+          "hierarchy": true,
+          "stack": true,
+          "tabs": true,
+          "params": true
+        }
+      },
+      {
+        "id": "evt-navigation-state-1",
+        "type": "navigation.state",
+        "timestamp": 1766500001000,
+        "payload": {
+          "stateRevision": 3,
+          "currentRouteId": "n_task_detail",
+          "previousRouteId": "n_tasks_tab",
+          "capturedAtMs": 1766500001000,
+          "routesTruncated": false,
+          "nodes": [
+            {
+              "nodeId": "n_root",
+              "kind": "navigator",
+              "navigatorType": "root",
+              "name": "Root",
+              "depth": 0,
+              "active": true,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_tabs_layout",
+              "parentId": "n_root",
+              "kind": "screen",
+              "name": "(tabs)",
+              "path": "/",
+              "depth": 1,
+              "active": true,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_tabs",
+              "parentId": "n_tabs_layout",
+              "kind": "navigator",
+              "navigatorType": "tabs",
+              "name": "Tabs",
+              "depth": 2,
+              "active": true,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_home_tab",
+              "parentId": "n_tabs",
+              "kind": "screen",
+              "name": "index",
+              "path": "/",
+              "depth": 3,
+              "active": false,
+              "stackIndex": 0,
+              "tabIndex": 0,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_tasks_tab",
+              "parentId": "n_tabs",
+              "kind": "screen",
+              "name": "tasks",
+              "path": "/tasks",
+              "depth": 3,
+              "active": true,
+              "tabIndex": 1,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_tasks_stack",
+              "parentId": "n_tasks_tab",
+              "kind": "navigator",
+              "navigatorType": "stack",
+              "name": "tasks stack",
+              "depth": 4,
+              "active": true,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_tasks_index",
+              "parentId": "n_tasks_stack",
+              "kind": "screen",
+              "name": "index",
+              "path": "/tasks",
+              "depth": 5,
+              "active": false,
+              "stackIndex": 0,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "n_task_detail",
+              "parentId": "n_tasks_stack",
+              "kind": "screen",
+              "name": "task/[id]",
+              "path": "/tasks/42",
+              "depth": 5,
+              "active": true,
+              "stackIndex": 1,
+              "params": {
+                "id": "42",
+                "token": "[redacted]",
+                "tab": "details"
+              },
+              "paramsTruncated": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "evt-navigation-action-1",
+        "type": "navigation.action",
+        "timestamp": 1766500001000,
+        "payload": {
+          "actionId": "nav_action_1",
+          "kind": "route_change",
+          "fromLabel": "tasks",
+          "fromPath": "/tasks",
+          "toLabel": "task/[id]",
+          "toPath": "/tasks/42",
+          "toRouteId": "n_task_detail",
+          "stackDepth": 2,
+          "timestampMs": 1766500001000
+        }
+      }
+    ]
+  }
+}

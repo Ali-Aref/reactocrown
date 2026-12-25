@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad-nav-7",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-bad-nav-action",
+        "type": "navigation.action",
+        "timestamp": 1766500000000,
+        "payload": {
+          "actionId": "nav_action_bad_1",
+          "kind": "initial",
+          "fromLabel": "Home",
+          "toLabel": "Home",
+          "toRouteId": "n_1",
+          "timestampMs": 1766500000000
+        }
+      }
+    ]
+  }
+}

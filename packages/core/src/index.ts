@@ -56,6 +56,18 @@ export {
   MAX_QUERY_RESPONSE_VALUE_BYTES,
   type QueryBoundsConfig,
 } from "./queries";
+export {
+  buildNavigationRedactor,
+  resolveNavigationBounds,
+  sanitizeNavigationActionPayload,
+  sanitizeNavigationIntegrationPayload,
+  sanitizeNavigationNodePayload,
+  sanitizeNavigationPath,
+  sanitizeNavigationStatePayload,
+  sanitizeNavigationText,
+  type NavigationBoundsConfig,
+  type ResolvedNavigationBounds,
+} from "./navigation";
 export { EXTENSION_ACTION_TYPES } from "./types";
 export type {
   BatchConfig,

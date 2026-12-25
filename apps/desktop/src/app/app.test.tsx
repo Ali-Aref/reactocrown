@@ -155,6 +155,22 @@ describe("ReactoCrown app integration", () => {
     );
   });
 
+  it("opens the complete Navigation inspector route with the fictional demo fixture", async () => {
+    const user = userEvent.setup();
+    await renderDemoApp();
+    const sidebar = screen.getByRole("complementary", { name: "Primary navigation" });
+    await user.click(within(sidebar).getByRole("link", { name: /^Navigation/ }));
+    await screen.findByRole("heading", { name: "Navigation", level: 1 });
+    expect(screen.getByTestId("navigation-tree")).toBeInTheDocument();
+    expect(screen.getAllByText(/Demo fixture/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/fictional Expo Router hierarchy/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/not-yet-implemented/i)).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: /^Navigation/ })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   it("opens the device dialog and switches workspaces without losing the persisted workspace", async () => {
     const user = userEvent.setup();
     await renderDemoApp();

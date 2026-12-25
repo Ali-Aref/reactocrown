@@ -30,6 +30,11 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   `@reactocrown/react-query`, bounded query/mutation metadata, lazy bounded
   details and redaction, allowlisted refetch/invalidate/reset/remove actions,
   SQLite migration 6, Tauri commands and the Queries UI/playground lab.
+- [Navigation inspector](architecture/navigation-inspector.md) —
+  `@reactocrown/navigation`, explicit Expo Router hook bridge and React
+  Navigation ref integration, bounded nested route hierarchy/redacted params,
+  navigation-only observed history, SQLite migration 7, Tauri commands and the
+  Navigation UI/playground routes/fixture.
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -58,6 +63,10 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   lazy paginated inspection, confirmed mutations and storage persistence.
 - [Sprint 08](sprints/sprint-08.md) — TanStack Query inspector, `@reactocrown/react-query`,
   bounded cache metadata/details, allowlisted cache actions and playground lab.
+- [Sprint 09](sprints/sprint-09.md) — Navigation inspector,
+  `@reactocrown/navigation`, Expo Router bridge + React Navigation ref
+  integration, bounded route hierarchy/params/history, SQLite migration 7 and
+  nested playground routes/RN fixture.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

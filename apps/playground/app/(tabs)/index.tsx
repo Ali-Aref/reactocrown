@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useRouter } from "expo-router";
 import type { ReactoCrownClient, ReactoCrownStatus } from "@reactocrown/react-native";
 import {
   DEFAULT_SERVER_URL,
@@ -21,13 +22,13 @@ import {
   isDevelopmentBuild,
   isEntryGuarded,
   type PlaygroundDeviceProfile,
-} from "./src/crown";
+} from "../../src/crown";
 import {
   burstCartSequence,
   createPlaygroundStateExtension,
   useCartStore,
   useProfileStore,
-} from "./src/stores";
+} from "../../src/stores";
 import {
   createPlaygroundQueryExtension,
   disposePlaygroundQueryObservers,
@@ -39,31 +40,18 @@ import {
   runStaleQuery,
   runSuccessfulMutation,
   runSuccessfulQuery,
-} from "./src/queries";
+} from "../../src/queries";
 import {
   addPlaygroundStorageExtraKey,
   createPlaygroundStorageExtension,
   rotatePlaygroundStorageSecrets,
   seedPlaygroundStorage,
   updatePlaygroundStorageValues,
-} from "./src/storage";
+} from "../../src/storage";
+import { usePlaygroundNavigation, type PlaygroundNavigationSource } from "../../src/navigation";
+import { C as THEME_C } from "../../src/theme";
 
-const C = {
-  bg: "#0C1219",
-  sidebar: "#101821",
-  surface: "#131E28",
-  elevated: "#192630",
-  border: "#293B45",
-  borderStrong: "#3B505B",
-  primary: "#38DFC0",
-  primaryMuted: "#173B36",
-  text: "#E2ECF2",
-  secondary: "#A6BAC8",
-  muted: "#788D9C",
-  error: "#F87171",
-  warning: "#F4C56A",
-  info: "#60A5FA",
-} as const;
+const C = THEME_C;
 
 function statusTone(state: ReactoCrownStatus["state"] | "disabled"): {
   label: string;
@@ -134,8 +122,10 @@ function ReleaseDisabledScreen() {
   );
 }
 
-export default function App() {
+export default function SetupScreen() {
   const devBuild = isDevelopmentBuild();
+  const router = useRouter();
+  const { rotateExtension } = usePlaygroundNavigation();
   const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER_URL);
   const [token, setToken] = useState("");
   const [showToken, setShowToken] = useState(false);
@@ -146,6 +136,8 @@ export default function App() {
   const [captureBodies, setCaptureBodies] = useState(false);
   const [storageMutations, setStorageMutations] = useState(false);
   const [queryActions, setQueryActions] = useState(false);
+  const [navigationSource, setNavigationSource] =
+    useState<PlaygroundNavigationSource>("expo-router");
   const [deviceProfile, setDeviceProfile] = useState<PlaygroundDeviceProfile>("a");
   const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
   const [networkMessage, setNetworkMessage] = useState<string | null>(null);
@@ -158,6 +150,7 @@ export default function App() {
   const stateTeardownRef = useRef<(() => void) | null>(null);
   const storageTeardownRef = useRef<(() => void) | null>(null);
   const queryTeardownRef = useRef<(() => void) | null>(null);
+  const navigationTeardownRef = useRef<(() => void) | null>(null);
   const burstCancelRef = useRef(false);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const labSequenceRef = useRef(0);
@@ -191,6 +184,12 @@ export default function App() {
         // Extension teardown already isolates failures; keep unmount safe.
       }
       queryTeardownRef.current = null;
+      try {
+        navigationTeardownRef.current?.();
+      } catch {
+        // Extension teardown already isolates failures; keep unmount safe.
+      }
+      navigationTeardownRef.current = null;
       disposePlaygroundQueryObservers();
       resetPlaygroundQueries();
       clientRef.current?.disconnect();
@@ -244,6 +243,12 @@ export default function App() {
         // Isolated teardown of the previous client's extension.
       }
       queryTeardownRef.current = null;
+      try {
+        navigationTeardownRef.current?.();
+      } catch {
+        // Isolated teardown of the previous client's extension.
+      }
+      navigationTeardownRef.current = null;
       const client = configureClient({
         url: serverUrl,
         token: trimmedToken,
@@ -259,6 +264,8 @@ export default function App() {
       queryTeardownRef.current = client.use(
         createPlaygroundQueryExtension({ actionsEnabled: queryActions }),
       );
+      const navigationExtension = rotateExtension(navigationSource);
+      navigationTeardownRef.current = client.use(navigationExtension);
       unsubscribeRef.current?.();
       clientRef.current = client;
       setConfigured(true);
@@ -1574,15 +1581,126 @@ export default function App() {
         </View>
 
         <View style={styles.card}>
+          <View style={styles.cardHeader}>
+            <Text style={styles.cardTitle}>Navigation lab · Sprint 09</Text>
+            <Badge
+              label={navigationSource === "expo-router" ? "EXPO ROUTER" : "RN FIXTURE"}
+              color={C.info}
+              background="#17263A"
+            />
+          </View>
+          <Text style={styles.bodyText}>
+            This playground uses nested Expo Router layouts: a root Stack, bottom Tabs, and a nested
+            Tasks Stack with a dynamic <Text style={styles.inlineCode}>tasks/[id]</Text> route.
+            Register <Text style={styles.inlineCode}>@reactocrown/navigation</Text> and inspect
+            routes, hierarchy, params and navigation-only history in ReactoCrown.
+          </Text>
+          <Pressable
+            testID="navigation-source-toggle"
+            accessibilityRole="switch"
+            accessibilityState={{ checked: navigationSource === "react-navigation" }}
+            accessibilityLabel="Choose navigation source for next connect"
+            onPress={() =>
+              setNavigationSource((current) =>
+                current === "expo-router" ? "react-navigation" : "expo-router",
+              )
+            }
+            disabled={isConnected || isBusy}
+            style={({ pressed }) => [
+              styles.toggleRow,
+              navigationSource === "react-navigation" && styles.toggleRowActive,
+              (isConnected || isBusy) && styles.disabledButton,
+              pressed && styles.pressedButton,
+            ]}
+          >
+            <View style={styles.toggleText}>
+              <Text style={styles.toggleTitle}>Navigation source (next connect)</Text>
+              <Text style={styles.helperText}>
+                Expo Router uses useRootNavigationState() and usePathname(). The RN fixture uses
+                real React Navigation tabs + native stack via an explicit container ref. Only one
+                source is registered per connection; both are read-only in ReactoCrown.
+              </Text>
+            </View>
+            <Badge
+              label={navigationSource === "expo-router" ? "EXPO" : "RN FIXTURE"}
+              color={navigationSource === "expo-router" ? C.primary : C.info}
+              background={navigationSource === "expo-router" ? C.primaryMuted : "#17263A"}
+            />
+          </Pressable>
+          <View style={styles.buttonGrid}>
+            <Pressable
+              testID="nav-open-tasks-button"
+              accessibilityRole="button"
+              onPress={() => router.push("/tasks")}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Open Tasks tab</Text>
+            </Pressable>
+            <Pressable
+              testID="nav-open-detail-button"
+              accessibilityRole="button"
+              onPress={() =>
+                router.push({
+                  pathname: "/tasks/[id]",
+                  params: {
+                    id: "demo-42",
+                    token: "synthetic-navigation-token",
+                    password: "synthetic-navigation-password",
+                    customerEmail: "synthetic@example.invalid",
+                    note: "synthetic-navigation-secret",
+                    filter: "open",
+                  },
+                })
+              }
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Push task detail</Text>
+            </Pressable>
+            <Pressable
+              testID="nav-open-rn-fixture-button"
+              accessibilityRole="button"
+              onPress={() => router.push("/fixture")}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>Open RN fixture</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.helperText}>
+            Params include synthetic token/password/customerEmail/note values that must appear only
+            as [redacted] in ReactoCrown; the filter and id stay visible.
+          </Text>
+        </View>
+
+        <View style={styles.card}>
           <Text style={styles.cardTitle}>Device identity</Text>
           <View style={styles.statusGrid}>
             <Row label="Application" value={`${deviceInfo.appName} ${deviceInfo.appVersion}`} />
             <Row label="Device" value={deviceInfo.deviceName} />
             <Row label="Platform" value={`${deviceInfo.platform} · OS ${deviceInfo.osVersion}`} />
-            <Row label="Capabilities" value="logs, network, state, storage, queries" />
+            <Row label="Capabilities" value="logs, network, state, storage, queries, navigation" />
             <Row label="Zustand stores" value="playground-cart · playground-profile" />
             <Row label="Storage providers" value="playground-mmkv · playground-async-storage" />
             <Row label="QueryClient" value="playground-react-query · TanStack Query v5" />
+            <Row
+              label="Navigation"
+              value={
+                navigationSource === "expo-router"
+                  ? "playground-expo-router · Expo Router public hooks"
+                  : "playground-react-navigation-fixture · NavigationContainer ref"
+              }
+            />
             <Row
               label="Instance"
               value={`Instance ${deviceProfile.toUpperCase()} · playground-instance-${deviceProfile}`}
@@ -1619,7 +1737,11 @@ export default function App() {
             {"\n"}
             8. For Queries: start the fixture API, use the Query lab buttons, then open Queries in
             ReactoCrown to inspect query/mutation states and lazy cached details. Toggle test query
-            actions before Connect to exercise confirmed refetch/invalidate/reset/remove.
+            actions before Connect to exercise confirmed refetch/invalidate/reset/remove.{"\n"}
+            9. For Navigation: open the Tasks or RN fixture tab after connecting, push dynamic
+            routes, switch tabs, toggle params and go back; inspect Navigation in ReactoCrown for
+            hierarchy, redacted params and navigation-only history. Choose the navigation source
+            before Connect.
           </Text>
         </View>
 

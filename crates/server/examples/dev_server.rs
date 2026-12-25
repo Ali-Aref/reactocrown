@@ -84,6 +84,9 @@ async fn main() {
                 Ok(CoreEvent::Query) => {
                     println!("QUERY");
                 }
+                Ok(CoreEvent::Navigation) => {
+                    println!("NAVIGATION");
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     println!("LAGGED {skipped}");
                 }

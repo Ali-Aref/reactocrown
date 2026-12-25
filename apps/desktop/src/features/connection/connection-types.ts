@@ -95,6 +95,7 @@ export type LiveUpdate =
   | { kind: "network"; events: number }
   | { kind: "state"; events: number }
   | { kind: "storage"; events: number }
-  | { kind: "queries"; events: number };
+  | { kind: "queries"; events: number }
+  | { kind: "navigation"; events: number };
 
 export const MAX_LIVE_PREVIEW_LOGS = 200;

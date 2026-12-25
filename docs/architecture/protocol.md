@@ -3,10 +3,10 @@
 Status: implemented in Sprint 02, extended additively for network lifecycle
 events in Sprint 04, Zustand state snapshots/diffs plus correlated state
 edit/resync control messages in Sprint 06, storage provider metadata plus
-correlated storage list/get/mutation requests in Sprint 07, and TanStack Query
-metadata plus correlated query resync/detail/action requests in Sprint 08. This
-document is the contract for the first-party Rust server and TypeScript SDK
-packages.
+correlated storage list/get/mutation requests in Sprint 07, TanStack Query
+metadata plus correlated query resync/detail/action requests in Sprint 08, and
+bounded navigation integration/state/action events in Sprint 09. This document
+is the contract for the first-party Rust server and TypeScript SDK packages.
 
 ## Source of truth and drift control
 
@@ -105,12 +105,14 @@ SDK client                                   ReactoCrown embedded server
 - The server sends `capabilities: ["logs"]` in v1. Client-declared capabilities
   are validated against the known list (`logs`, `network`, `state`, `storage`,
   `queries`, `navigation`, `commands`) and bounded to 8 unique entries. v1
-  defines log, device, network lifecycle, state snapshot/update and
-  storage.provider and query metadata events; navigation/commands messages are
-  reserved for later sprints. The SDK adds `network` when `networkCapture` is
-  enabled and adds extension capabilities such as `state`/`storage`/`queries`
-  when an extension declares them; the server rejects state/storage/query
-  events from sessions that did not declare the matching capability.
+  defines log, device, network lifecycle, state snapshot/update, storage.provider,
+  query metadata, navigation integration/state/action and command-reserved
+  messages (commands remain reserved for Sprint 10; no command events or
+  control messages exist yet). The SDK adds `network` when `networkCapture` is
+  enabled and adds extension capabilities such as `state`/`storage`/`queries`/
+  `navigation` when an extension declares them; the server rejects
+  state/storage/query/navigation events from sessions that did not declare the
+  matching capability.
 
 ### Envelope fields
 
@@ -205,6 +207,25 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   `control.query_response` payloads (data/error/variables strings ≤32,768
   chars, containers ≤50 items, depth ≤8). See
   [query-inspector.md](query-inspector.md).
+- `navigation.integration`: `provider` (`expo-router|react-navigation`) and
+  booleans `hierarchy`, `stack`, `tabs`, `params` describing what the captured
+  state reports. `navigation.state`: `stateRevision` (safe integer ≥1),
+  `currentRouteId`, optional `previousRouteId`, `capturedAtMs`,
+  `routesTruncated` and 1–200 `nodes`. Each node is either a `navigator`
+  (`navigatorType`: `root|stack|tabs|drawer|other`, required) or a `screen`
+  (navigatorType forbidden), with unique `nodeId`, optional `parentId`,
+  1–128 printable `name`, optional 1–512 printable `path`, `depth` 0–16
+  following parent depth + 1, `active` (on the active route path), optional
+  `stackIndex`/`tabIndex` 0–1000 only when present in the router state,
+  optional redacted `params` (strings ≤1024 chars, containers ≤32 items/depth 8) and `paramsTruncated`. `currentRouteId` must reference an active screen;
+  `previousRouteId`, when present, must reference another node in the snapshot.
+  `navigation.action`: unique `actionId`, `kind` (`initial|route_change|back`),
+  optional `fromLabel`/`fromPath`, required `toLabel`/`toRouteId`/`timestampMs`,
+  optional `stackDepth` 0–64. `initial` forbids previous-route fields;
+  transition kinds require `fromLabel`. Navigation metadata events require the
+  session's `navigation` capability, are redacted/bounded in the SDK and again
+  in Rust storage, and never include remote navigation actions or fabricated
+  stack metadata. See [navigation-inspector.md](navigation-inspector.md).
 
 Network bodies are `{ "value": <bounded JSON/text>, "bytes"?: integer,
 "truncated"?: boolean }`; omitted reasons are `capture_disabled`, `empty`,
@@ -284,8 +305,9 @@ in [network-capture.md](network-capture.md).
   responses and TanStack Query keys/metadata/lazy details are bounded and
   redacted (sensitive storage/query keys masked to `[redacted]` with explicit
   `masked` flags where applicable) before transmission, then redacted again in
-  Rust storage/export. Navigation and command inspectors arrive in later
-  sprints.
+  Rust storage/export. Navigation route names, paths and params are bounded/
+  redacted before transmission and again in Rust storage; no remote navigation
+  action messages exist. Command inspector messages arrive in Sprint 10.
 - The desktop preferences file still contains only local UI preferences. The
   pairing token is never persisted. Safe serialization bounds depth, object
   keys, array items, string lengths, total bytes, circular references, getters,
@@ -298,10 +320,11 @@ false` as disabled. Disabled clients never construct a transport, open a
   socket, start timers, queue/serialize events, call extension `start()` or
   connect; `connect()` resolves without side effects. `@reactocrown/core`
   checks the guard internally even if an app forgot its own entry guard.
-- The Expo playground also guards initialization in `index.ts` with `__DEV__`.
-  The production-disabled behavior must be re-verified in a release bundle in
-  Sprint 12/13; no claim is made here that tree-shaking removes imports from a
-  release bundle.
+- The Expo playground also guards initialization in `app/_layout.tsx` with
+  `__DEV__` (the Expo Router root layout marks the entry guarded before any
+  screen or SDK hook runs). The production-disabled behavior must be
+  re-verified in a release bundle in Sprint 12/13; no claim is made here that
+  tree-shaking removes imports from a release bundle.
 
 ## Extension surface (first-party foundations)
 

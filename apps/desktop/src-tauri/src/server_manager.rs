@@ -23,7 +23,8 @@ use reactocrown_server::{
 };
 use reactocrown_storage::{
     ClearLogsResult, ClearNetworkResult, LogDetail, LogExportDocument, LogPage, LogQuery,
-    LogSessionSummary, MutationDetailRecord, MutationSummary, NetworkDetail, NetworkExportDocument,
+    LogSessionSummary, MutationDetailRecord, MutationSummary, NavigationHistoryEntry,
+    NavigationIntegrationSummary, NavigationStateRecord, NetworkDetail, NetworkExportDocument,
     NetworkPage, NetworkQuery, NetworkRequestExportDocument, QueryDetailRecord,
     QueryIntegrationSummary, QuerySummary, SessionOverview, StateStoreDetail, StateStoreSummary,
     Storage, StorageExportDocument, StorageHealth, StorageKeyDetail, StorageKeyPage,
@@ -161,6 +162,9 @@ pub enum LiveUpdate {
         events: u64,
     },
     Queries {
+        events: u64,
+    },
+    Navigation {
         events: u64,
     },
 }
@@ -1220,6 +1224,44 @@ impl ServerManager {
         })
     }
 
+    pub async fn get_navigation_integration(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<NavigationIntegrationSummary>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_navigation_integration(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn get_navigation_state(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<NavigationStateRecord>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .get_navigation_state(session_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn list_navigation_history(
+        &self,
+        session_id: &str,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<NavigationHistoryEntry>, String> {
+        validate_session_id(session_id)?;
+        let storage = self.require_storage()?;
+        storage
+            .list_navigation_history(session_id, limit, offset)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
         let storage = self.require_storage()?;
         storage
@@ -1400,6 +1442,7 @@ impl ServerManager {
             let mut pending_state_events: u64 = 0;
             let mut pending_storage_events: u64 = 0;
             let mut pending_query_events: u64 = 0;
+            let mut pending_navigation_events: u64 = 0;
             let mut status_dirty = false;
             let mut last_storage_health = manager.storage_health_snapshot();
             let mut interval = tokio::time::interval(Duration::from_millis(LIVE_FLUSH_INTERVAL_MS));
@@ -1435,6 +1478,11 @@ impl ServerManager {
                             Ok(reactocrown_core::CoreEvent::Query) => {
                                 pending_query_events =
                                     pending_query_events.saturating_add(1).min(1_000_000);
+                                status_dirty = true;
+                            }
+                            Ok(reactocrown_core::CoreEvent::Navigation) => {
+                                pending_navigation_events =
+                                    pending_navigation_events.saturating_add(1).min(1_000_000);
                                 status_dirty = true;
                             }
                             Ok(reactocrown_core::CoreEvent::DeviceUpdated(_)) => {
@@ -1495,6 +1543,13 @@ impl ServerManager {
                             let events = pending_query_events;
                             pending_query_events = 0;
                             if channel.send(LiveUpdate::Queries { events }).is_err() {
+                                break;
+                            }
+                        }
+                        if pending_navigation_events > 0 {
+                            let events = pending_navigation_events;
+                            pending_navigation_events = 0;
+                            if channel.send(LiveUpdate::Navigation { events }).is_err() {
                                 break;
                             }
                         }
@@ -1826,6 +1881,34 @@ pub async fn perform_query_action(
 ) -> Result<QueryActionResult, String> {
     manager
         .perform_query_action(&session_id, &query_id, &action)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_navigation_integration(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<NavigationIntegrationSummary>, String> {
+    manager.get_navigation_integration(&session_id).await
+}
+
+#[tauri::command]
+pub async fn get_navigation_state(
+    session_id: String,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Option<NavigationStateRecord>, String> {
+    manager.get_navigation_state(&session_id).await
+}
+
+#[tauri::command]
+pub async fn list_navigation_history(
+    session_id: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<NavigationHistoryEntry>, String> {
+    manager
+        .list_navigation_history(&session_id, limit, offset)
         .await
 }
 

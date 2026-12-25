@@ -139,12 +139,15 @@ describe("connection store desktop bridge", () => {
     mocks.onUpdate!({ kind: "state", events: 1 });
     mocks.onUpdate!({ kind: "storage", events: 2 });
     mocks.onUpdate!({ kind: "queries", events: 3 });
+    mocks.onUpdate!({ kind: "navigation", events: 4 });
     expect(useConnectionStore.getState().receivedStateEvents).toBe(1);
     expect(useConnectionStore.getState().liveStateRevision).toBe(1);
     expect(useConnectionStore.getState().receivedStorageEvents).toBe(2);
     expect(useConnectionStore.getState().liveStorageRevision).toBe(1);
     expect(useConnectionStore.getState().receivedQueryEvents).toBe(3);
     expect(useConnectionStore.getState().liveQueryRevision).toBe(1);
+    expect(useConnectionStore.getState().receivedNavigationEvents).toBe(4);
+    expect(useConnectionStore.getState().liveNavigationRevision).toBe(1);
   });
 
   it("stays preview-only without a desktop backend", async () => {

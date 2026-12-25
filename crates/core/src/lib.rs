@@ -12,19 +12,20 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reactocrown_protocol::{
-    Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel, RejectionCode,
-    StateChangeKind, MAX_CONNECTIONS,
+    Capability, ClientMetadata, Event, EventBatchPayload, LogEntryPayload, LogLevel,
+    NavigationNavigatorType, NavigationNodeKind, RejectionCode, StateChangeKind, MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
-    sanitize_captured_log, sanitize_captured_network_cancel, sanitize_captured_network_complete,
-    sanitize_captured_network_failure, sanitize_captured_network_start,
-    sanitize_captured_query_event, sanitize_captured_state_event,
+    sanitize_captured_log, sanitize_captured_navigation_event, sanitize_captured_network_cancel,
+    sanitize_captured_network_complete, sanitize_captured_network_failure,
+    sanitize_captured_network_start, sanitize_captured_query_event, sanitize_captured_state_event,
     sanitize_captured_storage_provider, CapturedLog, CapturedMutationMetadata,
-    CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
-    CapturedNetworkStart, CapturedQueryEvent, CapturedQueryIntegration, CapturedQueryMetadata,
-    CapturedQueryRemoved, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
-    CapturedStateUpdate, CapturedStorageProvider, SessionMetadata, Storage, StorageConfig,
-    StorageHealth,
+    CapturedNavigationAction, CapturedNavigationEvent, CapturedNavigationIntegration,
+    CapturedNavigationNode, CapturedNavigationState, CapturedNetworkCancel,
+    CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart,
+    CapturedQueryEvent, CapturedQueryIntegration, CapturedQueryMetadata, CapturedQueryRemoved,
+    CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot, CapturedStateUpdate,
+    CapturedStorageProvider, SessionMetadata, Storage, StorageConfig, StorageHealth,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -157,6 +158,7 @@ pub enum CoreEvent {
     State,
     Storage,
     Query,
+    Navigation,
     DeviceUpdated(DeviceSnapshot),
     StatusChanged,
 }
@@ -650,6 +652,7 @@ impl Core {
         let mut captured_state: Vec<CapturedStateEvent> = Vec::new();
         let mut captured_storage: Vec<CapturedStorageProvider> = Vec::new();
         let mut captured_query: Vec<CapturedQueryEvent> = Vec::new();
+        let mut captured_navigation: Vec<CapturedNavigationEvent> = Vec::new();
         let mut device_updated = false;
 
         for event in payload.events {
@@ -1068,6 +1071,135 @@ impl Core {
                     sanitize_captured_query_event(&mut event, &config, &[&pairing_token]);
                     captured_query.push(event);
                 }
+                Event::NavigationIntegration {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Navigation)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut event =
+                        CapturedNavigationEvent::Integration(CapturedNavigationIntegration {
+                            event_id: id,
+                            session_id: session_id.to_string(),
+                            timestamp_ms: timestamp,
+                            received_at_ms: now,
+                            provider: payload.provider.as_str().to_string(),
+                            hierarchy: payload.hierarchy,
+                            stack: payload.stack,
+                            tabs: payload.tabs,
+                            params: payload.params,
+                        });
+                    let config = StorageConfig::default();
+                    sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
+                    captured_navigation.push(event);
+                }
+                Event::NavigationState {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Navigation)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let nodes = payload
+                        .nodes
+                        .into_iter()
+                        .map(|node| CapturedNavigationNode {
+                            node_id: node.node_id,
+                            parent_id: node.parent_id,
+                            kind: match node.kind {
+                                NavigationNodeKind::Navigator => "navigator".to_string(),
+                                NavigationNodeKind::Screen => "screen".to_string(),
+                            },
+                            navigator_type: node.navigator_type.map(|value| {
+                                match value {
+                                    NavigationNavigatorType::Root => "root",
+                                    NavigationNavigatorType::Stack => "stack",
+                                    NavigationNavigatorType::Tabs => "tabs",
+                                    NavigationNavigatorType::Drawer => "drawer",
+                                    NavigationNavigatorType::Other => "other",
+                                }
+                                .to_string()
+                            }),
+                            name: node.name,
+                            path: node.path,
+                            depth: node.depth,
+                            active: node.active,
+                            stack_index: node.stack_index,
+                            tab_index: node.tab_index,
+                            params: node.params,
+                            params_truncated: node.params_truncated,
+                        })
+                        .collect();
+                    let mut event = CapturedNavigationEvent::State(CapturedNavigationState {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        state_revision: payload.state_revision,
+                        current_route_id: payload.current_route_id,
+                        previous_route_id: payload.previous_route_id,
+                        captured_at_ms: payload.captured_at_ms,
+                        routes_truncated: payload.routes_truncated,
+                        nodes,
+                    });
+                    let config = StorageConfig::default();
+                    sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
+                    captured_navigation.push(event);
+                }
+                Event::NavigationAction {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !state.devices[device_index]
+                        .capabilities
+                        .contains(&Capability::Navigation)
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut event = CapturedNavigationEvent::Action(CapturedNavigationAction {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        action_id: payload.action_id,
+                        kind: payload.kind.as_str().to_string(),
+                        from_label: payload.from_label,
+                        from_path: payload.from_path,
+                        to_label: payload.to_label,
+                        to_path: payload.to_path,
+                        to_route_id: payload.to_route_id,
+                        stack_depth: payload.stack_depth,
+                        action_timestamp_ms: payload.timestamp_ms,
+                    });
+                    let config = StorageConfig::default();
+                    sanitize_captured_navigation_event(&mut event, &config, &[&pairing_token]);
+                    captured_navigation.push(event);
+                }
             }
         }
 
@@ -1091,7 +1223,14 @@ impl Core {
         let has_state = !captured_state.is_empty();
         let has_storage = !captured_storage.is_empty();
         let has_query = !captured_query.is_empty();
-        if !previews.is_empty() || has_network || has_state || has_storage || has_query {
+        let has_navigation = !captured_navigation.is_empty();
+        if !previews.is_empty()
+            || has_network
+            || has_state
+            || has_storage
+            || has_query
+            || has_navigation
+        {
             state.last_event_at_ms = Some(now);
         }
         let updated_device = if device_updated {
@@ -1120,6 +1259,9 @@ impl Core {
             if has_query {
                 storage.insert_query_events(captured_query);
             }
+            if has_navigation {
+                storage.insert_navigation_events(captured_navigation);
+            }
             if dropped > 0 {
                 storage.record_dropped(session_id, dropped);
             }
@@ -1139,6 +1281,9 @@ impl Core {
         }
         if has_query {
             let _ = self.events.send(CoreEvent::Query);
+        }
+        if has_navigation {
+            let _ = self.events.send(CoreEvent::Navigation);
         }
         if let Some(device) = updated_device {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device));
@@ -2322,5 +2467,176 @@ mod tests {
             .await
             .expect("logs-only queries")
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn persists_navigation_metadata_with_capability_redaction_and_events() {
+        use reactocrown_protocol::{
+            NavigationActionKind, NavigationActionPayload, NavigationIntegrationPayload,
+            NavigationNavigatorType, NavigationNodeKind, NavigationNodePayload, NavigationProvider,
+            NavigationStatePayload,
+        };
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage(storage.clone());
+        let token = core.pairing_info().token;
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::Navigation])
+            .expect("register navigation session");
+        let mut core_events = core.subscribe();
+        let events = vec![
+            Event::NavigationIntegration {
+                id: "evt-nav-int".to_string(),
+                timestamp: now_ms(),
+                payload: NavigationIntegrationPayload {
+                    provider: NavigationProvider::ExpoRouter,
+                    hierarchy: true,
+                    stack: true,
+                    tabs: true,
+                    params: true,
+                },
+            },
+            Event::NavigationState {
+                id: "evt-nav-state".to_string(),
+                timestamp: now_ms(),
+                payload: NavigationStatePayload {
+                    state_revision: 1,
+                    current_route_id: "n_detail".to_string(),
+                    previous_route_id: None,
+                    captured_at_ms: now_ms(),
+                    routes_truncated: false,
+                    nodes: vec![
+                        NavigationNodePayload {
+                            node_id: "n_root".to_string(),
+                            parent_id: None,
+                            kind: NavigationNodeKind::Navigator,
+                            navigator_type: Some(NavigationNavigatorType::Stack),
+                            name: "Root".to_string(),
+                            path: None,
+                            depth: 0,
+                            active: true,
+                            stack_index: None,
+                            tab_index: None,
+                            params: None,
+                            params_truncated: false,
+                        },
+                        NavigationNodePayload {
+                            node_id: "n_detail".to_string(),
+                            parent_id: Some("n_root".to_string()),
+                            kind: NavigationNodeKind::Screen,
+                            navigator_type: None,
+                            name: "Task detail".to_string(),
+                            path: Some("/tasks/42".to_string()),
+                            depth: 1,
+                            active: true,
+                            stack_index: Some(0),
+                            tab_index: None,
+                            params: Some(serde_json::json!({
+                                "id": "42",
+                                "password": "raw-navigation-password",
+                                "note": format!("paired with {token}")
+                            })),
+                            params_truncated: false,
+                        },
+                    ],
+                },
+            },
+            Event::NavigationAction {
+                id: "evt-nav-action".to_string(),
+                timestamp: now_ms(),
+                payload: NavigationActionPayload {
+                    action_id: "action_initial".to_string(),
+                    kind: NavigationActionKind::Initial,
+                    from_label: None,
+                    from_path: None,
+                    to_label: "Task detail".to_string(),
+                    to_path: Some("/tasks/42".to_string()),
+                    to_route_id: "n_detail".to_string(),
+                    stack_depth: Some(1),
+                    timestamp_ms: now_ms(),
+                },
+            },
+        ];
+        let outcome = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events,
+                },
+            )
+            .expect("navigation batch accepted");
+        assert_eq!(outcome.accepted, 3);
+        assert_eq!(outcome.rejected, 0);
+        assert_eq!(
+            core_events.try_recv().expect("navigation event"),
+            CoreEvent::Navigation
+        );
+        storage.flush().await.expect("flush navigation");
+        let integration = storage
+            .get_navigation_integration(&session_id)
+            .await
+            .expect("integration")
+            .expect("present");
+        assert_eq!(integration.provider, "expo-router");
+        assert_eq!(integration.captured_nodes, 2);
+        assert_eq!(integration.captured_history, 1);
+        let state = storage
+            .get_navigation_state(&session_id)
+            .await
+            .expect("state")
+            .expect("present");
+        assert_eq!(state.current_route_id, "n_detail");
+        let history = storage
+            .list_navigation_history(&session_id, None, None)
+            .await
+            .expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].kind, "initial");
+        let encoded_state = serde_json::to_string(&state).expect("serialize state");
+        assert!(!encoded_state.contains("raw-navigation-password"));
+        assert!(!encoded_state.contains(&token));
+        assert!(encoded_state.contains("[redacted]"));
+        let encoded_history = serde_json::to_string(&history).expect("serialize history");
+        assert!(!encoded_history.contains(&token));
+
+        // Sessions without the navigation capability are rejected.
+        let (logs_only, _, _) = core
+            .register_session(
+                ClientMetadata {
+                    device_id: Some("navigation-logs-only".to_string()),
+                    ..metadata()
+                },
+                vec![Capability::Logs],
+            )
+            .expect("register logs-only session");
+        let rejected = core
+            .handle_batch(
+                &logs_only,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![Event::NavigationIntegration {
+                        id: "evt-nav-denied".to_string(),
+                        timestamp: now_ms(),
+                        payload: NavigationIntegrationPayload {
+                            provider: NavigationProvider::ReactNavigation,
+                            hierarchy: true,
+                            stack: false,
+                            tabs: false,
+                            params: true,
+                        },
+                    }],
+                },
+            )
+            .expect("batch handled");
+        assert_eq!(rejected.accepted, 0);
+        assert_eq!(rejected.rejected, 1);
+        storage.flush().await.expect("flush rejected");
+        assert!(storage
+            .get_navigation_integration(&logs_only)
+            .await
+            .expect("logs-only navigation")
+            .is_none());
     }
 }

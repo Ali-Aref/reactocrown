@@ -7,6 +7,9 @@ import type {
   LogLevel,
   MutationDetail,
   MutationMetadataPayload,
+  NavigationActionPayload,
+  NavigationIntegrationPayload,
+  NavigationStatePayload,
   QueryAction,
   QueryDetail,
   QueryIntegrationPayload,
@@ -271,7 +274,10 @@ export type PublishableEvent =
   | { type: "query.integration"; payload: QueryIntegrationPayload }
   | { type: "query.query"; payload: QueryMetadataPayload }
   | { type: "query.mutation"; payload: MutationMetadataPayload }
-  | { type: "query.removed"; payload: QueryRemovedPayload };
+  | { type: "query.removed"; payload: QueryRemovedPayload }
+  | { type: "navigation.integration"; payload: NavigationIntegrationPayload }
+  | { type: "navigation.state"; payload: NavigationStatePayload }
+  | { type: "navigation.action"; payload: NavigationActionPayload };
 
 export interface ReactoCrownExtension {
   /** Unique extension name used to prevent duplicate registration. */

@@ -1,0 +1,64 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-navigation-2",
+  "timestamp": 1766500002000,
+  "payload": {
+    "seq": 2,
+    "events": [
+      {
+        "id": "evt-navigation-state-2",
+        "type": "navigation.state",
+        "timestamp": 1766500002000,
+        "payload": {
+          "stateRevision": 4,
+          "currentRouteId": "rn_home",
+          "capturedAtMs": 1766500002000,
+          "routesTruncated": true,
+          "nodes": [
+            {
+              "nodeId": "rn_root",
+              "kind": "navigator",
+              "navigatorType": "stack",
+              "name": "RootStack",
+              "depth": 0,
+              "active": true,
+              "paramsTruncated": false
+            },
+            {
+              "nodeId": "rn_home",
+              "parentId": "rn_root",
+              "kind": "screen",
+              "name": "Home",
+              "depth": 1,
+              "active": true,
+              "stackIndex": 0,
+              "params": {
+                "password": "[redacted]",
+                "filter": {
+                  "status": "open"
+                }
+              },
+              "paramsTruncated": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "evt-navigation-action-2",
+        "type": "navigation.action",
+        "timestamp": 1766500002000,
+        "payload": {
+          "actionId": "nav_action_2",
+          "kind": "back",
+          "fromLabel": "Details",
+          "fromPath": "/tasks/42",
+          "toLabel": "Home",
+          "toRouteId": "rn_home",
+          "stackDepth": 1,
+          "timestampMs": 1766500002000
+        }
+      }
+    ]
+  }
+}

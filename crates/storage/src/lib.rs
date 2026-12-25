@@ -20,6 +20,7 @@ use serde_json::Value as JsonValue;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
+mod navigation;
 mod network;
 mod overview;
 mod query_inspector;
@@ -27,6 +28,17 @@ mod redaction;
 mod state;
 mod storage_inspector;
 
+use navigation::{
+    apply_navigation_events, get_navigation_integration, get_navigation_state,
+    list_navigation_history,
+};
+pub use navigation::{
+    sanitize_captured_navigation_event, CapturedNavigationAction, CapturedNavigationEvent,
+    CapturedNavigationIntegration, CapturedNavigationNode, CapturedNavigationState,
+    NavigationHistoryEntry, NavigationIntegrationSummary, NavigationNodeRecord,
+    NavigationStateRecord, DEFAULT_MAX_NAVIGATION_HISTORY, DEFAULT_MAX_NAVIGATION_PARAM_BYTES,
+    DEFAULT_MAX_NAVIGATION_ROUTES, MAX_NAVIGATION_PARAM_BYTES_CEILING,
+};
 use network::{
     apply_network_events, clear_session_network, export_network_request, export_session_network,
     get_network_detail, mark_all_network_interrupted, mark_session_network_interrupted,
@@ -140,6 +152,9 @@ pub struct StorageConfig {
     pub max_queries_per_session: usize,
     pub max_mutations_per_session: usize,
     pub max_query_value_bytes: usize,
+    pub max_navigation_routes: usize,
+    pub max_navigation_history: usize,
+    pub max_navigation_param_bytes: usize,
 }
 
 impl Default for StorageConfig {
@@ -167,6 +182,9 @@ impl Default for StorageConfig {
             max_queries_per_session: DEFAULT_MAX_QUERIES_PER_SESSION,
             max_mutations_per_session: DEFAULT_MAX_MUTATIONS_PER_SESSION,
             max_query_value_bytes: DEFAULT_MAX_QUERY_VALUE_BYTES,
+            max_navigation_routes: DEFAULT_MAX_NAVIGATION_ROUTES,
+            max_navigation_history: DEFAULT_MAX_NAVIGATION_HISTORY,
+            max_navigation_param_bytes: DEFAULT_MAX_NAVIGATION_PARAM_BYTES,
         }
     }
 }
@@ -201,6 +219,11 @@ impl StorageConfig {
         self.max_query_value_bytes = self
             .max_query_value_bytes
             .clamp(1024, MAX_QUERY_VALUE_BYTES_CEILING);
+        self.max_navigation_routes = self.max_navigation_routes.clamp(1, 200);
+        self.max_navigation_history = self.max_navigation_history.clamp(1, 1000);
+        self.max_navigation_param_bytes = self
+            .max_navigation_param_bytes
+            .clamp(256, MAX_NAVIGATION_PARAM_BYTES_CEILING);
         self
     }
 }
@@ -457,6 +480,21 @@ enum Command {
     InsertStateEvents(Vec<CapturedStateEvent>),
     InsertStorageProviders(Vec<CapturedStorageProvider>),
     InsertQueryEvents(Vec<CapturedQueryEvent>),
+    InsertNavigationEvents(Vec<CapturedNavigationEvent>),
+    GetNavigationIntegration {
+        session_id: String,
+        reply: oneshot::Sender<Result<Option<NavigationIntegrationSummary>, StorageError>>,
+    },
+    GetNavigationState {
+        session_id: String,
+        reply: oneshot::Sender<Result<Option<NavigationStateRecord>, StorageError>>,
+    },
+    ListNavigationHistory {
+        session_id: String,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        reply: oneshot::Sender<Result<Vec<NavigationHistoryEntry>, StorageError>>,
+    },
     GetQueryIntegration {
         session_id: String,
         reply: oneshot::Sender<Result<Option<QueryIntegrationSummary>, StorageError>>,
@@ -1035,6 +1073,70 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 7 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "CREATE TABLE navigation_integrations (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL,
+                hierarchy INTEGER NOT NULL DEFAULT 0,
+                stack INTEGER NOT NULL DEFAULT 0,
+                tabs INTEGER NOT NULL DEFAULT 0,
+                params INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE navigation_states (
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                state_revision INTEGER NOT NULL DEFAULT 1,
+                current_route_id TEXT NOT NULL,
+                previous_route_id TEXT,
+                routes_truncated INTEGER NOT NULL DEFAULT 0,
+                captured_at_ms INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE navigation_nodes (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                node_id TEXT NOT NULL,
+                parent_id TEXT,
+                kind TEXT NOT NULL,
+                navigator_type TEXT,
+                name TEXT NOT NULL,
+                path TEXT,
+                depth INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 0,
+                stack_index INTEGER,
+                tab_index INTEGER,
+                params_json TEXT NOT NULL DEFAULT 'null',
+                params_truncated INTEGER NOT NULL DEFAULT 0,
+                ordinal INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, node_id)
+            );
+            CREATE INDEX navigation_nodes_session_idx
+                ON navigation_nodes(session_id, ordinal);
+            CREATE TABLE navigation_history (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                event_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                from_label TEXT,
+                from_path TEXT,
+                to_label TEXT NOT NULL,
+                to_path TEXT,
+                to_route_id TEXT NOT NULL,
+                stack_depth INTEGER,
+                timestamp_ms INTEGER NOT NULL,
+                received_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, event_id)
+            );
+            CREATE INDEX navigation_history_session_idx
+                ON navigation_history(session_id, timestamp_ms DESC, received_at_ms DESC);",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![7_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1382,6 +1484,48 @@ impl Storage {
         }
         let dropped = events.len() as u64;
         self.enqueue(Command::InsertQueryEvents(events), dropped);
+    }
+
+    pub fn insert_navigation_events(&self, events: Vec<CapturedNavigationEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        let dropped = events.len() as u64;
+        self.enqueue(Command::InsertNavigationEvents(events), dropped);
+    }
+
+    pub async fn get_navigation_integration(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<NavigationIntegrationSummary>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::GetNavigationIntegration { session_id, reply })
+            .await
+    }
+
+    pub async fn get_navigation_state(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<NavigationStateRecord>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::GetNavigationState { session_id, reply })
+            .await
+    }
+
+    pub async fn list_navigation_history(
+        &self,
+        session_id: &str,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<NavigationHistoryEntry>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::ListNavigationHistory {
+            session_id,
+            limit,
+            offset,
+            reply,
+        })
+        .await
     }
 
     pub async fn get_query_integration(
@@ -1888,6 +2032,63 @@ fn worker_loop(
             }
             Command::GetQueryIntegration { session_id, reply } => {
                 let _ = reply.send(get_query_integration(&connection, &session_id));
+            }
+            Command::InsertNavigationEvents(events) => {
+                let mut extra: Vec<CapturedNavigationEvent> = Vec::new();
+                while events.len() + extra.len() < 256 {
+                    match receiver.try_recv() {
+                        Ok(Command::InsertNavigationEvents(more)) => extra.extend(more),
+                        Ok(other) => {
+                            pending.push_back(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let mut all = events;
+                all.extend(extra);
+                let event_count = all.len() as u64;
+                let sanitized: Vec<CapturedNavigationEvent> = all
+                    .into_iter()
+                    .map(|mut event| {
+                        sanitize_captured_navigation_event(&mut event, &config, &[]);
+                        event
+                    })
+                    .collect();
+                match apply_navigation_events(&mut connection, &config, sanitized) {
+                    Ok(applied) => {
+                        if applied > 0 {
+                            record_worker_success(&health, 1, 0);
+                        }
+                        let _ = applied;
+                    }
+                    Err(_) => {
+                        record_worker_error(
+                            &health,
+                            "Local navigation inspector could not save captured metadata.",
+                            event_count,
+                        );
+                    }
+                }
+            }
+            Command::GetNavigationIntegration { session_id, reply } => {
+                let _ = reply.send(get_navigation_integration(&connection, &session_id));
+            }
+            Command::GetNavigationState { session_id, reply } => {
+                let _ = reply.send(get_navigation_state(&connection, &session_id));
+            }
+            Command::ListNavigationHistory {
+                session_id,
+                limit,
+                offset,
+                reply,
+            } => {
+                let _ = reply.send(list_navigation_history(
+                    &connection,
+                    &session_id,
+                    limit,
+                    offset,
+                ));
             }
             Command::ListQueries { session_id, reply } => {
                 let _ = reply.send(list_queries(&connection, &session_id));
@@ -4933,7 +5134,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_six_creates_storage_and_query_tables_and_preserves_prior_tables() {
+    fn migration_seven_creates_storage_query_and_navigation_tables_and_preserves_prior_tables() {
         let mut connection = Connection::open_in_memory().expect("open");
         run_migrations(&mut connection).expect("migrations");
         let version: i64 = connection
@@ -4941,7 +5142,7 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         for expected in [
             "device_aliases",
             "state_stores",
@@ -4951,6 +5152,10 @@ mod tests {
             "query_integrations",
             "query_entries",
             "mutation_entries",
+            "navigation_integrations",
+            "navigation_states",
+            "navigation_nodes",
+            "navigation_history",
         ] {
             let table: Option<String> = connection
                 .query_row(
@@ -5777,5 +5982,321 @@ mod tests {
             .apply_query_detail("sess-missing", &detail, 1, &[])
             .await
             .is_err());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn navigation_node(
+        node_id: &str,
+        parent_id: Option<&str>,
+        kind: &str,
+        navigator_type: Option<&str>,
+        name: &str,
+        depth: u32,
+        active: bool,
+        stack_index: Option<u32>,
+        tab_index: Option<u32>,
+        params: Option<serde_json::Value>,
+    ) -> CapturedNavigationNode {
+        CapturedNavigationNode {
+            node_id: node_id.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            kind: kind.to_string(),
+            navigator_type: navigator_type.map(str::to_string),
+            name: name.to_string(),
+            path: None,
+            depth,
+            active,
+            stack_index,
+            tab_index,
+            params,
+            params_truncated: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn navigation_metadata_history_redaction_caps_and_isolation() {
+        let config = StorageConfig {
+            max_navigation_routes: 3,
+            max_navigation_history: 3,
+            max_navigation_param_bytes: 512,
+            ..StorageConfig::default()
+        };
+        let directory = std::env::temp_dir().join(format!(
+            "reactocrown-navigation-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("navigation.sqlite3");
+        let storage = Storage::open(&path, config.clone()).expect("open navigation storage");
+        storage.upsert_session(metadata("sess-nav"));
+        storage.upsert_session(metadata("sess-nav-other"));
+        let token = "rc_navigation_test_pairing_secret";
+
+        let mut events = vec![
+            CapturedNavigationEvent::Integration(CapturedNavigationIntegration {
+                event_id: "evt-nav-int".to_string(),
+                session_id: "sess-nav".to_string(),
+                timestamp_ms: 1_700_000_000_000,
+                received_at_ms: 1_700_000_000_001,
+                provider: "expo-router".to_string(),
+                hierarchy: true,
+                stack: true,
+                tabs: true,
+                params: true,
+            }),
+            CapturedNavigationEvent::State(CapturedNavigationState {
+                event_id: "evt-nav-state".to_string(),
+                session_id: "sess-nav".to_string(),
+                timestamp_ms: 1_700_000_000_010,
+                received_at_ms: 1_700_000_000_011,
+                state_revision: 3,
+                current_route_id: "n_detail".to_string(),
+                previous_route_id: Some("n_home".to_string()),
+                captured_at_ms: 1_700_000_000_010,
+                routes_truncated: false,
+                nodes: vec![
+                    navigation_node(
+                        "n_root",
+                        None,
+                        "navigator",
+                        Some("stack"),
+                        &format!("Root {token}"),
+                        0,
+                        true,
+                        None,
+                        None,
+                        None,
+                    ),
+                    navigation_node(
+                        "n_home",
+                        Some("n_root"),
+                        "screen",
+                        None,
+                        "Home",
+                        1,
+                        false,
+                        Some(0),
+                        None,
+                        Some(json!({ "safe": "home" })),
+                    ),
+                    navigation_node(
+                        "n_detail",
+                        Some("n_root"),
+                        "screen",
+                        None,
+                        "Task detail",
+                        1,
+                        true,
+                        Some(1),
+                        None,
+                        Some(json!({
+                            "id": "42",
+                            "password": "raw-nav-password",
+                            "token": "raw-nav-token",
+                            "customerEmail": "raw-nav-email",
+                            "note": format!("paired with {token}"),
+                            "large": "x".repeat(1200)
+                        })),
+                    ),
+                    navigation_node(
+                        "n_extra_one",
+                        Some("n_root"),
+                        "screen",
+                        None,
+                        "Extra one",
+                        1,
+                        false,
+                        Some(2),
+                        None,
+                        None,
+                    ),
+                    navigation_node(
+                        "n_extra_two",
+                        Some("n_root"),
+                        "screen",
+                        None,
+                        "Extra two",
+                        1,
+                        false,
+                        Some(3),
+                        None,
+                        None,
+                    ),
+                ],
+            }),
+        ];
+        let mut action_events: Vec<CapturedNavigationEvent> = Vec::new();
+        let kinds = [
+            ("evt-a1", "initial", None, "Home"),
+            ("evt-a2", "route_change", Some("Home"), "Task detail"),
+            ("evt-a3", "back", Some("Task detail"), "Home"),
+            ("evt-a4", "route_change", Some("Home"), "Second"),
+            ("evt-a5", "back", Some("Second"), "Home"),
+            ("evt-a5", "back", Some("Duplicate"), "Duplicate"),
+        ];
+        for (index, (event_id, kind, from, to)) in kinds.iter().enumerate() {
+            action_events.push(CapturedNavigationEvent::Action(CapturedNavigationAction {
+                event_id: (*event_id).to_string(),
+                session_id: "sess-nav".to_string(),
+                timestamp_ms: 1_700_000_000_100 + index as u64,
+                received_at_ms: 1_700_000_000_200 + index as u64,
+                action_id: format!("action_{index}"),
+                kind: (*kind).to_string(),
+                from_label: from.map(|label| format!("{label} {token}")),
+                from_path: from.map(|_| "/tasks/42?token=raw-path-token".to_string()),
+                to_label: format!("{to} {token}"),
+                to_path: Some("/tasks/42".to_string()),
+                to_route_id: format!("n_to_{index}"),
+                stack_depth: Some(2),
+                action_timestamp_ms: 1_700_000_000_090 + index as u64,
+            }));
+        }
+        events.extend(action_events);
+        for event in &mut events {
+            sanitize_captured_navigation_event(event, &config, &[token]);
+        }
+        storage.insert_navigation_events(events);
+        storage.flush().await.expect("flush navigation events");
+
+        let integration = storage
+            .get_navigation_integration("sess-nav")
+            .await
+            .expect("integration")
+            .expect("present");
+        assert_eq!(integration.provider, "expo-router");
+        assert!(
+            integration.hierarchy && integration.stack && integration.tabs && integration.params
+        );
+        assert_eq!(integration.captured_nodes, 3);
+        assert_eq!(integration.captured_history, 3);
+        assert!(!serde_json::to_string(&integration)
+            .expect("serialize")
+            .contains(token));
+
+        let state = storage
+            .get_navigation_state("sess-nav")
+            .await
+            .expect("state")
+            .expect("present");
+        assert_eq!(state.state_revision, 3);
+        assert_eq!(state.current_route_id, "n_detail");
+        assert_eq!(state.previous_route_id.as_deref(), Some("n_home"));
+        assert!(state.routes_truncated);
+        assert_eq!(state.nodes.len(), 3);
+        assert!(state.nodes.iter().any(|node| node.node_id == "n_detail"));
+        assert!(state.nodes.iter().any(|node| node.node_id == "n_root"));
+        let detail = state
+            .nodes
+            .iter()
+            .find(|node| node.node_id == "n_detail")
+            .expect("detail node");
+        assert!(detail.params_truncated);
+        let encoded_state = serde_json::to_string(&state).expect("serialize state");
+        assert!(!encoded_state.contains("raw-nav-password"));
+        assert!(!encoded_state.contains("raw-nav-token"));
+        assert!(!encoded_state.contains("raw-nav-email"));
+        assert!(!encoded_state.contains(token));
+        assert!(!encoded_state.contains("raw-path-token"));
+        assert!(encoded_state.contains("[redacted]"));
+
+        // History is newest-first, deduplicated and capped at 3 rows.
+        let history = storage
+            .list_navigation_history("sess-nav", None, None)
+            .await
+            .expect("history");
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].event_id, "evt-a5");
+        assert_eq!(history[1].event_id, "evt-a4");
+        assert_eq!(history[2].event_id, "evt-a3");
+        assert_eq!(history[0].from_label.as_deref(), Some("Second [redacted]"));
+        assert_eq!(history[0].to_label, "Home [redacted]");
+        assert_eq!(history[0].stack_depth, Some(2));
+        assert_eq!(history[0].timestamp_ms, 1_700_000_000_094);
+        let encoded_history = serde_json::to_string(&history).expect("serialize history");
+        assert!(!encoded_history.contains(token));
+        assert!(!encoded_history.contains("raw-path-token"));
+        assert!(!encoded_history.contains("Duplicate"));
+
+        // Pagination limits apply.
+        let paged = storage
+            .list_navigation_history("sess-nav", Some(1), Some(1))
+            .await
+            .expect("paged history");
+        assert_eq!(paged.len(), 1);
+        assert_eq!(paged[0].event_id, "evt-a4");
+
+        // Other sessions stay isolated and unknown sessions fail visibly.
+        assert!(storage
+            .get_navigation_integration("sess-nav-other")
+            .await
+            .expect("other integration")
+            .is_none());
+        assert!(storage
+            .get_navigation_state("sess-nav-other")
+            .await
+            .expect("other state")
+            .is_none());
+        assert!(storage
+            .list_navigation_history("sess-nav-other", None, None)
+            .await
+            .expect("other history")
+            .is_empty());
+        assert!(storage
+            .get_navigation_integration("sess-missing")
+            .await
+            .is_err());
+        assert!(storage.get_navigation_state("sess-missing").await.is_err());
+        assert!(storage
+            .list_navigation_history("sess-missing", None, None)
+            .await
+            .is_err());
+
+        // A newer snapshot replaces the route tree for that session only.
+        let mut replacement = CapturedNavigationEvent::State(CapturedNavigationState {
+            event_id: "evt-nav-state-2".to_string(),
+            session_id: "sess-nav".to_string(),
+            timestamp_ms: 1_700_000_000_500,
+            received_at_ms: 1_700_000_000_501,
+            state_revision: 4,
+            current_route_id: "n_single".to_string(),
+            previous_route_id: None,
+            captured_at_ms: 1_700_000_000_500,
+            routes_truncated: false,
+            nodes: vec![navigation_node(
+                "n_single", None, "screen", None, "Single", 0, true, None, None, None,
+            )],
+        });
+        sanitize_captured_navigation_event(&mut replacement, &config, &[]);
+        storage.insert_navigation_events(vec![replacement]);
+        storage.flush().await.expect("flush replacement");
+        let replaced = storage
+            .get_navigation_state("sess-nav")
+            .await
+            .expect("replaced state")
+            .expect("present");
+        assert_eq!(replaced.state_revision, 4);
+        assert_eq!(replaced.nodes.len(), 1);
+        assert_eq!(replaced.nodes[0].node_id, "n_single");
+        assert!(!replaced.routes_truncated);
+
+        drop(storage);
+        let reopened = Storage::open(&path, config).expect("reopen");
+        let persisted = reopened
+            .get_navigation_state("sess-nav")
+            .await
+            .expect("reopened state")
+            .expect("present");
+        assert_eq!(persisted.nodes.len(), 1);
+        assert_eq!(persisted.current_route_id, "n_single");
+        assert_eq!(
+            reopened
+                .list_navigation_history("sess-nav", None, None)
+                .await
+                .expect("reopened history")
+                .len(),
+            3
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

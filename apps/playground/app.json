@@ -15,6 +15,6 @@
       "package": "dev.reactocrown.playground",
       "predictiveBackGestureEnabled": false
     },
-    "plugins": ["expo-dev-client"]
+    "plugins": ["expo-dev-client", "expo-router"]
   }
 }

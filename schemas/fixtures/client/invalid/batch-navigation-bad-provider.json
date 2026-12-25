@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad-nav-1",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-bad-nav-integration",
+        "type": "navigation.integration",
+        "timestamp": 1766500000000,
+        "payload": {
+          "provider": "expo",
+          "hierarchy": true,
+          "stack": true,
+          "tabs": true,
+          "params": true
+        }
+      }
+    ]
+  }
+}

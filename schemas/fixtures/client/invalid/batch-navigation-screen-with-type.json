@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad-nav-10",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-bad-nav-state",
+        "type": "navigation.state",
+        "timestamp": 1766500000000,
+        "payload": {
+          "stateRevision": 1,
+          "currentRouteId": "n_root",
+          "capturedAtMs": 1766500000000,
+          "routesTruncated": false,
+          "nodes": [
+            {
+              "nodeId": "n_root",
+              "kind": "screen",
+              "navigatorType": "stack",
+              "name": "Home",
+              "depth": 0,
+              "active": true,
+              "paramsTruncated": false
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -3,44 +3,45 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 08 — TanStack Query inspector** of the
+Expo. This repository is at **Sprint 09 — Navigation inspector** of the
 approved MVP plan. It preserves all earlier work: loopback WebSocket server,
 canonical protocol v1, TypeScript core/React Native SDK and Expo playground,
-SQLite log/network/state/storage persistence, Logs, Network Requests, State and
-Storage inspectors, multi-device switching and real Overview, and adds:
+SQLite log/network/state/storage/query persistence, Logs, Network Requests,
+State, Storage and Queries inspectors, multi-device switching and real
+Overview, and adds:
 
-- independent first-party `@reactocrown/react-query` (peer
-  `@tanstack/react-query >=5 <6`, tested 5.108.9) attaching an explicitly
-  supplied `QueryClient` through public cache/query/observer APIs only;
-- bounded metadata-only query/mutation events with microtask-coalesced updates,
-  stable wire identities, sensitive key/value/error/variables redaction and
-  truncation flags, lazy bounded details and reliable teardown;
-- additive protocol v1 `query.integration`, `query.query`, `query.mutation`,
-  `query.removed` events plus correlated
-  `control.query_request`/`control.query_response` resync/detail/action
-  messages with shared schemas, fixtures and strict Rust/TS validators;
-- SQLite migration 6 (`query_integrations`, `query_entries`,
-  `mutation_entries`) with second-pass redaction, value bounds, pruning,
-  retention cascade, persisted lazy details and session isolation;
-- typed Tauri commands and the complete desktop **Queries** inspector route
-  (`#/queries`) with Queries/Mutations tabs, search and status/state filters,
-  status/fetch/stale/active/observer metadata, lazy Detail with cached data/
-  error/config and mutation variables/data/error tabs, resizable inspector,
-  explicit allowlisted refetch/invalidate/reset/remove actions (off by default,
-  confirmations for Reset/Remove, visible errors, no automatic retry), and
-  honest demo/history/missing-integration/error states; mutations are never
-  replayed;
-- a real playground `QueryClient` with successful, slow, failed, stale and
-  inactive queries plus create/failing mutations against the loopback fixture
-  API, and a **Query lab · Sprint 08** card with a next-connect test-action
-  toggle.
+- independent first-party `@reactocrown/navigation` with explicit Expo Router
+  (public `useRootNavigationState()` / `usePathname()` hooks via
+  `ExpoRouterNavigationBridge`) and React Navigation (explicit
+  `NavigationContainerRef` public listener/state API) integrations; missing
+  stack/tab metadata is never invented;
+- bounded, redacted `navigation.integration`, `navigation.state` and
+  `navigation.action` events with stable hashed node IDs, active-path
+  hierarchy, dynamic route paths, redacted params and observed navigation-only
+  transition history (`initial`, `route_change`, observed `back`);
+- SQLite migration 7 (`navigation_integrations`, `navigation_states`,
+  `navigation_nodes`, `navigation_history`) with second-pass redaction, node,
+  param-byte and history caps, per-session isolation and retained read-only
+  history;
+- typed Tauri commands (`get_navigation_integration`, `get_navigation_state`,
+  `list_navigation_history`) and coalesced live navigation count triggers;
+- the complete desktop **Navigation** inspector route (`#/navigation`) with an
+  expandable nested route tree, live/history/demo session selector, search,
+  previous/current/active-path indicators, lazy bounded history loading,
+  resizable route detail inspector with redacted params, and honest missing-
+  capability/integration/waiting/error/empty/read-only states; no remote
+  navigation actions or unified timeline;
+- a real Expo Router playground restructured into nested root Stack / Tabs /
+  Tasks Stack / dynamic `tasks/[id]` routes plus a real React Navigation
+  fixture screen (bottom tabs + native stack) and a **Navigation lab · Sprint
+  09** card.
 
-Sprint 08 does **not** include Navigation/Command inspectors (09–10), a full
-Sessions library/import (Sprint 11) or configurable settings/privacy/LAN
-controls (Sprint 12). Query, storage, logs, network and state data persist
-locally only; there is no Reactotron dependency, protocol or compatibility
-layer, no Redux adapter, no SecureStore reading, request/mutation replay,
-unified timeline or remote command execution.
+Sprint 09 does **not** include the Custom Commands inspector (10), full
+Sessions library/import (11) or configurable settings/privacy/LAN controls
+(12). Navigation, query, storage, logs, network and state data persist locally
+only; there is no Reactotron dependency, protocol or compatibility layer, no
+Redux adapter, no SecureStore reading, request/mutation replay, remote
+navigation action execution, unified timeline or remote command execution.
 
 ## Quick start
 
@@ -230,8 +231,57 @@ that port; update the playground URL and `adb reverse` commands to match
    `reactocrown.storage.v1` JSON file under the app-data `exports/` directory
    with mode `0600`.
 
-## What works in Sprint 08
+### 8. Navigation inspector (Sprint 09)
 
+1. The playground now uses Expo Router (package entry `expo-router/entry`) with
+   nested root Stack → bottom Tabs (Setup, Tasks, RN fixture) → Tasks Stack →
+   dynamic `/tasks/[id]`. Native dependencies changed for Sprint 09 (Expo
+   Router, safe-area-context, screens, linking, constants), so rebuild the
+   development client once with `pnpm playground:android` before later
+   `pnpm dev:playground` + `adb reverse` launches.
+2. On the Setup tab keep the default **Navigation source (next connect)** set
+   to Expo Router, paste the pairing credential and press **Connect**. Open the
+   **Tasks** tab, open `/tasks/demo-42`, **Push another task route**, toggle
+   the `filter` param, **Replace with other task id**, switch bottom tabs and
+   use the stack back control or **Go back**. Open **Navigation** in
+   ReactoCrown: the route tree shows root Stack → `(tabs)` → Tabs → Tasks →
+   Stack → `index` / `task/[id]` with Current/Previous/Active/stack/tab
+   indicators, search, expand/collapse and truncation bounds.
+3. Select `task/[id]` (or any route) to inspect node metadata, hierarchy,
+   route IDs and redacted params. Synthetic `token`, `password`,
+   `customerEmail` and `synthetic-navigation-secret` must show `[redacted]`;
+   `id` and `filter` remain visible; paths keep `/tasks/42` without query
+   strings. Open **Action history** for navigation-specific initial /
+   route-change / observed-back entries with timestamps and stack depth, and
+   use **Load older history** when more than 100 entries were captured. No
+   navigation action is executed remotely and history is not a cross-feature
+   timeline.
+4. To verify React Navigation support, disconnect, set **Navigation source
+   (next connect)** to the RN fixture, reconnect, open the **RN fixture** tab
+   and use **Push fixture detail (params)**, **Go back**, and switch fixture
+   bottom tabs. Select **Navigation** in ReactoCrown: provider is
+   `react-navigation`, hierarchy/tabs/stack indices and redacted params come
+   from the explicitly attached `NavigationContainerRef`. If no integration is
+   registered or a session lacks the `navigation` capability, the inspector
+   shows its missing-integration state; demo fixture data is fictional and
+   read-only.
+
+## What works in Sprint 09
+
+- **Navigation inspector and `@reactocrown/navigation`** (`packages/navigation`,
+  `packages/core`, `packages/protocol`, `crates/{protocol,core,storage,server}`,
+  `apps/desktop/src-tauri/src/server_manager.rs`, `apps/desktop/src/features/navigation/`,
+  `apps/playground/src/navigation.tsx`, `apps/playground/app/`,
+  `docs/architecture/navigation-inspector.md`): provider-specific factories
+  (`createExpoRouterNavigationExtension`, `createReactNavigationExtension`),
+  public-hook Expo Router bridge, structural React Navigation ref listener,
+  normalized bounded route trees with stable hashed IDs and honest missing
+  metadata, redacted params/paths, deduplicated snapshots and observed
+  navigation-only history, additive protocol v1 navigation events with shared
+  fixtures, SQLite migration 7 persistence/caps/redaction/isolation, typed Tauri
+  commands and live count triggers, complete expandable-tree Navigation UI with
+  search/history/lazy detail/resizable inspector, fictional demo fixture, real
+  nested Expo Router playground routes and a real React Navigation fixture.
 - **TanStack Query inspector and `@reactocrown/react-query`** (`packages/react-query`,
   `packages/core`, `packages/protocol`, `crates/{protocol,core,storage,server}`,
   `apps/desktop/src-tauri/src/server_manager.rs`, `apps/desktop/src/features/queries/`,
@@ -453,11 +503,11 @@ apps/
     src/components/        shared UI primitives and approved shell pieces
     src/features/          shell, welcome/connection setup, overview, logs, network, state, storage, queries, devices, settings, …
     src-tauri/             Tauri backend, preferences and embedded server manager
-  playground/              Real Expo SDK 58 development-build test app
+  playground/              Real Expo SDK 58 development-build test app (Expo Router + RN fixture)
 crates/
   protocol/                Rust wire types, validators, fixture contract tests
   core/                    Sessions, pairing, event normalization, storage enqueue, bounded preview
-  storage/                 SQLite worker, migrations 1–6, sanitized log/network/state/storage/query persistence, cursor queries, export
+  storage/                 SQLite worker, migrations 1–7, sanitized log/network/state/storage/query/navigation persistence, cursor queries, export
   server/                  Tokio/Axum loopback WebSocket server + test harness
 packages/
   protocol/                @reactocrown/protocol (canonical TS types/validators)
@@ -467,6 +517,7 @@ packages/
   mmkv/                    @reactocrown/mmkv (explicit MMKV storage provider)
   async-storage/           @reactocrown/async-storage (explicit AsyncStorage provider)
   react-query/             @reactocrown/react-query (first-party TanStack Query inspector extension)
+  navigation/              @reactocrown/navigation (first-party Expo Router / React Navigation inspector extension)
 schemas/
   v1/                      Canonical JSON Schema files (wire-contract source of truth)
   fixtures/                Shared valid/invalid client/server message fixtures
@@ -475,7 +526,7 @@ tools/
   synthetic-clients/       Deterministic 1–10 protocol client simulator (Sprint 05)
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, query-inspector.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, query-inspector.md, navigation-inspector.md, desktop-shell.md
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
   sprints/                 Sprint completion reports
@@ -505,7 +556,11 @@ token/component system, with visual acceptance marked blocked in
 Figma connection/exports were available either; the TanStack Query inspector
 was built from the approved design brief section 13 and the existing
 Figma-derived token/component system, with visual acceptance marked blocked in
-[`docs/sprints/sprint-08.md`](docs/sprints/sprint-08.md). No redesign was
+[`docs/sprints/sprint-08.md`](docs/sprints/sprint-08.md). In Sprint 09 no
+Figma connection/exports were available either; the Navigation inspector was
+built from the approved design brief section 14 and the existing
+Figma-derived token/component system, with visual acceptance marked blocked in
+[`docs/sprints/sprint-09.md`](docs/sprints/sprint-09.md). No redesign was
 invented beyond those documented states.
 
 ## Privacy and security posture
@@ -534,6 +589,15 @@ invented beyond those documented states.
   value, 50 items, depth 8, 200 queries/100 mutations per session). Cache
   actions are disabled by default, limited to the client's explicit allowlist,
   require confirmation for Reset/Remove, and mutations are never replayed.
+- Navigation inspection is opt-in via the `navigation` capability and reads
+  only explicitly attached public state sources (Expo Router hooks bridge or
+  React Navigation container ref). Route trees are bounded (default 100 nodes/
+  ceiling 200, depth 16), route names/paths/params are redacted and bounded
+  (32 args/1024-char strings/depth 8, 4 KiB default param bytes) in the SDK
+  and again in Rust storage, only observed transitions become navigation-only
+  history (default 200 rows/session, cap 1000; no reconstructed stack actions),
+  and no remote navigation command or history mutation exists. Historical and
+  demo sessions are strictly read-only.
 - State inspection is opt-in via the `state` capability and redacts sensitive
   keys/paths and literal secrets before state events enter the SDK queue and
   again in storage; snapshots/diffs/history are bounded (24 KiB SDK snapshot,

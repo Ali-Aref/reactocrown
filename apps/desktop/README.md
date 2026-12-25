@@ -4,7 +4,14 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 08 adds the **Queries** inspector backed by `@reactocrown/react-query`
+Sprint 09 adds the **Navigation** inspector backed by
+`@reactocrown/navigation` and real Expo Router / React Navigation state:
+separate Route tree and navigation-only Action history views, expandable
+collapse hierarchy, current/previous/active-path/stack/tab metadata, search,
+lazy bounded history loading, redacted route parameter detail, resizable
+inspector, and clearly labeled read-only demo/history/missing-integration/
+error states. No remote navigation actions are offered. Sprint 08 delivered
+the **Queries** inspector backed by `@reactocrown/react-query`
 and real `QueryClient` registrations: separate Queries/Mutations tabs, search
 and status/state filters, status/fetch/fresh-stale/active/observer metadata,
 lazy bounded cache/data/error/config and mutation variables/data/error detail,
@@ -34,6 +41,7 @@ Sessions library arrive in later sprints; see the
 [state inspector architecture](../../docs/architecture/state-inspector.md),
 [storage inspector architecture](../../docs/architecture/storage-inspector.md),
 [query inspector architecture](../../docs/architecture/query-inspector.md),
+[navigation inspector architecture](../../docs/architecture/navigation-inspector.md),
 [multi-device/Overview architecture](../../docs/architecture/devices-overview.md)
 and [log storage architecture](../../docs/architecture/log-storage.md).
 
@@ -53,8 +61,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
 - `src/components/` — shared UI primitives in `ui/` plus reusable presentation
   components.
 - `src/features/` — feature modules such as shell, welcome, overview, logs,
-  network, state, storage, queries, settings, connection, devices, palette,
-  demo fixtures and upcoming screens.
+  network, state, storage, queries, navigation, settings, connection, devices,
+  palette, demo fixtures and upcoming screens.
 - `src/lib/` — formatting, theme, preferences schema, platform helpers and
   clipboard utilities.
 - `src/styles/index.css` — approved dark/light semantic design tokens and the
@@ -78,7 +86,8 @@ and [log storage architecture](../../docs/architecture/log-storage.md).
   `export_session_storage`, `get_query_integration`, `list_queries`,
   `list_mutations`, `get_query_detail`, `get_mutation_detail`,
   `fetch_query_detail`, `fetch_mutation_detail`, `request_query_resync`,
-  `perform_query_action`.
+  `perform_query_action`, `get_navigation_integration`, `get_navigation_state`,
+  `list_navigation_history`.
 - `public/` — static frontend assets.
 
 ## Development

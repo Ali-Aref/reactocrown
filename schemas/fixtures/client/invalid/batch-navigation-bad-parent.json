@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-bad-nav-5",
+  "timestamp": 1766500000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-bad-nav-state",
+        "type": "navigation.state",
+        "timestamp": 1766500000000,
+        "payload": {
+          "stateRevision": 1,
+          "currentRouteId": "n_1",
+          "capturedAtMs": 1766500000000,
+          "routesTruncated": false,
+          "nodes": [
+            {
+              "nodeId": "n_1",
+              "parentId": "n_missing",
+              "kind": "screen",
+              "name": "Orphan",
+              "depth": 1,
+              "active": true,
+              "paramsTruncated": false
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
