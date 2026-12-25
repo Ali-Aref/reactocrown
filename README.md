@@ -3,8 +3,8 @@
 **Take control of your runtime.**
 
 ReactoCrown is an independent, local-first desktop debugger for React Native and
-Expo. This repository is at **Sprint 12 — Settings, privacy, secure connections
-and final MVP interactions** of the approved MVP plan, preserving Sprints 01–11:
+Expo. This repository is at **Sprint 13 — Quality, performance and release
+candidates** of the approved MVP plan, preserving Sprints 01–12:
 loopback WebSocket server, canonical protocol v1, TypeScript core/React Native
 SDK and Expo playground, SQLite persistence, Logs, Network Requests, State,
 Storage, Queries, Navigation, Commands, multi-device switching, Overview and the
@@ -37,12 +37,34 @@ Sessions library/archives. Sprint 12 adds:
   globals, queueing and extension startup, plus expanded license/data-policy
   documentation.
 
-Sprint 12 keeps LAN mode unavailable rather than offering an insecure fallback,
+Sprint 13 adds:
+
+- repeatable release-build benchmarks (`pnpm bench`, `tools/benchmarks/run.mjs`):
+  SQLite 100k-event ingest/search/reopen, 10-client loopback ingest at
+  1,000 events/s for 60 s, and SDK disabled-vs-enabled logging overhead; raw
+  results in `docs/benchmarks/sprint-13.json` and report in
+  `docs/benchmarks/sprint-13.md`;
+- `pnpm build:sdk` (`tools/sdk/build-packages.mjs`): TypeScript declaration
+  emit + ESM bundling for all eight first-party packages, exact dependency
+  rewriting, local tarballs under `dist/sdk-packages/`, checksums, and an
+  independent offline smoke/type-check project proving installation without
+  workspace aliases;
+- packaging/distribution configuration and release documentation
+  (`docs/release.md`, `docs/sdk/integration.md`), updated CI workflow (SDK
+  tarball smoke, production Android Metro export, benchmark regression smoke),
+  Tauri bundle metadata with updater artifacts disabled, and a Sprint 13 Figma
+  fidelity/QA report (`docs/figma-fidelity.md`);
+- full regression verification across UI, SDK, protocol contracts, integration,
+  Rust crates, production web build and production Android Metro export.
+
+Sprint 13 keeps LAN mode unavailable rather than offering an insecure fallback,
 requires ADB reverse for physical devices, and preserves the local-first
 security posture: no telemetry, accounts, cloud sync, Reactotron
 dependency/protocol/compatibility layer, Redux adapter, SecureStore reading,
 request/mutation replay, remote navigation/command execution from history,
-unified timeline or generic remote execution channel.
+unified timeline or generic remote execution channel. Native Linux package
+installation and native Windows/macOS/iOS runs were not possible in this
+environment and are documented as owner verification items.
 
 ## Quick start
 
@@ -586,25 +608,26 @@ that port; update the playground URL and `adb reverse` commands to match
 
 ## Commands
 
-| Command                         | Status    | Purpose                                                                       |
-| ------------------------------- | --------- | ----------------------------------------------------------------------------- |
-| `pnpm install`                  | Available | Install workspace dependencies from the lockfile                              |
-| `pnpm dev:desktop`              | Available | Run Vite + native Tauri desktop window (auto-starts server)                   |
-| `pnpm dev:web`                  | Available | Browser preview of the UI (no server binding; explicit notice)                |
-| `pnpm playground:android`       | Available | Generate/build/install the Expo Android dev build                             |
-| `pnpm dev:playground`           | Available | Start Metro with `--dev-client` for later playground launches                 |
-| `pnpm check`                    | Available | Prettier, rustfmt, ESLint, TypeScript and Clippy checks                       |
-| `pnpm test`                     | Available | Desktop UI tests + SDK package tests + Rust workspace tests                   |
-| `pnpm test:ui`                  | Available | Desktop Vitest tests                                                          |
-| `pnpm test:sdk`                 | Available | Protocol/core/React Native package tests, including shared fixtures           |
-| `pnpm test:contracts`           | Available | Cross-language protocol fixtures in TS and Rust                               |
-| `pnpm test:integration`         | Available | Build the dev-server harness and run real TS SDK ↔ Rust WebSocket integration |
-| `pnpm rust:test` / `rust:check` | Available | Cargo tests / fmt + clippy                                                    |
-| `pnpm build:web`                | Available | Type-check and build the desktop frontend bundle                              |
-| `pnpm build:desktop`            | Available | Tauri release build (no-bundle binary verified; installers not re-verified)   |
-| `pnpm dev:fixtures`             | Available | Deterministic local fixture HTTP API on `127.0.0.1:7070` (fictional data)     |
-| `pnpm dev:clients`              | Available | Synthetic 1–10 protocol clients for multi-device/Overview testing             |
-| `pnpm bench` / `pnpm build:sdk` | Sprint 13 | Benchmarks and npm package builds — not created yet                           |
+| Command                         | Status    | Purpose                                                                        |
+| ------------------------------- | --------- | ------------------------------------------------------------------------------ |
+| `pnpm install`                  | Available | Install workspace dependencies from the lockfile                               |
+| `pnpm dev:desktop`              | Available | Run Vite + native Tauri desktop window (auto-starts server)                    |
+| `pnpm dev:web`                  | Available | Browser preview of the UI (no server binding; explicit notice)                 |
+| `pnpm playground:android`       | Available | Generate/build/install the Expo Android dev build                              |
+| `pnpm dev:playground`           | Available | Start Metro with `--dev-client` for later playground launches                  |
+| `pnpm check`                    | Available | Prettier, rustfmt, ESLint, TypeScript and Clippy checks                        |
+| `pnpm test`                     | Available | Desktop UI tests + SDK package tests + Rust workspace tests                    |
+| `pnpm test:ui`                  | Available | Desktop Vitest tests                                                           |
+| `pnpm test:sdk`                 | Available | Protocol/core/React Native package tests, including shared fixtures            |
+| `pnpm test:contracts`           | Available | Cross-language protocol fixtures in TS and Rust                                |
+| `pnpm test:integration`         | Available | Build the dev-server harness and run real TS SDK ↔ Rust WebSocket integration  |
+| `pnpm rust:test` / `rust:check` | Available | Cargo tests / fmt + clippy                                                     |
+| `pnpm build:web`                | Available | Type-check and build the desktop frontend bundle                               |
+| `pnpm build:desktop`            | Available | Tauri release build (no-bundle binary verified; installers not re-verified)    |
+| `pnpm dev:fixtures`             | Available | Deterministic local fixture HTTP API on `127.0.0.1:7070` (fictional data)      |
+| `pnpm dev:clients`              | Available | Synthetic 1–10 protocol clients for multi-device/Overview testing              |
+| `pnpm bench`                    | Available | Repeatable release benchmarks (storage/server/SDK; writes `benchmarks/local/`) |
+| `pnpm build:sdk`                | Available | Build SDK packages, declarations, local tarballs and independent smoke test    |
 
 SQLite is compiled inside `crates/storage` via `rusqlite`'s bundled SQLite, so
 no system SQLite development package is required beyond a working C compiler
@@ -651,12 +674,20 @@ schemas/
 tools/
   fixture-api/             Deterministic loopback HTTP fixture API (Sprint 04)
   synthetic-clients/       Deterministic 1–10 protocol client simulator (Sprint 05)
+  benchmarks/              Release benchmark orchestrator (Sprint 13)
+  sdk/                     SDK package build/tarball/independent smoke script (Sprint 13)
+benchmarks/                Local benchmark output (ignored) + README
 tests/integration/         Real TS SDK ↔ Rust server harness integration tests
 docs/
-  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, query-inspector.md, navigation-inspector.md, desktop-shell.md
+  architecture/            protocol.md, log-storage.md, network-capture.md, devices-overview.md, state-inspector.md, storage-inspector.md, query-inspector.md, navigation-inspector.md, commands-inspector.md, sessions.md, settings-and-privacy.md, desktop-shell.md
+  benchmarks/              Sprint 13 measured benchmark report + raw JSON
+  sdk/                     Independent SDK integration guide
+  release.md               Release/packaging/platform matrix/security checklist
+  figma-fidelity.md        Sprint 13 visual QA status
+  licenses.md              Dependency license audit
   plans/                   MVP project plan and Figma design brief
   prerequisites.md         Linux, Windows, macOS and Android dev-build setup
-  sprints/                 Sprint completion reports
+  sprints/                 Sprint completion reports (01–13)
   screenshots/             Visual QA captures (sprint-01 through sprint-05)
 ```
 
@@ -692,8 +723,14 @@ Figma-derived token/component system, with visual acceptance marked blocked in
 Sessions screens were built from approved brief sections 15–16 and the existing
 Figma-derived tokens/components, with visual acceptance marked blocked in
 [`docs/sprints/sprint-10.md`](docs/sprints/sprint-10.md) and
-[`docs/sprints/sprint-11.md`](docs/sprints/sprint-11.md). No redesign was
-invented beyond those documented states.
+[`docs/sprints/sprint-11.md`](docs/sprints/sprint-11.md). Sprints 12–13 also had
+no Figma connection/exports available; Settings, privacy/connection/shortcuts/
+About screens and final QA were built from approved brief sections 17–18 and
+existing tokens/components, with visual acceptance blocked in
+[`docs/sprints/sprint-12.md`](docs/sprints/sprint-12.md),
+[`docs/sprints/sprint-13.md`](docs/sprints/sprint-13.md) and
+[`docs/figma-fidelity.md`](docs/figma-fidelity.md). No redesign was invented
+beyond those documented states.
 
 ## Privacy and security posture
 

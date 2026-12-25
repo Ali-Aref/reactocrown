@@ -49,6 +49,14 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
   policy control message, redaction/exclusion rules, revocation, pairing TTL,
   local data deletion and Settings UI.
 - [Dependency licenses](licenses.md) — Sprint 12/13 runtime license audit.
+- [SDK integration guide](sdk/integration.md) — independent Expo app setup with
+  local tarballs, extensions, limits, privacy and troubleshooting.
+- [Release and packaging guide](release.md) — platform matrix, build/package
+  commands, SDK tarballs, security checklist and known launch issues.
+- [Figma fidelity report](figma-fidelity.md) — Sprint 13 QA review and blocked
+  visual acceptance items.
+- [Sprint 13 benchmark report](benchmarks/sprint-13.md) — measured storage/server/SDK
+  results, environment and target comparison (raw JSON alongside).
 - [Desktop app README](../apps/desktop/README.md) — desktop-specific layout,
   commands and security notes.
 
@@ -90,6 +98,9 @@ start, and [CONTRIBUTING.md](../CONTRIBUTING.md) for the contribution workflow.
 - [Sprint 12](sprints/sprint-12.md) — Settings schema v2, capture/privacy policy
   enforcement, SDK capture policy control channel, revocation/pairing lifetime
   and complete Settings UI.
+- [Sprint 13](sprints/sprint-13.md) — QA/regression coverage, release benchmarks,
+  SDK package/tarball smoke build, release/CI documentation and platform audit
+  (native Linux package/device run blocked in this environment).
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

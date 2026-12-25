@@ -15,7 +15,8 @@
     "dev:web": "pnpm --filter @reactocrown/desktop dev:web",
     "build:desktop": "pnpm --filter @reactocrown/desktop tauri build",
     "build:web": "turbo run build:web",
-    "typecheck": "turbo run typecheck",
+    "build:sdk": "node tools/sdk/build-packages.mjs",
+    "typecheck": "turbo run typecheck --concurrency=1",
     "test": "pnpm test:ui && pnpm test:sdk && pnpm rust:test",
     "test:ui": "pnpm --filter @reactocrown/desktop test",
     "lint": "eslint .",
@@ -32,6 +33,7 @@
     "dev:playground": "pnpm --filter @reactocrown/playground start",
     "playground:android": "pnpm --filter @reactocrown/playground android",
     "test:integration": "cargo build -p reactocrown-server --example dev_server && vitest run --config vitest.integration.config.ts",
+    "bench": "node tools/benchmarks/run.mjs",
     "dev:fixtures": "node tools/fixture-api/server.mjs",
     "dev:clients": "node tools/synthetic-clients/clients.mjs"
   },

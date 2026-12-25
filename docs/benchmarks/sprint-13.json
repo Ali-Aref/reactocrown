@@ -1,0 +1,100 @@
+{
+  "generatedAt": "2026-12-25T11:01:17.476Z",
+  "environment": {
+    "node": "v24.14.0",
+    "platform": "linux 7.3.6-arch1-1",
+    "arch": "x64",
+    "cpu": "AMD EPYC-Genoa Processor",
+    "cpuCount": 2,
+    "totalMemoryBytes": 4090355712
+  },
+  "config": {
+    "seconds": 60,
+    "eventsPerSecond": 1000,
+    "clients": 10,
+    "storageLogs": 100000,
+    "storageQueries": 50,
+    "sdkIterations": 20000,
+    "out": "docs/benchmarks/sprint-13.json"
+  },
+  "storage": {
+    "databaseFileBytes": 79491072,
+    "indexedSearch": {
+      "iterations": 50,
+      "maxMs": 51.403941,
+      "p50Ms": 30.216742,
+      "p95Ms": 41.56202
+    },
+    "ingest": {
+      "eventsPerSecond": 9731.966967532715,
+      "totalMs": 10275.415066000001
+    },
+    "latestPage250": {
+      "iterations": 50,
+      "maxMs": 33.196955,
+      "p50Ms": 28.913735,
+      "p95Ms": 32.847241
+    },
+    "logCount": 100000,
+    "matchedSearchCount": 1000,
+    "persistedAfterReopen": 100000,
+    "reopenMs": 35.543877,
+    "rssKbAfterIngest": 19312,
+    "sessionLibraryPage20": {
+      "iterations": 50,
+      "p50Ms": 41.389331,
+      "p95Ms": 60.793865000000004
+    },
+    "syntheticOnly": true,
+    "walBytes": 21778352,
+    "workload": "storage"
+  },
+  "server": {
+    "workload": "loopback-server-ingest",
+    "syntheticOnly": true,
+    "clients": 10,
+    "durationSeconds": 60.08108726299999,
+    "targetEventsPerSecond": 1000,
+    "achievedRequestedBatchRate": 1000,
+    "eventsSent": 60200,
+    "accepted": 60200,
+    "rejected": 0,
+    "duplicates": 0,
+    "dropped": 0,
+    "errors": 0,
+    "achievedEventsPerSecond": 1001.9792041458817,
+    "ackLatencyMs": {
+      "samples": 6020,
+      "p50": 0.9716090000001714,
+      "p95": 2.2985699999990175,
+      "p99": 2.9767980000033276,
+      "max": 41.41717299999982
+    },
+    "serverStartupToReadyMs": 16.049348999998983,
+    "serverCpuSeconds": 7.09,
+    "serverRssKbBefore": 7712,
+    "serverRssKbAfter": 13884,
+    "serverPeakRssKbAfter": 13884,
+    "databaseFileBytes": 46661632,
+    "walBytes": 5854552,
+    "totalDatabaseBytes": 52516184
+  },
+  "sdk": {
+    "workload": "sdk-logging-overhead",
+    "syntheticOnly": true,
+    "iterations": 20000,
+    "disabled": {
+      "iterations": 20000,
+      "totalMs": 8.55704300000798,
+      "operationsPerSecond": 2337255.989011782,
+      "microsecondsPerCall": 0.427852150000399
+    },
+    "enabled": {
+      "iterations": 20000,
+      "totalMs": 211.2241639999993,
+      "operationsPerSecond": 94686.13638352507,
+      "microsecondsPerCall": 10.561208199999964
+    },
+    "enabledVsDisabledPerCallRatio": 24.684247116650262
+  }
+}

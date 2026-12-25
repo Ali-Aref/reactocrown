@@ -32,10 +32,22 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": false,
+    "publisher": "ReactoCrown",
+    "homepage": "https://github.com/reactocrown/reactocrown",
     "category": "DeveloperTool",
     "shortDescription": "Local-first debugger for React Native and Expo",
-    "longDescription": "ReactoCrown is an independent, local-first desktop debugger for React Native and Expo applications. Sprint 01 delivers the desktop shell, design tokens and labeled demo workspace; device connectivity arrives in later sprints.",
+    "longDescription": "ReactoCrown is an independent, local-first desktop debugger for React Native and Expo applications. It provides authenticated loopback capture, persistent logs, network requests, state, storage, queries, navigation, custom commands and session archives with local-only storage and no telemetry or accounts.",
     "copyright": "Copyright © 2026 ReactoCrown",
+    "licenseFile": "../../../LICENSE",
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

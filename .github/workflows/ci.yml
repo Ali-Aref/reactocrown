@@ -69,6 +69,15 @@ jobs:
       - name: Build frontend bundle
         run: pnpm build:web
 
+      - name: Build SDK packages and smoke-test local tarballs
+        run: pnpm build:sdk
+
+      - name: Export production playground Android bundle
+        run: pnpm --filter @reactocrown/playground export:android
+
+      - name: Benchmark regression smoke
+        run: pnpm bench -- --seconds 5 --storage-logs 5000 --storage-queries 5 --sdk-iterations 2000
+
       - name: Compile native desktop crate
         run: pnpm --filter @reactocrown/desktop exec tauri build --debug --no-bundle
 
@@ -111,6 +120,9 @@ jobs:
 
       - name: Frontend tests
         run: pnpm test:ui
+
+      - name: SDK package smoke build
+        run: pnpm build:sdk
 
       - name: Rust tests
         run: cargo test --workspace

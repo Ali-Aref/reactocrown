@@ -4,7 +4,14 @@ The Tauri v2 desktop application for ReactoCrown, a local-first debugger for
 React Native and Expo applications. The UI is React and TypeScript; the native
 shell and preference persistence are Rust.
 
-Sprint 11 adds the **Sessions** library: searchable/status-filtered paginated
+Sprint 12 added the complete **Settings** experience backed by real behavior:
+schema v2 preferences with v1 migration, live appearance density/font-size/locked
+teal accent, startup/launch/reopen-session preferences, connection port/pairing
+TTL/device authorization revocation and restoration, capture/retention limits,
+custom redaction/excluded endpoints, local data deletion with confirmation,
+customizable keyboard shortcuts, and About/licenses. See
+[settings-and-privacy](../../docs/architecture/settings-and-privacy.md) and
+[release](../../docs/release.md). Sprint 11 added the **Sessions** library: searchable/status-filtered paginated
 session metadata with renaming, opening historical sessions in the existing
 read-only inspector layouts, cascade deletion with confirmation, estimated
 session size and database usage/retention summary, crash recovery marking
@@ -129,6 +136,8 @@ pnpm --filter @reactocrown/desktop typecheck  # TypeScript checks
 pnpm test:sdk                                 # Protocol/SDK package tests
 pnpm test:contracts                           # TS + Rust shared protocol fixtures
 pnpm test:integration                         # Real TS SDK ↔ Rust loopback server
+pnpm build:sdk                                # Build SDK tarballs + independent smoke test
+pnpm bench                                    # Release storage/server/SDK benchmarks
 pnpm dev:fixtures                             # Loopback fixture HTTP API on 127.0.0.1:7070
 pnpm dev:clients -- --token <credential>      # Synthetic multi-client device simulator
 pnpm rust:test                                # Rust workspace tests
