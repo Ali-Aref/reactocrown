@@ -14,7 +14,9 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transact
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use crate::redaction::{
+    is_sensitive_key, redact_json_value, redact_text, redact_text_for_mode, REDACTED,
+};
 use crate::sessions::fts_phrase;
 use crate::{escape_like, truncate_chars, StorageConfig, StorageError};
 
@@ -307,17 +309,20 @@ impl CapturedNetworkEvent {
 fn sanitize_headers(
     headers: Option<BTreeMap<String, String>>,
     secrets: &[&str],
+    reveal_sensitive_values: bool,
 ) -> Option<BTreeMap<String, String>> {
     let headers = headers?;
     let mut sanitized = BTreeMap::new();
     for (key, value) in headers.into_iter().take(MAX_NETWORK_HEADER_COUNT) {
-        let (safe_key, _) =
-            truncate_chars(&redact_text(&key, secrets), MAX_NETWORK_HEADER_KEY_CHARS);
-        if is_sensitive_key(&safe_key) {
+        let (safe_key, _) = truncate_chars(
+            &redact_text_for_mode(&key, secrets, &[], reveal_sensitive_values),
+            MAX_NETWORK_HEADER_KEY_CHARS,
+        );
+        if !reveal_sensitive_values && is_sensitive_key(&safe_key) {
             sanitized.insert(safe_key, REDACTED.to_string());
         } else {
             let (safe_value, _) = truncate_chars(
-                &redact_text(&value, secrets),
+                &redact_text_for_mode(&value, secrets, &[], reveal_sensitive_values),
                 MAX_NETWORK_HEADER_VALUE_CHARS,
             );
             sanitized.insert(safe_key, safe_value);
@@ -326,30 +331,39 @@ fn sanitize_headers(
     Some(sanitized)
 }
 
-fn redact_json_strings(value: &mut JsonValue, secrets: &[&str]) {
+fn redact_json_strings(value: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text(text, secrets);
+            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
             *text = cleaned;
         }
         JsonValue::Array(items) => {
             for item in items {
-                redact_json_strings(item, secrets);
+                redact_json_strings(item, secrets, reveal_sensitive_values);
             }
         }
         JsonValue::Object(map) => {
             for item in map.values_mut() {
-                redact_json_strings(item, secrets);
+                redact_json_strings(item, secrets, reveal_sensitive_values);
             }
         }
         _ => {}
     }
 }
 
-fn sanitize_body(body: Option<NetworkBody>, secrets: &[&str]) -> Option<NetworkBody> {
+fn sanitize_body(
+    body: Option<NetworkBody>,
+    config: &StorageConfig,
+    secrets: &[&str],
+) -> Option<NetworkBody> {
     let mut body = body?;
-    redact_json_value(&mut body.value);
-    redact_json_strings(&mut body.value, secrets);
+    if config.reveal_sensitive_values {
+        crate::redaction::redact_json_value_literals(&mut body.value, secrets);
+    }
+    if !config.reveal_sensitive_values {
+        redact_json_value(&mut body.value);
+    }
+    redact_json_strings(&mut body.value, secrets, config.reveal_sensitive_values);
     let encoded_len = serde_json::to_vec(&body.value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
@@ -366,11 +380,19 @@ fn bounded_timing(duration_ms: u64) -> u64 {
     duration_ms.min(MAX_NETWORK_TIMING_MS)
 }
 
-pub fn sanitize_captured_network_start(start: &mut CapturedNetworkStart, secrets: &[&str]) {
-    let (url, _) = truncate_chars(&redact_text(&start.url, secrets), MAX_NETWORK_URL_CHARS);
+pub fn sanitize_captured_network_start(
+    start: &mut CapturedNetworkStart,
+    config: &StorageConfig,
+    secrets: &[&str],
+) {
+    let reveal = config.reveal_sensitive_values;
+    let (url, _) = truncate_chars(
+        &redact_text_for_mode(&start.url, secrets, &[], reveal),
+        MAX_NETWORK_URL_CHARS,
+    );
     start.url = url;
-    start.request_headers = sanitize_headers(start.request_headers.take(), secrets);
-    start.request_body = sanitize_body(start.request_body.take(), secrets);
+    start.request_headers = sanitize_headers(start.request_headers.take(), secrets, reveal);
+    start.request_body = sanitize_body(start.request_body.take(), config, secrets);
     if let Some(size) = start.request_size_bytes.as_mut() {
         *size = (*size).min(1_000_000_000);
     }
@@ -378,18 +400,20 @@ pub fn sanitize_captured_network_start(start: &mut CapturedNetworkStart, secrets
 
 pub fn sanitize_captured_network_complete(
     complete: &mut CapturedNetworkComplete,
+    config: &StorageConfig,
     secrets: &[&str],
 ) {
+    let reveal = config.reveal_sensitive_values;
     if let Some(status_text) = &complete.status_text {
         let (safe, _) = truncate_chars(
-            &redact_text(status_text, secrets),
+            &redact_text_for_mode(status_text, secrets, &[], reveal),
             MAX_NETWORK_STATUS_TEXT_CHARS,
         );
         complete.status_text = Some(safe);
     }
     complete.duration_ms = bounded_timing(complete.duration_ms);
-    complete.response_headers = sanitize_headers(complete.response_headers.take(), secrets);
-    complete.response_body = sanitize_body(complete.response_body.take(), secrets);
+    complete.response_headers = sanitize_headers(complete.response_headers.take(), secrets, reveal);
+    complete.response_body = sanitize_body(complete.response_body.take(), config, secrets);
     if let Some(size) = complete.request_size_bytes.as_mut() {
         *size = (*size).min(1_000_000_000);
     }
@@ -398,9 +422,18 @@ pub fn sanitize_captured_network_complete(
     }
 }
 
-pub fn sanitize_captured_network_failure(failure: &mut CapturedNetworkFailure, secrets: &[&str]) {
+pub fn sanitize_captured_network_failure(
+    failure: &mut CapturedNetworkFailure,
+    config: &StorageConfig,
+    secrets: &[&str],
+) {
     let (message, _) = truncate_chars(
-        &redact_text(&failure.error_message, secrets),
+        &redact_text_for_mode(
+            &failure.error_message,
+            secrets,
+            &[],
+            config.reveal_sensitive_values,
+        ),
         MAX_NETWORK_ERROR_CHARS,
     );
     failure.error_message = message;
@@ -409,9 +442,16 @@ pub fn sanitize_captured_network_failure(failure: &mut CapturedNetworkFailure, s
     }
 }
 
-pub fn sanitize_captured_network_cancel(cancel: &mut CapturedNetworkCancel, secrets: &[&str]) {
+pub fn sanitize_captured_network_cancel(
+    cancel: &mut CapturedNetworkCancel,
+    config: &StorageConfig,
+    secrets: &[&str],
+) {
     if let Some(reason) = &cancel.reason {
-        let (safe, _) = truncate_chars(&redact_text(reason, secrets), MAX_NETWORK_REASON_CHARS);
+        let (safe, _) = truncate_chars(
+            &redact_text_for_mode(reason, secrets, &[], config.reveal_sensitive_values),
+            MAX_NETWORK_REASON_CHARS,
+        );
         cancel.reason = Some(safe);
     }
     if let Some(duration) = cancel.duration_ms.as_mut() {
@@ -419,16 +459,24 @@ pub fn sanitize_captured_network_cancel(cancel: &mut CapturedNetworkCancel, secr
     }
 }
 
-pub fn sanitize_captured_network_event(event: &mut CapturedNetworkEvent, secrets: &[&str]) {
+pub fn sanitize_captured_network_event(
+    event: &mut CapturedNetworkEvent,
+    config: &StorageConfig,
+    secrets: &[&str],
+) {
     match event {
-        CapturedNetworkEvent::Start(start) => sanitize_captured_network_start(start, secrets),
+        CapturedNetworkEvent::Start(start) => {
+            sanitize_captured_network_start(start, config, secrets)
+        }
         CapturedNetworkEvent::Complete(complete) => {
-            sanitize_captured_network_complete(complete, secrets)
+            sanitize_captured_network_complete(complete, config, secrets)
         }
         CapturedNetworkEvent::Failure(failure) => {
-            sanitize_captured_network_failure(failure, secrets)
+            sanitize_captured_network_failure(failure, config, secrets)
         }
-        CapturedNetworkEvent::Cancel(cancel) => sanitize_captured_network_cancel(cancel, secrets),
+        CapturedNetworkEvent::Cancel(cancel) => {
+            sanitize_captured_network_cancel(cancel, config, secrets)
+        }
     }
 }
 
@@ -606,7 +654,7 @@ pub(crate) fn apply_network_events(
     total_count: &mut i64,
 ) -> Result<u64, rusqlite::Error> {
     for event in &mut events {
-        sanitize_captured_network_event(event, &[]);
+        sanitize_captured_network_event(event, config, &[]);
     }
 
     let tx = connection.transaction()?;
@@ -1512,6 +1560,7 @@ pub(crate) fn import_network_details(
 }
 
 pub(crate) fn redact_detail(detail: &mut NetworkDetail, secrets: &[&str]) {
+    let redacting = StorageConfig::default();
     let (url, _) = truncate_chars(
         &redact_text(&detail.request.url, secrets),
         MAX_NETWORK_URL_CHARS,
@@ -1528,10 +1577,10 @@ pub(crate) fn redact_detail(detail: &mut NetworkDetail, secrets: &[&str]) {
         let (safe, _) = truncate_chars(&redact_text(message, secrets), MAX_NETWORK_ERROR_CHARS);
         detail.request.error_message = Some(safe);
     }
-    detail.request_headers = sanitize_headers(detail.request_headers.take(), secrets);
-    detail.response_headers = sanitize_headers(detail.response_headers.take(), secrets);
-    detail.request_body = sanitize_body(detail.request_body.take(), secrets);
-    detail.response_body = sanitize_body(detail.response_body.take(), secrets);
+    detail.request_headers = sanitize_headers(detail.request_headers.take(), secrets, false);
+    detail.response_headers = sanitize_headers(detail.response_headers.take(), secrets, false);
+    detail.request_body = sanitize_body(detail.request_body.take(), &redacting, secrets);
+    detail.response_body = sanitize_body(detail.response_body.take(), &redacting, secrets);
 }
 
 pub(crate) fn export_network_request(

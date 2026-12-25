@@ -1,4 +1,5 @@
 mod preferences;
+mod privacy;
 mod server_manager;
 
 use std::sync::Arc;

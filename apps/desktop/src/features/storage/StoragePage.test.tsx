@@ -322,7 +322,9 @@ describe("StoragePage", () => {
     await user.click(
       within(table).getByRole("button", { name: "Inspect storage key checkout.apiToken" }),
     );
-    expect(await screen.findByText(/Sensitive value masked in the SDK/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Sensitive value masked by storage configuration/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/Demo fixture is fictional and read-only/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit value" })).not.toBeInTheDocument();
 
@@ -646,7 +648,9 @@ describe("StoragePage", () => {
     await user.click(
       await screen.findByRole("button", { name: "Inspect storage key playground.apiToken" }),
     );
-    expect(await screen.findByText(/Sensitive value masked in the SDK/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Sensitive value masked by storage configuration/),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit value" })).not.toBeInTheDocument();
     expect(
       screen.getByText(/Read-only. The connected adapter has not enabled storage mutations./),

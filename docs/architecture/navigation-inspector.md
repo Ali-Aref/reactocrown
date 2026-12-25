@@ -1,5 +1,13 @@
 # Navigation inspector (Sprint 09)
 
+> **Privacy default update:** Desktop preferences default to **Show sensitive
+> values** on (`revealSensitiveValues: true`). The redaction/masking described
+> below applies when that preference is off (plus explicit SDK redaction config,
+> pairing-credential masking, bounds, excluded endpoints and mutation
+> authorization, which remain active in both modes). Raw rows stored while reveal
+> is on are masked at the desktop IPC boundary when the setting is turned off and
+> remain on disk until sessions are deleted; exports and imports always redact.
+
 Status: implemented on Linux with automated SDK/Rust/UI tests, loopback
 integration, web bundle and Android Metro export verification. Figma visual
 acceptance remains blocked (no Figma connection/exports in this environment);

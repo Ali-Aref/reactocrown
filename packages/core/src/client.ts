@@ -93,6 +93,7 @@ import {
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
+  type ExtensionRedactionPolicy,
   type LogEntryInput,
   type QueueConfig,
   type ReactoCrownClient,
@@ -121,6 +122,7 @@ interface ResolvedConfig {
     headers: string[];
     queryParams: string[];
     secrets: string[];
+    builtInDefaults: boolean;
   };
   queue: QueueConfig;
   baseQueue: QueueConfig;
@@ -277,6 +279,7 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
     secrets: [...toRedactionList(config.redaction?.secrets), config.token].filter(
       (secret) => secret.length > 0,
     ),
+    builtInDefaults: config.redaction?.builtInDefaults === true,
   };
   const redactor = createRedactor(baseRedaction);
   const rawClient = config.client ?? {};
@@ -422,18 +425,61 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   const resolved = resolveConfig(config);
 
-  // Remote capture policy can only narrow client capture limits or add
-  // redaction. Client-side configuration always wins when it is stricter.
+  // Desktop capture policy controls built-in defaults and desktop-configured
+  // redaction lists. Explicit SDK redaction and the pairing token still mask.
+  // Client-side configuration never loosens privacy.
   let effectiveMaxMessageChars = MAX_MESSAGE_TEXT;
   let effectiveMaxPayloadBytes = MAX_EVENT_BYTES;
+  let extensionRedactionPolicy: ExtensionRedactionPolicy = {
+    builtInDefaults: resolved.baseRedaction.builtInDefaults,
+    fields: [],
+    headers: [],
+    queryParams: [],
+  };
+  const redactionListeners = new Set<(policy: ExtensionRedactionPolicy) => void>();
+
+  const cloneExtensionRedactionPolicy = (
+    policy: ExtensionRedactionPolicy,
+  ): ExtensionRedactionPolicy => ({
+    builtInDefaults: policy.builtInDefaults,
+    fields: [...policy.fields],
+    headers: [...policy.headers],
+    queryParams: [...policy.queryParams],
+  });
 
   function applyCapturePolicy(policy: CapturePolicyPayload): void {
+    const revealSensitiveValues = policy.revealSensitiveValues === true;
+    const redactionActive = !revealSensitiveValues;
+    const builtInDefaults = resolved.baseRedaction.builtInDefaults || redactionActive;
     resolved.redactor.configure({
-      fields: [...resolved.baseRedaction.fields, ...policy.redactionFields],
-      headers: [...resolved.baseRedaction.headers, ...policy.redactionHeaders],
-      queryParams: [...resolved.baseRedaction.queryParams, ...policy.redactionQueryParams],
+      fields: [
+        ...resolved.baseRedaction.fields,
+        ...(redactionActive ? policy.redactionFields : []),
+      ],
+      headers: [
+        ...resolved.baseRedaction.headers,
+        ...(redactionActive ? policy.redactionHeaders : []),
+      ],
+      queryParams: [
+        ...resolved.baseRedaction.queryParams,
+        ...(redactionActive ? policy.redactionQueryParams : []),
+      ],
       secrets: resolved.baseRedaction.secrets,
+      builtInDefaults,
     });
+    extensionRedactionPolicy = {
+      builtInDefaults,
+      fields: redactionActive ? [...policy.redactionFields] : [],
+      headers: redactionActive ? [...policy.redactionHeaders] : [],
+      queryParams: redactionActive ? [...policy.redactionQueryParams] : [],
+    };
+    for (const listener of Array.from(redactionListeners)) {
+      try {
+        listener(cloneExtensionRedactionPolicy(extensionRedactionPolicy));
+      } catch {
+        // Extension policy callbacks must not break capture.
+      }
+    }
     resolved.queue.maxEvents = Math.min(resolved.baseQueue.maxEvents, policy.maxQueueEvents);
     resolved.queue.maxBytes = resolved.baseQueue.maxBytes;
     resolved.queue.maxAgeMs = resolved.baseQueue.maxAgeMs;
@@ -2256,6 +2302,13 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         return currentCapabilities();
       },
       status: () => cloneStatus(currentStatus),
+      redaction: () => cloneExtensionRedactionPolicy(extensionRedactionPolicy),
+      onRedactionChange: (listener) => {
+        redactionListeners.add(listener);
+        return () => {
+          redactionListeners.delete(listener);
+        };
+      },
       publish: (event) => {
         if (!enabled) {
           return null;

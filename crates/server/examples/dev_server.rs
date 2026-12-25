@@ -6,12 +6,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reactocrown_core::{Core, CoreEvent};
+use reactocrown_core::{Core, CoreEvent, RedactionPolicy};
+use reactocrown_protocol::CapturePolicyPayload;
 use reactocrown_server::{start_server, ServerConfig};
 
-fn parse_args() -> (u16, Option<String>) {
+fn parse_args() -> (u16, Option<String>, bool) {
     let mut port = 0u16;
     let mut token: Option<String> = None;
+    let mut reveal_sensitive_values = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--port" {
@@ -22,18 +24,30 @@ fn parse_args() -> (u16, Option<String>) {
             }
         } else if arg == "--token" {
             token = args.next();
+        } else if arg == "--reveal-sensitive-values" {
+            reveal_sensitive_values = true;
         }
     }
-    (port, token)
+    (port, token, reveal_sensitive_values)
 }
 
 #[tokio::main]
 async fn main() {
-    let (port, fixed_token) = parse_args();
+    let (port, fixed_token, reveal_sensitive_values) = parse_args();
     let core = Arc::new(match fixed_token {
         Some(token) => Core::with_pairing_token(token, Duration::from_secs(30 * 60)),
         None => Core::new(),
     });
+    if reveal_sensitive_values {
+        core.set_redaction_policy(RedactionPolicy {
+            reveal_sensitive_values: true,
+            ..RedactionPolicy::default()
+        });
+        core.set_capture_policy(CapturePolicyPayload {
+            reveal_sensitive_values: true,
+            ..CapturePolicyPayload::default()
+        });
+    }
     let mut events = core.subscribe();
     let config = ServerConfig {
         port,

@@ -71,6 +71,7 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
     token: "rc_test_pairing_credential",
     client: { name: "@reactocrown/react-native", version: "0.1.0" },
     capabilities: ["logs"],
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     batching: { intervalMs: 0, maxEvents: 100, maxBytes: 64 * 1024 },
     ...overrides,

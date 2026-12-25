@@ -40,6 +40,7 @@ use tauri::ipc::Channel;
 use tokio::sync::{broadcast, Mutex};
 
 use crate::preferences::AppPreferences;
+use crate::privacy::{Presentable, RedactionContext};
 
 const PAIRING_TTL_MS: u64 = 30 * 60 * 1000;
 const DEFAULT_SERVER_PORT: u16 = 9090;
@@ -611,24 +612,36 @@ impl ServerManager {
         }
     }
 
+    fn present<T: Presentable>(&self, mut value: T) -> T {
+        if !self.core.capture_policy().reveal_sensitive_values {
+            let policy = self.core.redaction_policy();
+            let token = self.core.pairing_info().token;
+            let context = RedactionContext::new(&policy, &token);
+            value.redact(&context);
+        }
+        value
+    }
+
     pub fn storage_health_snapshot(&self) -> Option<StorageHealth> {
         self.storage_status()
     }
 
     pub async fn list_log_sessions(&self, limit: u32) -> Result<Vec<LogSessionSummary>, String> {
         let storage = self.require_storage()?;
-        storage
+        let sessions = storage
             .list_sessions(limit)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(sessions))
     }
 
     pub async fn query_logs(&self, query: LogQuery) -> Result<LogPage, String> {
         let storage = self.require_storage()?;
-        storage
+        let page = storage
             .query_logs(query)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(page))
     }
 
     pub async fn get_log_detail(
@@ -637,10 +650,11 @@ impl ServerManager {
         event_id: &str,
     ) -> Result<Option<LogDetail>, String> {
         let storage = self.require_storage()?;
-        storage
+        let detail = storage
             .get_log_detail(session_id, event_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn clear_session_logs(&self, session_id: &str) -> Result<ClearLogsResult, String> {
@@ -661,10 +675,11 @@ impl ServerManager {
 
     pub async fn query_network(&self, query: NetworkQuery) -> Result<NetworkPage, String> {
         let storage = self.require_storage()?;
-        storage
+        let page = storage
             .query_network(query)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(page))
     }
 
     pub async fn get_network_detail(
@@ -673,10 +688,11 @@ impl ServerManager {
         request_id: &str,
     ) -> Result<Option<NetworkDetail>, String> {
         let storage = self.require_storage()?;
-        storage
+        let detail = storage
             .get_network_detail(session_id, request_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn clear_session_network(
@@ -706,10 +722,11 @@ impl ServerManager {
         query: SessionLibraryQuery,
     ) -> Result<SessionLibraryPage, String> {
         let storage = self.require_storage()?;
-        storage
+        let page = storage
             .list_session_library(query)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(page))
     }
 
     pub async fn rename_session(
@@ -767,10 +784,11 @@ impl ServerManager {
             return Err("Session search query is invalid.".to_string());
         }
         let storage = self.require_storage()?;
-        storage
+        let results = storage
             .search_session_data(session_id, query, limit)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(results))
     }
 
     pub async fn export_session_archive(&self, session_id: &str) -> Result<SessionArchive, String> {
@@ -846,6 +864,7 @@ impl ServerManager {
             max_message_chars: normalized.max_message_chars,
             max_args_bytes: normalized.max_payload_kb.saturating_mul(1024),
             max_import_bytes: normalized.max_import_mb.saturating_mul(1024 * 1024),
+            reveal_sensitive_values: normalized.reveal_sensitive_values,
             ..StorageConfig::default()
         };
         // Apply the fallible storage update first so a failure leaves the rest
@@ -867,6 +886,7 @@ impl ServerManager {
             redaction_query_params: normalized.redaction_query_params.clone(),
             excluded_endpoints: normalized.excluded_endpoints.clone(),
             allow_network_bodies: normalized.allow_network_body_capture,
+            reveal_sensitive_values: normalized.reveal_sensitive_values,
         };
         self.core.set_storage_config(updated);
         self.core.set_pairing_ttl(Duration::from_secs(
@@ -877,6 +897,7 @@ impl ServerManager {
             headers: normalized.redaction_headers.clone(),
             query_params: normalized.redaction_query_params.clone(),
             excluded_endpoints: normalized.excluded_endpoints.clone(),
+            reveal_sensitive_values: normalized.reveal_sensitive_values,
         });
         self.core.set_capture_policy(capture_policy.clone());
         let runtime = self.runtime.lock().await;
@@ -951,10 +972,11 @@ impl ServerManager {
         session_id: &str,
     ) -> Result<Vec<StateStoreSummary>, String> {
         let storage = self.require_storage()?;
-        storage
+        let stores = storage
             .list_state_stores(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(stores))
     }
 
     pub async fn get_state_store_detail(
@@ -964,10 +986,11 @@ impl ServerManager {
     ) -> Result<Option<StateStoreDetail>, String> {
         validate_state_store_id(store_id)?;
         let storage = self.require_storage()?;
-        storage
+        let detail = storage
             .get_state_store_detail(session_id, store_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn request_state_resync(
@@ -1043,10 +1066,11 @@ impl ServerManager {
     ) -> Result<Vec<StorageProviderSummary>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let providers = storage
             .list_storage_providers(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(providers))
     }
 
     pub async fn query_storage_keys(
@@ -1063,10 +1087,11 @@ impl ServerManager {
             }
         }
         let storage = self.require_storage()?;
-        storage
+        let page = storage
             .query_storage_keys(query)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(page))
     }
 
     async fn active_storage_control(&self) -> Result<ServerControl, String> {
@@ -1133,7 +1158,7 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
-        storage
+        let page = storage
             .query_storage_keys(StorageKeyQuery {
                 session_id: session_id.to_string(),
                 provider_id: provider_id.to_string(),
@@ -1143,7 +1168,8 @@ impl ServerManager {
             })
             .await
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Storage provider was not found for this session.".to_string())
+            .ok_or_else(|| "Storage provider was not found for this session.".to_string())?;
+        Ok(self.present(page))
     }
 
     pub async fn get_storage_key_detail(
@@ -1156,10 +1182,11 @@ impl ServerManager {
         validate_storage_provider_id(provider_id)?;
         validate_storage_key(key)?;
         let storage = self.require_storage()?;
-        storage
+        let detail = storage
             .get_storage_key_detail(session_id, provider_id, key)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn fetch_storage_value(
@@ -1206,11 +1233,12 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
-        storage
+        let detail = storage
             .get_storage_key_detail(session_id, provider_id, key)
             .await
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Storage key was not found for this session.".to_string())
+            .ok_or_else(|| "Storage key was not found for this session.".to_string())?;
+        Ok(self.present(detail))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1323,28 +1351,31 @@ impl ServerManager {
     ) -> Result<Option<QueryIntegrationSummary>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let integration = storage
             .get_query_integration(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(integration))
     }
 
     pub async fn list_queries(&self, session_id: &str) -> Result<Vec<QuerySummary>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let queries = storage
             .list_queries(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(queries))
     }
 
     pub async fn list_mutations(&self, session_id: &str) -> Result<Vec<MutationSummary>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let mutations = storage
             .list_mutations(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(mutations))
     }
 
     pub async fn get_stored_query_detail(
@@ -1355,10 +1386,11 @@ impl ServerManager {
         validate_session_id(session_id)?;
         validate_query_id(query_id)?;
         let storage = self.require_storage()?;
-        storage
+        let detail = storage
             .get_stored_query_detail(session_id, query_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn get_stored_mutation_detail(
@@ -1369,10 +1401,11 @@ impl ServerManager {
         validate_session_id(session_id)?;
         validate_query_id(mutation_id)?;
         let storage = self.require_storage()?;
-        storage
+        let detail = storage
             .get_stored_mutation_detail(session_id, mutation_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(detail))
     }
 
     async fn active_query_control(&self) -> Result<ServerControl, String> {
@@ -1425,11 +1458,12 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
-        storage
+        let detail = storage
             .get_stored_query_detail(session_id, query_id)
             .await
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Query detail was not captured.".to_string())
+            .ok_or_else(|| "Query detail was not captured.".to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn fetch_mutation_detail(
@@ -1475,11 +1509,12 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
-        storage
+        let detail = storage
             .get_stored_mutation_detail(session_id, mutation_id)
             .await
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Mutation detail was not captured.".to_string())
+            .ok_or_else(|| "Mutation detail was not captured.".to_string())?;
+        Ok(self.present(detail))
     }
 
     pub async fn request_query_resync(&self, session_id: &str) -> Result<(), String> {
@@ -1574,10 +1609,11 @@ impl ServerManager {
     ) -> Result<Option<NavigationIntegrationSummary>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let integration = storage
             .get_navigation_integration(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(integration))
     }
 
     pub async fn get_navigation_state(
@@ -1586,10 +1622,11 @@ impl ServerManager {
     ) -> Result<Option<NavigationStateRecord>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let state = storage
             .get_navigation_state(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(state))
     }
 
     pub async fn list_navigation_history(
@@ -1600,10 +1637,11 @@ impl ServerManager {
     ) -> Result<Vec<NavigationHistoryEntry>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let history = storage
             .list_navigation_history(session_id, limit, offset)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(history))
     }
 
     pub async fn get_command_registry(
@@ -1612,10 +1650,11 @@ impl ServerManager {
     ) -> Result<Option<CommandRegistryRecord>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let registry = storage
             .get_command_registry(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(registry))
     }
 
     pub async fn list_command_history(
@@ -1626,10 +1665,11 @@ impl ServerManager {
     ) -> Result<Vec<CommandExecutionRecord>, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        storage
+        let history = storage
             .list_command_history(session_id, limit, offset)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(history))
     }
 
     pub async fn execute_command(
@@ -1666,7 +1706,7 @@ impl ServerManager {
             Ok(response) => {
                 let executed_at_ms = now_ms();
                 storage.flush().await.map_err(|error| error.to_string())?;
-                Ok(CommandExecutionResult {
+                Ok(self.present(CommandExecutionResult {
                     request_id: Some(response.request_id),
                     command_id: command_id.to_string(),
                     command_name: descriptor.name.clone(),
@@ -1679,7 +1719,7 @@ impl ServerManager {
                         .duration_ms
                         .or(Some(executed_at_ms.saturating_sub(started_at_ms))),
                     executed_at_ms,
-                })
+                }))
             }
             Err(ServerActionError::Timeout) => {
                 let executed_at_ms = now_ms();
@@ -1725,10 +1765,11 @@ impl ServerManager {
 
     pub async fn get_session_overview(&self, session_id: &str) -> Result<SessionOverview, String> {
         let storage = self.require_storage()?;
-        storage
+        let overview = storage
             .query_session_overview(session_id)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(overview))
     }
 
     pub async fn set_device_alias(
@@ -1886,7 +1927,7 @@ impl ServerManager {
 
         tauri::async_runtime::spawn(async move {
             let initial_status = manager.status().await;
-            let initial_events = manager.core.snapshot().recent_logs;
+            let initial_events = manager.present(manager.core.snapshot().recent_logs);
             if channel
                 .send(LiveUpdate::Snapshot {
                     status: initial_status,
@@ -2030,6 +2071,7 @@ impl ServerManager {
                         if !pending_logs.is_empty() || lost_logs > 0 {
                             let take = pending_logs.len().min(LIVE_LOG_BATCH_LIMIT);
                             let events: Vec<LogPreview> = pending_logs.drain(..take).collect();
+                            let events = manager.present(events);
                             let dropped = if pending_logs.is_empty() {
                                 let value = lost_logs;
                                 lost_logs = 0;
@@ -3133,6 +3175,204 @@ mod tests {
             .await
             .expect("empty page");
         assert!(empty.rows.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn applies_reveal_preferences_and_masks_historical_reads_when_off() {
+        use reactocrown_protocol::{
+            Capability, ClientMetadata, Event, EventBatchPayload, HttpMethod, LogEntryPayload,
+            LogLevel, NetworkBody, NetworkCompletePayload, NetworkStartPayload, NetworkTransport,
+        };
+        use reactocrown_storage::{LogQuery, NetworkQuery, PageDirection, StorageConfig};
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let manager = ServerManager::with_storage(Some(storage.clone()), None);
+        let mut preferences = AppPreferences {
+            reveal_sensitive_values: true,
+            ..AppPreferences::default()
+        };
+        manager
+            .apply_preferences(&preferences)
+            .await
+            .expect("apply reveal preferences");
+        assert!(manager.core.capture_policy().reveal_sensitive_values);
+        assert!(manager.core.redaction_policy().reveal_sensitive_values);
+
+        let (session_id, _, _) = manager
+            .core
+            .register_session(
+                ClientMetadata {
+                    name: "@reactocrown/react-native".to_string(),
+                    version: "0.1.0".to_string(),
+                    platform: Some("android".to_string()),
+                    device_name: Some("Pixel 8".to_string()),
+                    device_id: Some("device-reveal".to_string()),
+                    app_name: Some("Reveal Test".to_string()),
+                    app_version: Some("1.0.0".to_string()),
+                    os_version: Some("15".to_string()),
+                    runtime_version: None,
+                },
+                vec![Capability::Logs, Capability::Network],
+            )
+            .expect("register");
+        manager
+            .core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![
+                        Event::LogEntry {
+                            id: "evt-reveal-manager".to_string(),
+                            timestamp: now_ms(),
+                            payload: LogEntryPayload {
+                                level: LogLevel::Info,
+                                message: "password=raw-manager-password".to_string(),
+                                source: None,
+                                args: Some(vec![serde_json::json!({
+                                    "password": "raw-manager-arg",
+                                    "safe": "visible"
+                                })]),
+                                stack: None,
+                            },
+                        },
+                        Event::NetworkStart {
+                            id: "evt-reveal-net".to_string(),
+                            timestamp: now_ms(),
+                            payload: NetworkStartPayload {
+                                request_id: "req-reveal-manager".to_string(),
+                                method: HttpMethod::Get,
+                                url: "http://127.0.0.1:7070/v1/tasks?token=raw-query".to_string(),
+                                transport: NetworkTransport::Fetch,
+                                request_headers: None,
+                                request_body: Some(NetworkBody {
+                                    value: serde_json::json!({ "password": "raw-body" }),
+                                    bytes: Some(20),
+                                    truncated: None,
+                                }),
+                                request_body_omitted: None,
+                                request_size_bytes: Some(20),
+                            },
+                        },
+                        Event::NetworkComplete {
+                            id: "evt-reveal-net-complete".to_string(),
+                            timestamp: now_ms() + 5,
+                            payload: NetworkCompletePayload {
+                                request_id: "req-reveal-manager".to_string(),
+                                status: 200,
+                                status_text: Some("OK".to_string()),
+                                duration_ms: 5,
+                                response_headers: None,
+                                response_body: None,
+                                response_body_omitted: None,
+                                request_size_bytes: Some(20),
+                                response_size_bytes: None,
+                                timing: None,
+                            },
+                        },
+                    ],
+                },
+            )
+            .expect("ingest reveal batch");
+        storage.flush().await.expect("flush");
+
+        let revealed_log = manager
+            .get_log_detail(&session_id, "evt-reveal-manager")
+            .await
+            .expect("log detail")
+            .expect("stored");
+        assert!(revealed_log.message.contains("raw-manager-password"));
+        assert!(serde_json::to_string(&revealed_log)
+            .expect("serialize")
+            .contains("raw-manager-arg"));
+        let revealed_network = manager
+            .get_network_detail(&session_id, "req-reveal-manager")
+            .await
+            .expect("network detail")
+            .expect("stored");
+        let revealed_network_json =
+            serde_json::to_string(&revealed_network).expect("serialize network");
+        assert!(revealed_network_json.contains("raw-query"));
+        assert!(revealed_network_json.contains("raw-body"));
+
+        preferences.reveal_sensitive_values = false;
+        manager
+            .apply_preferences(&preferences)
+            .await
+            .expect("apply redacted preferences");
+        assert!(!manager.core.capture_policy().reveal_sensitive_values);
+        let masked_log = manager
+            .get_log_detail(&session_id, "evt-reveal-manager")
+            .await
+            .expect("log detail")
+            .expect("stored");
+        let masked_log_json = serde_json::to_string(&masked_log).expect("serialize");
+        assert!(!masked_log_json.contains("raw-manager-password"));
+        assert!(!masked_log_json.contains("raw-manager-arg"));
+        assert!(masked_log_json.contains("visible"));
+        let masked_page = manager
+            .query_logs(LogQuery {
+                session_id: session_id.clone(),
+                direction: PageDirection::Latest,
+                cursor_id: None,
+                limit: 10,
+                level: None,
+                source: None,
+                search: None,
+            })
+            .await
+            .expect("log page");
+        assert!(!serde_json::to_string(&masked_page)
+            .expect("serialize page")
+            .contains("raw-manager-password"));
+        let masked_network = manager
+            .get_network_detail(&session_id, "req-reveal-manager")
+            .await
+            .expect("network detail")
+            .expect("stored");
+        let masked_network_json =
+            serde_json::to_string(&masked_network).expect("serialize network");
+        assert!(!masked_network_json.contains("raw-query"));
+        assert!(!masked_network_json.contains("raw-body"));
+        let masked_page = manager
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: session_id.clone(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("network page");
+        assert!(!serde_json::to_string(&masked_page)
+            .expect("serialize network page")
+            .contains("raw-query"));
+        let export = manager
+            .export_session_logs(&session_id)
+            .await
+            .expect("export");
+        assert!(!serde_json::to_string(&export)
+            .expect("serialize export")
+            .contains("raw-manager-password"));
+
+        // Turning reveal back on restores stored raw data for display.
+        preferences.reveal_sensitive_values = true;
+        manager
+            .apply_preferences(&preferences)
+            .await
+            .expect("apply reveal preferences again");
+        let revealed_again = manager
+            .get_log_detail(&session_id, "evt-reveal-manager")
+            .await
+            .expect("log detail")
+            .expect("stored");
+        assert!(revealed_again.message.contains("raw-manager-password"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

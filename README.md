@@ -55,6 +55,17 @@ logging during the session and call `disconnect()` when you're done. See the
 [SDK guide](docs/sdk/integration.md) for console and network capture, optional
 inspectors, and connection troubleshooting.
 
+## Privacy
+
+ReactoCrown is local-first: the server binds loopback only and captured sessions
+stay on your machine. Out of the box, **Show sensitive values** is on, so
+captured tokens, authorization headers, passwords, storage values, query keys and
+other sensitive values are displayed in the app. Turn it off in **Settings →
+Privacy & security** to mask new captures and hide previously stored raw values
+in the app. Pairing credentials, excluded endpoints, exports, imports and
+sanitized cURL remain redacted in both modes. Turning the toggle off does not
+scrub raw rows already stored on disk; delete sessions to remove them.
+
 ## More resources
 
 - [Run the desktop app from source](apps/desktop/README.md#development)

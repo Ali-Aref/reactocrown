@@ -1,6 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { desktopQueryClient } from "@/app/query-client";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { PREFERENCES_STORAGE_KEY } from "@/lib/preferences-schema";
@@ -198,6 +199,29 @@ describe("SettingsPage", () => {
     expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain(
       '"allowNetworkBodyCapture":false',
     );
+  });
+
+  it("shows sensitive values by default and toggles redaction from Privacy settings", async () => {
+    const user = userEvent.setup();
+    seedHydratedPreferences({ workspace: "demo" });
+    const clearSpy = vi.spyOn(desktopQueryClient, "clear");
+    render(<SettingsPage />);
+
+    const nav = screen.getByRole("navigation", { name: "Settings categories" });
+    await user.click(within(nav).getByRole("button", { name: /Privacy & security/ }));
+    const reveal = screen.getByRole("switch", { name: "Show sensitive values" });
+    expect(reveal).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("Inactive while Show sensitive values is on")).toBeInTheDocument();
+
+    await user.click(reveal);
+    expect(reveal).toHaveAttribute("aria-checked", "false");
+    expect(usePreferencesStore.getState().preferences.revealSensitiveValues).toBe(false);
+    expect(window.localStorage.getItem(PREFERENCES_STORAGE_KEY)).toContain(
+      '"revealSensitiveValues":false',
+    );
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Active in the SDK and engine")).toBeInTheDocument();
+    clearSpy.mockRestore();
   });
 
   it("saves custom redaction rules and shows built-in privacy protections", async () => {

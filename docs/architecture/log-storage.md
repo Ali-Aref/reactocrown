@@ -68,11 +68,13 @@ UNIQUE(session_id, event_id))`
 
 ### Sanitization and bounds
 
-- Redaction happens in the SDK before queueing/batching. The engine applies a
-  second pass before persistence and again before export:
+- Redaction happens in the SDK before queueing/batching when **Show sensitive
+  values** is off (the default is on, so built-in and desktop-configured rules
+  are skipped for new captures). The engine applies a second pass in redacted
+  mode and validates bounds in both modes; exports always re-redact:
   - sensitive JSON keys (authorization, cookie, token/password/secret/PIN,
     API keys, session IDs, card/SSN-like keys) are replaced with `[redacted]`
-    recursively in structured arguments;
+    recursively in structured arguments while redaction is active;
   - common `Bearer`, `key=value`, `key: value` and query-parameter patterns are
     masked in text;
   - the current pairing credential is passed as an extra literal secret and is

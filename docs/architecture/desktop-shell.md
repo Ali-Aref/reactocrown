@@ -1,5 +1,13 @@
 # Desktop shell architecture (through Sprint 11)
 
+> **Privacy default update:** Desktop preferences default to **Show sensitive
+> values** on (`revealSensitiveValues: true`). The redaction/masking described
+> below applies when that preference is off (plus explicit SDK redaction config,
+> pairing-credential masking, bounds, excluded endpoints and mutation
+> authorization, which remain active in both modes). Raw rows stored while reveal
+> is on are masked at the desktop IPC boundary when the setting is turned off and
+> remain on disk until sessions are deleted; exports and imports always redact.
+
 ## Runtime shape
 
 ```text
@@ -79,15 +87,18 @@ and security contract is in [protocol.md](protocol.md).
   remains authoritative in the desktop app. A localStorage mirror is also kept
   for instant no-flash theme paint on the next launch.
 
-## Preferences schema (`schemaVersion: 2`)
+## Preferences schema (`schemaVersion: 3`)
 
-Schema v2 extends the Sprint 01 fields with appearance density/font size/locked
-teal accent, startup workspace/auto-start/reopen previous session, pairing TTL,
-capture/retention quotas, custom redaction fields/headers/query params, excluded
-endpoints, SDK queue/body policy and customizable palette/sidebar/search keys.
-Schema v1 documents migrate in place with safe defaults; future versions are
-rejected. See [settings-and-privacy.md](settings-and-privacy.md) for the full
-field table, runtime application path and `control.capture_policy` contract.
+Schema v3 extends Sprint 01/Sprint 12 fields with `revealSensitiveValues`
+(default `true`, "Show sensitive values"), plus appearance density/font
+size/locked teal accent, startup workspace/auto-start/reopen previous session,
+pairing TTL, capture/retention quotas, custom redaction fields/headers/query
+params, excluded endpoints, SDK queue/body policy and customizable
+palette/sidebar/search keys. Schema v1/v2 documents migrate in place with safe
+defaults (new reveal profiles default on); future versions are rejected. See
+[settings-and-privacy.md](settings-and-privacy.md) for the full field table,
+runtime application path, read-boundary masking and `control.capture_policy`
+contract.
 
 The Rust and TypeScript normalizers mirror each other and have separate unit
 tests. The file is capped at 64 KiB; corrupt files fall back to defaults with a

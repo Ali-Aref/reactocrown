@@ -73,6 +73,7 @@ function baseConfig(factory: TransportFactory, overrides: Partial<ReactoCrownCon
     client: { name: "@reactocrown/react-native", version: "0.1.0" },
     consoleCapture: false,
     networkCapture: false,
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     random: () => 0.5,
     transportFactory: factory,

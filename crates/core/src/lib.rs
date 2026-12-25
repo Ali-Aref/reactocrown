@@ -17,10 +17,11 @@ use reactocrown_protocol::{
     MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
-    redact_json_value_with, redact_text_with_keys, sanitize_captured_command_registry,
-    sanitize_captured_log, sanitize_captured_navigation_event, sanitize_captured_network_cancel,
-    sanitize_captured_network_complete, sanitize_captured_network_failure,
-    sanitize_captured_network_start, sanitize_captured_query_event, sanitize_captured_state_event,
+    redact_json_value_literals, redact_json_value_with, redact_text_for_mode, redact_text_literals,
+    sanitize_captured_command_registry, sanitize_captured_log, sanitize_captured_navigation_event,
+    sanitize_captured_network_cancel, sanitize_captured_network_complete,
+    sanitize_captured_network_failure, sanitize_captured_network_start,
+    sanitize_captured_query_event, sanitize_captured_state_event,
     sanitize_captured_storage_provider, sanitize_command_execution, CapturedCommandRegistry,
     CapturedLog, CapturedMutationMetadata, CapturedNavigationAction, CapturedNavigationEvent,
     CapturedNavigationIntegration, CapturedNavigationNode, CapturedNavigationState,
@@ -233,13 +234,16 @@ struct State {
 }
 
 /// Desktop privacy/capture rules applied in the engine before anything reaches
-/// SQLite. Redaction settings only ever add masking; built-in rules stay active.
+/// SQLite. When `reveal_sensitive_values` is true, built-in and desktop
+/// redaction rules are skipped for new captures; pairing-credential masking,
+/// bounds and endpoint exclusions still apply.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedactionPolicy {
     pub fields: Vec<String>,
     pub headers: Vec<String>,
     pub query_params: Vec<String>,
     pub excluded_endpoints: Vec<String>,
+    pub reveal_sensitive_values: bool,
 }
 
 fn normalize_redaction_list(values: Vec<String>, max_chars: usize) -> Vec<String> {
@@ -395,6 +399,7 @@ impl Core {
             headers: normalize_redaction_list(policy.headers, 64),
             query_params: normalize_redaction_list(policy.query_params, 64),
             excluded_endpoints: normalize_redaction_list(policy.excluded_endpoints, 256),
+            reveal_sensitive_values: policy.reveal_sensitive_values,
         };
         if let Ok(mut current) = self.redaction_policy.lock() {
             *current = normalized;
@@ -853,6 +858,9 @@ impl Core {
             }
         }
         let pairing_token = self.pairing_info().token;
+        let redaction_policy = self.redaction_policy();
+        let mut storage_config = self.storage_config();
+        storage_config.reveal_sensitive_values = redaction_policy.reveal_sensitive_values;
         let mut record = CommandExecutionRecord {
             session_id: input.session_id,
             request_id: input.request_id,
@@ -867,7 +875,7 @@ impl Core {
             started_at_ms: input.started_at_ms,
             executed_at_ms: input.executed_at_ms,
         };
-        sanitize_command_execution(&mut record, &[pairing_token.as_str()]);
+        sanitize_command_execution(&mut record, &storage_config, &[pairing_token.as_str()]);
         if let Some(storage) = &self.storage {
             storage.insert_command_executions(vec![record]);
         }
@@ -898,8 +906,9 @@ impl Core {
     ) -> Result<BatchOutcome, CoreError> {
         let now = now_ms();
         let preserve_network = self.network_preservation_enabled();
-        let storage_config = self.storage_config();
         let redaction_policy = self.redaction_policy();
+        let mut storage_config = self.storage_config();
+        storage_config.reveal_sensitive_values = redaction_policy.reveal_sensitive_values;
         let mut state = self.inner.lock().expect("core state lock");
         let device_index = state
             .devices
@@ -1032,7 +1041,11 @@ impl Core {
                         request_body_omitted: payload.request_body_omitted,
                         request_size_bytes: payload.request_size_bytes,
                     };
-                    sanitize_captured_network_start(&mut captured, &[&pairing_token]);
+                    sanitize_captured_network_start(
+                        &mut captured,
+                        &storage_config,
+                        &[&pairing_token],
+                    );
                     apply_redaction_policy_to_network_start(
                         &mut captured,
                         &redaction_policy,
@@ -1077,7 +1090,11 @@ impl Core {
                         response_size_bytes: payload.response_size_bytes,
                         timing: payload.timing,
                     };
-                    sanitize_captured_network_complete(&mut captured, &[&pairing_token]);
+                    sanitize_captured_network_complete(
+                        &mut captured,
+                        &storage_config,
+                        &[&pairing_token],
+                    );
                     apply_redaction_policy_to_network_complete(
                         &mut captured,
                         &redaction_policy,
@@ -1116,7 +1133,11 @@ impl Core {
                         error_message: payload.error_message,
                         timed_out: payload.timed_out.unwrap_or(false),
                     };
-                    sanitize_captured_network_failure(&mut captured, &[&pairing_token]);
+                    sanitize_captured_network_failure(
+                        &mut captured,
+                        &storage_config,
+                        &[&pairing_token],
+                    );
                     captured.error_message = redact_policy_text(
                         &captured.error_message,
                         &[&pairing_token],
@@ -1154,7 +1175,11 @@ impl Core {
                         duration_ms: payload.duration_ms,
                         reason: payload.reason,
                     };
-                    sanitize_captured_network_cancel(&mut captured, &[&pairing_token]);
+                    sanitize_captured_network_cancel(
+                        &mut captured,
+                        &storage_config,
+                        &[&pairing_token],
+                    );
                     if let Some(reason) = &captured.reason {
                         captured.reason = Some(redact_policy_text(
                             reason,
@@ -1772,7 +1797,12 @@ fn policy_text_keys(policy: &RedactionPolicy) -> Vec<String> {
 }
 
 fn redact_policy_text(text: &str, secrets: &[&str], policy: &RedactionPolicy) -> String {
-    redact_text_with_keys(text, secrets, &policy_text_keys(policy))
+    redact_text_for_mode(
+        text,
+        secrets,
+        &policy_text_keys(policy),
+        policy.reveal_sensitive_values,
+    )
 }
 
 fn redact_headers_policy(
@@ -1784,6 +1814,10 @@ fn redact_headers_policy(
         return;
     };
     for (key, value) in map.iter_mut() {
+        if policy.reveal_sensitive_values {
+            *value = redact_text_literals(value, secrets);
+            continue;
+        }
         if policy
             .headers
             .iter()
@@ -1822,7 +1856,11 @@ fn apply_redaction_policy_to_log(
     }
     if let Some(args) = &mut log.args {
         for arg in args.iter_mut() {
-            redact_json_value_with(arg, &policy.fields, &policy.query_params);
+            if policy.reveal_sensitive_values {
+                redact_json_value_literals(arg, &[pairing_token]);
+            } else {
+                redact_json_value_with(arg, &policy.fields, &policy.query_params);
+            }
         }
     }
     log
@@ -1833,6 +1871,12 @@ fn apply_redaction_policy_to_network_start(
     policy: &RedactionPolicy,
     pairing_token: &str,
 ) {
+    if policy.reveal_sensitive_values {
+        if let Some(body) = &mut captured.request_body {
+            redact_json_value_literals(&mut body.value, &[pairing_token]);
+        }
+        return;
+    }
     captured.url = redact_policy_text(&captured.url, &[pairing_token], policy);
     redact_headers_policy(&mut captured.request_headers, policy, &[pairing_token]);
     if let Some(body) = &mut captured.request_body {
@@ -1845,6 +1889,12 @@ fn apply_redaction_policy_to_network_complete(
     policy: &RedactionPolicy,
     pairing_token: &str,
 ) {
+    if policy.reveal_sensitive_values {
+        if let Some(body) = &mut captured.response_body {
+            redact_json_value_literals(&mut body.value, &[pairing_token]);
+        }
+        return;
+    }
     if let Some(status_text) = &captured.status_text {
         captured.status_text = Some(redact_policy_text(status_text, &[pairing_token], policy));
     }

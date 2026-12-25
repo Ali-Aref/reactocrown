@@ -1358,6 +1358,10 @@ pub struct CapturePolicyPayload {
     pub redaction_query_params: Vec<String>,
     pub excluded_endpoints: Vec<String>,
     pub allow_network_bodies: bool,
+    /// When true, SDKs skip built-in and desktop-configured redaction for new
+    /// captures. Defaults to false for older policy messages.
+    #[serde(default)]
+    pub reveal_sensitive_values: bool,
 }
 
 impl Default for CapturePolicyPayload {
@@ -1371,6 +1375,7 @@ impl Default for CapturePolicyPayload {
             redaction_query_params: Vec::new(),
             excluded_endpoints: Vec::new(),
             allow_network_bodies: true,
+            reveal_sensitive_values: false,
         }
     }
 }

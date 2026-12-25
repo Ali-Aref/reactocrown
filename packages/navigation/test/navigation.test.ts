@@ -97,6 +97,7 @@ const redactor = buildNavigationRedactor({
   redaction: {
     fields: ["customerEmail"],
     secrets: ["synthetic-nav-secret"],
+    builtInDefaults: true,
   },
 });
 
@@ -357,6 +358,8 @@ function createContext(sessionId = "sess_nav_1"): CapturedContext {
       published.push(event);
       return `evt-${published.length}`;
     },
+    redaction: () => ({ builtInDefaults: false, fields: [], headers: [], queryParams: [] }),
+    onRedactionChange: () => () => undefined,
     info: () => undefined,
   };
   return {
@@ -421,7 +424,11 @@ describe("navigation extension lifecycle", () => {
     const fake = createFakeRef(nestedState());
     const extension = createReactNavigationExtension({
       navigationRef: fake.ref,
-      redaction: { fields: ["customerEmail"], secrets: ["synthetic-nav-secret"] },
+      redaction: {
+        fields: ["customerEmail"],
+        secrets: ["synthetic-nav-secret"],
+        builtInDefaults: true,
+      },
     });
     const captured = createContext();
     const teardown = extension.start?.(captured.context);
@@ -516,7 +523,11 @@ describe("navigation extension lifecycle", () => {
   it("publishes reconnect snapshots for new sessions without duplicate listeners and stays inert before connect", () => {
     const state = nestedState();
     const extension = createExpoRouterNavigationExtension({
-      redaction: { fields: ["customerEmail"], secrets: ["synthetic-nav-secret"] },
+      redaction: {
+        fields: ["customerEmail"],
+        secrets: ["synthetic-nav-secret"],
+        builtInDefaults: true,
+      },
     });
     const captured = createContext();
     captured.setState("connecting");

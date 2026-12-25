@@ -400,6 +400,9 @@
                 },
                 "allowNetworkBodies": {
                   "type": "boolean"
+                },
+                "revealSensitiveValues": {
+                  "type": "boolean"
                 }
               }
             }

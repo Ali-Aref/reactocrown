@@ -385,7 +385,9 @@ describe("NavigationPage", () => {
     expect((await screen.findAllByText(/Fictional demo task detail/)).length).toBeGreaterThan(0);
     expect(screen.queryByText(/demo-secret|raw-token|synthetic@example/)).not.toBeInTheDocument();
     expect(
-      screen.getByText(/Sensitive parameter keys and configured secrets are redacted/),
+      screen.getByText(
+        /Sensitive parameter keys and configured secrets are shown because Show sensitive values is on/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText("Navigation history for this route")).toBeInTheDocument();
     // No remote navigation controls are offered.

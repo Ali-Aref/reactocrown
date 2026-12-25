@@ -14,6 +14,7 @@ import {
   parseQueryParams,
 } from "@/features/network/network-format";
 import type { NetworkDetail } from "@/features/network/network-types";
+import { usePreferencesStore } from "@/app/preferences-store";
 import { copyText } from "@/lib/clipboard";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { httpStatusTone, type StatusTone } from "@/lib/technical";
@@ -153,6 +154,9 @@ function HeaderSection({
 }) {
   const entries = headers ? Object.entries(headers) : [];
   const redactedCount = entries.filter(([, value]) => value.includes("[redacted")).length;
+  const revealSensitiveValues = usePreferencesStore(
+    (state) => state.preferences.revealSensitiveValues,
+  );
   return (
     <section className="flex flex-col gap-1.5">
       <div className="flex items-center gap-2">
@@ -189,8 +193,9 @@ function HeaderSection({
       )}
       {redactedCount > 0 ? (
         <p className="text-[11px] leading-4 text-muted">
-          Sensitive values are masked before capture and cannot be revealed. Redaction is
-          best-effort and not a guarantee against every secret pattern.
+          {revealSensitiveValues
+            ? "Values marked [redacted] were captured while Show sensitive values was off and cannot be restored. Redaction is best-effort and not a guarantee against every secret pattern."
+            : "Sensitive values are masked because Show sensitive values is off. Redaction is best-effort and not a guarantee against every secret pattern."}
         </p>
       ) : null}
     </section>

@@ -34,10 +34,11 @@ import {
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
+  type ExtensionRedactionPolicy,
   type ReactoCrownExtension,
   type RedactionConfig,
 } from "./types";
-import { createRedactor, type Redactor } from "./redaction";
+import { createRedactor, isDefaultSensitiveKey, type Redactor } from "./redaction";
 
 const PROVIDER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const MAX_KEYS_SCANNED_FLOOR = 100;
@@ -216,6 +217,22 @@ function isSensitiveStorageKey(
     return true;
   }
   return segments.join("") !== "" && redactor.isSensitiveKey(segments.join(""));
+}
+
+/** Mutation guard keeps built-in sensitive-key protection even in reveal mode. */
+function isSensitiveStorageKeyGuard(
+  redactor: Redactor,
+  extraKeys: readonly string[],
+  key: string,
+): boolean {
+  if (isSensitiveStorageKey(redactor, extraKeys, key)) {
+    return true;
+  }
+  const segments = keySegments(key);
+  if (segments.some((segment) => isDefaultSensitiveKey(segment))) {
+    return true;
+  }
+  return segments.join("") !== "" && isDefaultSensitiveKey(segments.join(""));
 }
 
 function boundedChars(value: string, maxChars: number, marker = "…[truncated]"): string {
@@ -803,7 +820,17 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     headers: config.redaction?.headers,
     queryParams: config.redaction?.queryParams,
     secrets: config.redaction?.secrets,
+    builtInDefaults: config.redaction?.builtInDefaults === true,
   });
+  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
+    redactor.configure({
+      fields: [...(config.redaction?.fields ?? []), ...policy.fields],
+      headers: [...(config.redaction?.headers ?? []), ...policy.headers],
+      queryParams: [...(config.redaction?.queryParams ?? []), ...policy.queryParams],
+      secrets: config.redaction?.secrets,
+      builtInDefaults: config.redaction?.builtInDefaults === true || policy.builtInDefaults,
+    });
+  };
   const providers = parseProviderConfig(config, redactor);
   const maxKeysScanned = clampInteger(
     config.maxKeysScanned,
@@ -822,6 +849,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     clampInteger(config.previewChars, DEFAULT_PREVIEW_CHARS, PREVIEW_CHARS_FLOOR, 4096),
   );
   let disposed = false;
+  let unsubscribeRedaction: (() => void) | null = null;
 
   const findProvider = (providerId: string): ResolvedProvider | null =>
     providers.find((provider) => provider.providerId === providerId) ?? null;
@@ -1034,7 +1062,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     if (!isValidKeyName(key)) {
       return { ok: false, error: "Storage key is invalid." };
     }
-    if (isSensitiveStorageKey(redactor, provider.sensitiveKeys, key)) {
+    if (isSensitiveStorageKeyGuard(redactor, provider.sensitiveKeys, key)) {
       return { ok: false, error: "Sensitive storage keys cannot be modified." };
     }
     if (!provider.allowedKeys.has(key)) {
@@ -1191,17 +1219,31 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     actions: ["storage.list", "storage.get", "storage.mutate"],
     start(context) {
       if (!disposed) {
+        if (typeof context.redaction === "function") {
+          applyRedactionPolicy(context.redaction());
+        }
+        unsubscribeRedaction =
+          typeof context.onRedactionChange === "function"
+            ? context.onRedactionChange(applyRedactionPolicy)
+            : null;
         publishProviders(context);
       }
       return () => {
         disposed = true;
+        unsubscribeRedaction?.();
+        unsubscribeRedaction = null;
       };
     },
     stop() {
       disposed = true;
+      unsubscribeRedaction?.();
+      unsubscribeRedaction = null;
     },
     onConnect(context) {
       if (!disposed) {
+        if (typeof context.redaction === "function") {
+          applyRedactionPolicy(context.redaction());
+        }
         publishProviders(context);
       }
     },

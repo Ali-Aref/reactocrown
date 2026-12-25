@@ -212,6 +212,7 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
       captureRequestBodies: true,
       captureResponseBodies: true,
     },
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     ...overrides,
   };

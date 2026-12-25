@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { desktopQueryClient } from "@/app/query-client";
 import { usePreferencesStore } from "@/app/preferences-store";
 import { pushToast } from "@/app/toast-store";
 import { CopyButton } from "@/components/CopyButton";
@@ -1107,6 +1108,13 @@ function PrivacySettings() {
   const [deleting, setDeleting] = useState(false);
   const connectedDevices = status?.connectedDevices ?? 0;
 
+  const handleRevealChange = (checked: boolean) => {
+    update({ revealSensitiveValues: checked });
+    // Drop any raw payloads already fetched into inspector caches.
+    void desktopQueryClient.cancelQueries();
+    desktopQueryClient.clear();
+  };
+
   const handleDelete = async () => {
     if (deleting) {
       return;
@@ -1124,10 +1132,34 @@ function PrivacySettings() {
     <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-3 pb-4">
       <PageIntro
         title="Privacy & security"
-        description="Redaction rules are applied before capture reaches storage and again on export. Built-in secret masking cannot be disabled."
+        description="Show captured secrets by default or turn on redaction for new captures, display and exports."
       />
 
-      <SettingsCard title="Built-in redaction" description="Always active in the SDK and engine">
+      <SettingsCard
+        title="Sensitive values"
+        description="Controls captured application data only. Pairing credentials, exports and sanitized cURL stay redacted in both modes."
+      >
+        <SettingRow
+          title="Show sensitive values"
+          description="When on, sensitive headers, tokens, passwords, storage values and configured redaction lists are captured and shown in the app. Turning this off masks new captures and hides previously captured raw values in the app; stored rows are not scrubbed. Secrets may be visible on screen or copied to the clipboard."
+          control={
+            <Switch
+              aria-label="Show sensitive values"
+              checked={preferences.revealSensitiveValues}
+              onCheckedChange={handleRevealChange}
+            />
+          }
+        />
+      </SettingsCard>
+
+      <SettingsCard
+        title="Built-in redaction"
+        description={
+          preferences.revealSensitiveValues
+            ? "Inactive while Show sensitive values is on"
+            : "Active in the SDK and engine"
+        }
+      >
         <FieldList
           fields={[
             { label: "Sensitive headers", value: "Authorization, Cookie, Set-Cookie, X-API-Key" },
@@ -1157,12 +1189,21 @@ function PrivacySettings() {
 
       <SettingsCard
         title="Custom redaction & exclusions"
-        description="Applied to new SDK captures via capture policy; logs and network events are also re-checked in the Rust engine before SQLite/export."
+        description={
+          preferences.revealSensitiveValues
+            ? "Redaction fields, headers and query params apply when Show sensitive values is off. Excluded endpoints always apply."
+            : "Applied to new SDK captures via capture policy; logs and network events are also re-checked in the Rust engine before SQLite/export."
+        }
       >
+        {preferences.revealSensitiveValues ? (
+          <p className="mb-2 text-[11px] leading-4 text-muted">
+            Additional redaction rules are inactive while Show sensitive values is on.
+          </p>
+        ) : null}
         <div className="flex flex-col">
           <RuleListEditor
             title="Additional sensitive fields"
-            description="JSON/object keys to mask recursively in logs, network bodies, state and query details."
+            description="JSON/object keys to mask recursively in logs, network bodies, state and query details when Show sensitive values is off."
             values={preferences.redactionFields}
             placeholder={"customerEmail\naccountNumber"}
             maxChars={64}
@@ -1170,7 +1211,7 @@ function PrivacySettings() {
           />
           <RuleListEditor
             title="Additional sensitive headers"
-            description="Header names whose values must be replaced with [redacted]."
+            description="Header names whose values are replaced with [redacted] when Show sensitive values is off."
             values={preferences.redactionHeaders}
             placeholder={"x-tenant-secret\nx-debug-auth"}
             maxChars={64}
@@ -1178,7 +1219,7 @@ function PrivacySettings() {
           />
           <RuleListEditor
             title="Additional sensitive query params"
-            description="Query parameter names masked in URLs and free-form strings."
+            description="Query parameter names masked in URLs and free-form strings when Show sensitive values is off."
             values={preferences.redactionQueryParams}
             placeholder={"syntheticKey\nshareToken"}
             maxChars={64}
@@ -1186,7 +1227,7 @@ function PrivacySettings() {
           />
           <RuleListEditor
             title="Excluded endpoints"
-            description="URL substrings or prefixes that must not be captured as network requests (for example /v1/health). Matching requests are dropped before persistence."
+            description="URL substrings or prefixes that are never captured as network requests (for example /v1/health), in both modes. Matching requests are dropped before persistence."
             values={preferences.excludedEndpoints}
             placeholder={"/v1/health\n127.0.0.1:7070/v1/private"}
             maxChars={MAX_EXCLUDED_ENDPOINT_CHARS}

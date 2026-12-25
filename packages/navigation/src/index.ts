@@ -8,6 +8,7 @@ import {
   sanitizeNavigationStatePayload,
   sanitizeNavigationText,
   type ExtensionContext,
+  type ExtensionRedactionPolicy,
   type NavigationBoundsConfig,
   type ReactoCrownExtension,
   type RedactionConfig,
@@ -426,8 +427,18 @@ export function createNavigationExtension(
     redactor: buildNavigationRedactor(config),
     bounds: resolveNavigationBounds(config),
   };
+  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
+    resolved.redactor.configure({
+      fields: [...(config.redaction?.fields ?? []), ...policy.fields],
+      headers: [...(config.redaction?.headers ?? []), ...policy.headers],
+      queryParams: [...(config.redaction?.queryParams ?? []), ...policy.queryParams],
+      secrets: config.redaction?.secrets,
+      builtInDefaults: config.redaction?.builtInDefaults === true || policy.builtInDefaults,
+    });
+  };
   let disposed = false;
   let contextRef: ExtensionContext | null = null;
+  let unsubscribeRedaction: (() => void) | null = null;
   const unsubscribers: Array<() => void> = [];
   let cachedObservation: NavigationObservation | null = null;
   let lastSessionId: string | null = null;
@@ -718,6 +729,8 @@ export function createNavigationExtension(
       return;
     }
     disposed = true;
+    unsubscribeRedaction?.();
+    unsubscribeRedaction = null;
     for (const unsubscribe of unsubscribers.splice(0)) {
       try {
         unsubscribe();
@@ -740,6 +753,14 @@ export function createNavigationExtension(
         return () => undefined;
       }
       contextRef = context;
+      if (typeof context.redaction === "function") {
+        applyRedactionPolicy(context.redaction());
+      }
+      unsubscribeRedaction?.();
+      unsubscribeRedaction =
+        typeof context.onRedactionChange === "function"
+          ? context.onRedactionChange(applyRedactionPolicy)
+          : null;
       if (resolved.navigationRef && typeof resolved.navigationRef.addListener === "function") {
         try {
           const unsubscribe = resolved.navigationRef.addListener("state", handleChange);
@@ -773,6 +794,9 @@ export function createNavigationExtension(
         return;
       }
       contextRef = context;
+      if (typeof context.redaction === "function") {
+        applyRedactionPolicy(context.redaction());
+      }
       observe(false);
     },
     report(observation) {

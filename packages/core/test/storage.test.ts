@@ -130,6 +130,7 @@ function baseConfig(factory: TransportFactory): ReactoCrownConfig {
     client: { name: "@reactocrown/react-native", version: "0.1.0" },
     consoleCapture: false,
     networkCapture: false,
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     random: () => 0.5,
     transportFactory: factory,
@@ -219,7 +220,7 @@ describe("createStorageExtension", () => {
     });
     const extension = createStorageExtension({
       providers: [providerA, providerB],
-      redaction: { secrets: ["synthetic-literal-secret"] },
+      redaction: { secrets: ["synthetic-literal-secret"], builtInDefaults: true },
     });
     const published: string[] = [];
     const context = {
@@ -333,7 +334,7 @@ describe("createStorageExtension", () => {
     const extension = createStorageExtension({
       providers: [provider],
       maxValueBytes: 32 * 1024,
-      redaction: { secrets: ["literal-pairing-secret"] },
+      redaction: { secrets: ["literal-pairing-secret"], builtInDefaults: true },
     });
     const context = {
       clientInfo: { name: "test", version: "0.1.0" },
@@ -708,5 +709,70 @@ describe("createStorageExtension", () => {
       expect(response.payload.error).toContain("not supported");
     }
     client.disconnect();
+  });
+
+  it("propagates reveal/redact capture policy to storage extension redaction", async () => {
+    const provider = memoryProvider({
+      providerId: "provider-policy",
+      values: { apiToken: "raw-api-token", note: "plain" },
+    });
+    const extension = createStorageExtension({ providers: [provider] });
+    type Policy = {
+      builtInDefaults: boolean;
+      fields: string[];
+      headers: string[];
+      queryParams: string[];
+    };
+    const state: { policy: Policy; listener: ((next: Policy) => void) | null } = {
+      policy: { builtInDefaults: false, fields: [], headers: [], queryParams: [] },
+      listener: null,
+    };
+    const context = {
+      clientInfo: { name: "test", version: "0.1.0" },
+      capabilities: ["storage"],
+      status: () => ({}),
+      publish: () => "evt",
+      info: () => undefined,
+      redaction: () => state.policy,
+      onRedactionChange: (next: (value: Policy) => void) => {
+        state.listener = next;
+        return () => {
+          state.listener = null;
+        };
+      },
+    } as unknown as ExtensionContext;
+    extension.start?.(context);
+
+    const revealed = unwrapOk(
+      await extension.handleAction?.(
+        action("storage.list", {
+          requestId: "list-reveal",
+          providerId: "provider-policy",
+          operation: "list",
+        }),
+        context,
+      ),
+    );
+    const revealedToken = revealed.list?.keys.find((row) => row.key === "apiToken");
+    expect(revealedToken).toMatchObject({
+      masked: false,
+      preview: "raw-api-token",
+    });
+
+    state.policy = { builtInDefaults: true, fields: [], headers: [], queryParams: [] };
+    state.listener?.(state.policy);
+    const redacted = unwrapOk(
+      await extension.handleAction?.(
+        action("storage.list", {
+          requestId: "list-redact",
+          providerId: "provider-policy",
+          operation: "list",
+        }),
+        context,
+      ),
+    );
+    const redactedToken = redacted.list?.keys.find((row) => row.key === "apiToken");
+    expect(redactedToken).toMatchObject({ masked: true, preview: "[redacted]" });
+    expect(JSON.stringify(redacted)).not.toContain("raw-api-token");
   });
 });

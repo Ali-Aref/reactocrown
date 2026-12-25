@@ -98,11 +98,13 @@ No Reactotron message, field or compatibility mode exists.
   Errors are sanitized and bounded. Duration is measured from call/send to
   response; no DNS/connect/TLS/TTFB/download phases are invented. Timing tab
   shows only reported phases and labels missing phases "Not reported by SDK".
-- Redaction before queueing: URL query/secret patterns, sensitive headers
-  (`authorization`, `cookie`, `x-api-key`, `token`, etc. → `[redacted]`),
-  structured body keys and free-form strings, plus configured literal secrets
-  and the current pairing credential. This remains best-effort pattern/key
-  redaction, not a guarantee for every secret shape.
+- Redaction before queueing (when **Show sensitive values** is off; default on
+  skips built-in and desktop-configured lists): URL query/secret patterns,
+  sensitive headers (`authorization`, `cookie`, `x-api-key`, `token`, etc. →
+  `[redacted]`), structured body keys and free-form strings, plus configured
+  literal secrets and the current pairing credential. The pairing credential is
+  always masked and excluded endpoints are always dropped. This remains
+  best-effort pattern/key redaction, not a guarantee for every secret shape.
 - Coverage limits: native networking modules, Axios through non-XHR custom
   adapters or native transports not backed by global fetch/XHR, binaries,
   streams skipped above, and requests made before connect/after disconnect are
@@ -159,10 +161,13 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   global overflow evict oldest rows and update session counts. `clear_session_network`
   deletes only that session’s requests/details and leaves logs/other sessions
   intact.
-- Second-pass sanitization before write/export: URL redacted and capped 2048;
-  headers masked by sensitive key, redacted/capped values, max 64; body keys
-  redacted recursively with literal secrets, serialized body capped 32 KiB with
-  truncation flag; status/error/cancel text redacted and bounded.
+- Second-pass sanitization bounds before write: URL capped 2048; headers values
+  capped and max 64; body values bounded to 32 KiB with truncation flag;
+  status/error/cancel text bounded. When **Show sensitive values** is off,
+  built-in and desktop-configured rules also redact URL query/secret patterns,
+  sensitive header values, body keys recursively and text; when on (default)
+  raw bounded values are stored. Pairing-credential literal masking and
+  excluded endpoints apply in both modes.
 - Exports: `reactocrown.network.v1` session document and
   `reactocrown.network-request.v1` single request document written under
   `app-data/exports/` (mode `0600`, atomic temp+rename) with all values

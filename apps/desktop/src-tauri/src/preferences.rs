@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
-pub const PREFERENCES_SCHEMA_VERSION: u32 = 2;
+pub const PREFERENCES_SCHEMA_VERSION: u32 = 3;
 pub const PREFERENCES_FILE_NAME: &str = "preferences.json";
 pub const MAX_PREFERENCES_BYTES: u64 = 64 * 1024;
 pub const DEFAULT_PORT: u16 = 9090;
@@ -121,6 +121,7 @@ pub struct AppPreferences {
     pub max_import_mb: usize,
     pub sdk_max_queue_events: usize,
     pub allow_network_body_capture: bool,
+    pub reveal_sensitive_values: bool,
     pub redaction_fields: Vec<String>,
     pub redaction_headers: Vec<String>,
     pub redaction_query_params: Vec<String>,
@@ -162,6 +163,7 @@ impl Default for AppPreferences {
             max_import_mb: DEFAULT_MAX_IMPORT_MB,
             sdk_max_queue_events: DEFAULT_SDK_MAX_QUEUE_EVENTS,
             allow_network_body_capture: true,
+            reveal_sensitive_values: true,
             redaction_fields: Vec::new(),
             redaction_headers: Vec::new(),
             redaction_query_params: Vec::new(),
@@ -401,7 +403,7 @@ mod tests {
     #[test]
     fn defaults_are_stable() {
         let preferences = AppPreferences::default();
-        assert_eq!(preferences.schema_version, 2);
+        assert_eq!(preferences.schema_version, 3);
         assert_eq!(preferences.theme, ThemePreference::Dark);
         assert!(!preferences.sidebar_collapsed);
         assert_eq!(preferences.inspector_position, InspectorPosition::Right);
@@ -424,6 +426,7 @@ mod tests {
         assert_eq!(preferences.max_payload_kb, 32);
         assert!(preferences.shortcuts_enabled);
         assert_eq!(preferences.shortcut_palette, "k");
+        assert!(preferences.reveal_sensitive_values);
     }
 
     #[test]
@@ -461,7 +464,7 @@ mod tests {
         let loaded = load_from_path(&path).expect("load preferences");
         assert_eq!(loaded, preferences.normalized());
         let raw = fs::read_to_string(&path).expect("read saved file");
-        assert!(raw.contains("\"schemaVersion\": 2"));
+        assert!(raw.contains("\"schemaVersion\": 3"));
         assert!(raw.contains("\"workspace\": \"demo\""));
         assert!(raw.contains("\"density\": \"compact\""));
         let _ = fs::remove_dir_all(path.parent().unwrap());
@@ -478,12 +481,26 @@ mod tests {
             }"#,
         )
         .expect("migrate v1 preferences");
-        assert_eq!(parsed.schema_version, 2);
+        assert_eq!(parsed.schema_version, 3);
         assert_eq!(parsed.theme, ThemePreference::Light);
         assert!(parsed.sidebar_collapsed);
         assert_eq!(parsed.port, 9150);
         assert!(parsed.auto_start_server);
         assert_eq!(parsed.max_sessions, DEFAULT_MAX_SESSIONS);
+        assert!(parsed.reveal_sensitive_values);
+    }
+
+    #[test]
+    fn migrates_v2_preferences_to_reveal_and_preserves_explicit_false() {
+        let defaulted = parse_preferences(r#"{"schemaVersion": 2, "theme": "light"}"#)
+            .expect("migrate v2 preferences");
+        assert_eq!(defaulted.schema_version, 3);
+        assert_eq!(defaulted.theme, ThemePreference::Light);
+        assert!(defaulted.reveal_sensitive_values);
+
+        let explicit = parse_preferences(r#"{"schemaVersion": 3, "revealSensitiveValues": false}"#)
+            .expect("explicit false");
+        assert!(!explicit.reveal_sensitive_values);
     }
 
     #[test]
@@ -564,7 +581,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_schema_version() {
-        let error = parse_preferences(r#"{"schemaVersion": 3}"#).unwrap_err();
+        let error = parse_preferences(r#"{"schemaVersion": 4}"#).unwrap_err();
         assert_eq!(error, PreferencesError::UnsupportedVersion);
     }
 

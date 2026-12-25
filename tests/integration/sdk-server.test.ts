@@ -41,7 +41,9 @@ interface ServerHarness {
 
 const devServerBinary = resolve(process.cwd(), "target/debug/examples/dev_server");
 
-function spawnHarness(options: { port?: number; token?: string } = {}): Promise<ServerHarness> {
+function spawnHarness(
+  options: { port?: number; token?: string; revealSensitiveValues?: boolean } = {},
+): Promise<ServerHarness> {
   return new Promise((resolvePromise, reject) => {
     if (!existsSync(devServerBinary)) {
       reject(
@@ -54,6 +56,9 @@ function spawnHarness(options: { port?: number; token?: string } = {}): Promise<
     const args = ["--port", String(options.port ?? 0)];
     if (options.token) {
       args.push("--token", options.token);
+    }
+    if (options.revealSensitiveValues) {
+      args.push("--reveal-sensitive-values");
     }
     const child = spawn(devServerBinary, args, {
       stdio: ["pipe", "pipe", "pipe"],
@@ -433,6 +438,36 @@ describe("real TypeScript SDK to Rust loopback server", () => {
 
   afterAll(async () => {
     await server.stop();
+  });
+
+  it("shows raw log values when reveal policy is enabled while masking the pairing token", async () => {
+    const revealServer = await spawnHarness({ revealSensitiveValues: true });
+    const client = createReactoCrown({
+      url: revealServer.ready.address,
+      token: revealServer.ready.token,
+      client: { deviceName: "Reveal Pixel", appName: "Reveal Playground" },
+      capabilities: ["logs"],
+      consoleCapture: false,
+      networkCapture: false,
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    try {
+      await client.connect();
+      client.info(`password=integration-visible-secret token=${revealServer.ready.token}`, {
+        password: "integration-raw-arg",
+        safe: "visible",
+      });
+      const line = await revealServer.waitForLog((entry) =>
+        entry.includes("integration-visible-secret"),
+      );
+      expect(line).toContain("password=integration-visible-secret");
+      expect(line).not.toContain(revealServer.ready.token);
+      expect(line).toContain("token=[redacted]");
+    } finally {
+      client.disconnect();
+      await revealServer.stop();
+    }
   });
 
   it("handshakes, sends a redacted live log and rejects a wrong credential", async () => {

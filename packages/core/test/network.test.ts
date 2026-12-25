@@ -79,6 +79,7 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
     },
     consoleCapture: false,
     networkCapture: true,
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     random: () => 0.5,
     ...overrides,

@@ -128,7 +128,9 @@ describe("NetworkPage demo fixture", () => {
     expect(screen.getAllByText("content-type").length).toBeGreaterThanOrEqual(2);
     await user.click(screen.getByText("/v1/session").closest("[data-request-id]")!);
     expect(
-      screen.getAllByText(/Sensitive values are masked before capture/).length,
+      screen.getAllByText(
+        /Values marked \[redacted\] were captured while Show sensitive values was off/,
+      ).length,
     ).toBeGreaterThan(0);
     await user.click(screen.getByText("/v1/orders/preview").closest("[data-request-id]")!);
 

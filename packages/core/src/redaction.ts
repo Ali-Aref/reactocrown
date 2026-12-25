@@ -104,10 +104,16 @@ export interface RedactorOptions extends RedactionConfig {
   secrets?: string[];
 }
 
+export function isDefaultSensitiveKey(key: string): boolean {
+  const normalized = normalizeKey(key);
+  return normalized.length > 0 && DEFAULT_SENSITIVE_KEYS.includes(normalized);
+}
+
 export class Redactor {
   private sensitiveKeys = new Set<string>();
   private secrets: string[] = [];
   private queryPattern = /$^/g;
+  private builtInDefaults = true;
 
   constructor(options: RedactorOptions = {}) {
     this.configure(options);
@@ -119,10 +125,17 @@ export class Redactor {
    * additions without reinstalling hooks.
    */
   configure(options: RedactorOptions = {}): void {
+    const builtInDefaults = options.builtInDefaults !== false;
+    this.builtInDefaults = builtInDefaults;
     const fields = normalizeConfigList(options.fields);
     const headers = normalizeConfigList(options.headers);
     const queryParams = normalizeConfigList(options.queryParams);
-    const keys = [...DEFAULT_SENSITIVE_KEYS, ...fields, ...headers, ...queryParams];
+    const keys = [
+      ...(builtInDefaults ? DEFAULT_SENSITIVE_KEYS : []),
+      ...fields,
+      ...headers,
+      ...queryParams,
+    ];
     this.sensitiveKeys = new Set(keys.map(normalizeKey).filter((key) => key.length > 0));
     const rawSecrets = Array.isArray(options.secrets) ? options.secrets : [];
     this.secrets = Array.from(
@@ -138,11 +151,21 @@ export class Redactor {
           .sort((a, b) => b.length - a.length),
       ),
     );
-    const textKeys = Array.from(new Set(DEFAULT_QUERY_KEYS.concat(queryParams, fields, headers)));
-    this.queryPattern = new RegExp(
-      `(^|[?&\\s,;])((?:${textKeys.map((key) => escapeRegExp(key)).join("|")})=)([^&#\\s,;]+)`,
-      "gi",
+    const textKeys = Array.from(
+      new Set([
+        ...(builtInDefaults ? DEFAULT_QUERY_KEYS : []),
+        ...queryParams,
+        ...fields,
+        ...headers,
+      ]),
     );
+    this.queryPattern =
+      textKeys.length > 0
+        ? new RegExp(
+            `(^|[?&\\s,;])((?:${textKeys.map((key) => escapeRegExp(key)).join("|")})=)([^&#\\s,;]+)`,
+            "gi",
+          )
+        : /$^/g;
   }
 
   isSensitiveKey(key: string): boolean {
@@ -156,11 +179,13 @@ export class Redactor {
         result = result.split(secret).join(REDACTED);
       }
     }
-    result = result.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`);
-    result = result.replace(
-      /\b(password|passwd|pin|token|access_token|refresh_token|secret|api[_-]?key|authorization|cookie)\s*([:=])\s*([^\s&;,]+)/gi,
-      `$1$2${REDACTED}`,
-    );
+    if (this.builtInDefaults) {
+      result = result.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`);
+      result = result.replace(
+        /\b(password|passwd|pin|token|access_token|refresh_token|secret|api[_-]?key|authorization|cookie)\s*([:=])\s*([^\s&;,]+)/gi,
+        `$1$2${REDACTED}`,
+      );
+    }
     result = result.replace(this.queryPattern, `$1$2${REDACTED}`);
     return result;
   }

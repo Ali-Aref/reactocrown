@@ -17,7 +17,7 @@ import {
 describe("preferences schema", () => {
   it("uses Figma-matched stable defaults", () => {
     expect(DEFAULT_PREFERENCES).toEqual({
-      schemaVersion: 2,
+      schemaVersion: 3,
       theme: "dark",
       density: "comfortable",
       fontSize: "medium",
@@ -45,6 +45,7 @@ describe("preferences schema", () => {
       maxImportMb: 64,
       sdkMaxQueueEvents: 20_000,
       allowNetworkBodyCapture: true,
+      revealSensitiveValues: true,
       redactionFields: [],
       redactionHeaders: [],
       redactionQueryParams: [],
@@ -107,7 +108,7 @@ describe("preferences schema", () => {
   });
 
   it("discards fields from unsupported future schema versions", () => {
-    expect(normalizePreferences({ schemaVersion: 3, theme: "light", workspace: "demo" })).toEqual(
+    expect(normalizePreferences({ schemaVersion: 4, theme: "light", workspace: "demo" })).toEqual(
       DEFAULT_PREFERENCES,
     );
   });
@@ -119,12 +120,28 @@ describe("preferences schema", () => {
       sidebarCollapsed: true,
       port: 9150,
     });
-    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.schemaVersion).toBe(3);
     expect(migrated.theme).toBe("light");
     expect(migrated.sidebarCollapsed).toBe(true);
     expect(migrated.port).toBe(9150);
     expect(migrated.autoStartServer).toBe(true);
     expect(migrated.maxSessions).toBe(200);
+    expect(migrated.revealSensitiveValues).toBe(true);
+  });
+
+  it("migrates schema v2 preferences to reveal sensitive values by default", () => {
+    const migrated = normalizePreferences({
+      schemaVersion: 2,
+      theme: "light",
+      allowNetworkBodyCapture: false,
+    });
+    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.theme).toBe("light");
+    expect(migrated.allowNetworkBodyCapture).toBe(false);
+    expect(migrated.revealSensitiveValues).toBe(true);
+
+    const explicit = normalizePreferences({ schemaVersion: 3, revealSensitiveValues: false });
+    expect(explicit.revealSensitiveValues).toBe(false);
   });
 
   it("normalizes capture, privacy and shortcut preferences", () => {

@@ -10,6 +10,7 @@ import {
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
+  type ExtensionRedactionPolicy,
   type QueryBoundsConfig,
   type ReactoCrownExtension,
   type RedactionConfig,
@@ -284,6 +285,16 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
   const redactor = buildQueryRedactor({
     redaction: resolved.redaction,
   });
+  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
+    redactor.configure({
+      fields: [...(resolved.redaction?.fields ?? []), ...policy.fields],
+      headers: [...(resolved.redaction?.headers ?? []), ...policy.headers],
+      queryParams: [...(resolved.redaction?.queryParams ?? []), ...policy.queryParams],
+      secrets: resolved.redaction?.secrets,
+      builtInDefaults: resolved.redaction?.builtInDefaults === true || policy.builtInDefaults,
+    });
+  };
+  let unsubscribeRedaction: (() => void) | null = null;
   const queryCache = resolved.client.getQueryCache();
   const mutationCache = resolved.client.getMutationCache();
 
@@ -719,6 +730,8 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
       return;
     }
     disposed = true;
+    unsubscribeRedaction?.();
+    unsubscribeRedaction = null;
     for (const unsubscribe of unsubscribers.splice(0)) {
       try {
         unsubscribe();
@@ -877,6 +890,14 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
         return () => undefined;
       }
       contextRef = context;
+      if (typeof context.redaction === "function") {
+        applyRedactionPolicy(context.redaction());
+      }
+      unsubscribeRedaction?.();
+      unsubscribeRedaction =
+        typeof context.onRedactionChange === "function"
+          ? context.onRedactionChange(applyRedactionPolicy)
+          : null;
       unsubscribers.push(
         queryCache.subscribe((event) => handleQueryCacheEvent(event as QueryCacheEvent)),
       );
@@ -896,6 +917,9 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
         return;
       }
       contextRef = context;
+      if (typeof context.redaction === "function") {
+        applyRedactionPolicy(context.redaction());
+      }
       publishFullState(context);
     },
     handleAction(action, context) {

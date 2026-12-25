@@ -95,6 +95,7 @@ function config(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConfig {
     token: "rc_console_test_token",
     client: { name: "@reactocrown/react-native", version: "0.1.0", appName: "Console Test" },
     capabilities: ["logs"],
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     ...overrides,
   };

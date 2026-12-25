@@ -1,5 +1,13 @@
 # Zustand State Inspector and first-party extension lifecycle (Sprint 06)
 
+> **Privacy default update:** Desktop preferences default to **Show sensitive
+> values** on (`revealSensitiveValues: true`). The redaction/masking described
+> below applies when that preference is off (plus explicit SDK redaction config,
+> pairing-credential masking, bounds, excluded endpoints and mutation
+> authorization, which remain active in both modes). Raw rows stored while reveal
+> is on are masked at the desktop IPC boundary when the setting is turned off and
+> remain on disk until sessions are deleted; exports and imports always redact.
+
 ## Scope and boundaries
 
 Sprint 06 delivers the first complete application-state inspection workflow:

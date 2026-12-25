@@ -47,6 +47,8 @@ function createContext(sessionId = "sess_queries_1"): CapturedContext {
       published.push(event);
       return `evt-${published.length}`;
     },
+    redaction: () => ({ builtInDefaults: false, fields: [], headers: [], queryParams: [] }),
+    onRedactionChange: () => () => undefined,
     info: () => undefined,
   };
   return {
@@ -137,7 +139,7 @@ describe("createReactQueryExtension", () => {
     ).toThrow(/printable/);
 
     const client = new QueryClient();
-    const extension = createReactQueryExtension({ client });
+    const extension = createReactQueryExtension({ client, redaction: { builtInDefaults: true } });
     const captured = createContext();
     const teardown = extension.start?.(captured.context);
     expect(typeof teardown).toBe("function");
@@ -152,7 +154,7 @@ describe("createReactQueryExtension", () => {
   it("maps query status, fetch status, stale state, observers and timestamps", async () => {
     const client = new QueryClient();
     const captured = createContext();
-    const extension = createReactQueryExtension({ client });
+    const extension = createReactQueryExtension({ client, redaction: { builtInDefaults: true } });
     const teardown = await Promise.resolve(extension.start?.(captured.context));
 
     await client.fetchQuery({
@@ -285,7 +287,7 @@ describe("createReactQueryExtension", () => {
   it("coalesces metadata updates and captures mutation lifecycle read-only", async () => {
     const client = new QueryClient();
     const captured = createContext();
-    const extension = createReactQueryExtension({ client });
+    const extension = createReactQueryExtension({ client, redaction: { builtInDefaults: true } });
     extension.start?.(captured.context);
 
     client.setQueryData(["counter"], 1);
@@ -363,6 +365,7 @@ describe("createReactQueryExtension", () => {
     const extension = createReactQueryExtension({
       client,
       redaction: {
+        builtInDefaults: true,
         secrets: ["integration-literal-secret"],
         fields: ["customerEmail"],
       },
@@ -510,6 +513,7 @@ describe("createReactQueryExtension", () => {
     const extension = createReactQueryExtension({
       client: client2,
       actions: { enabled: true, allowed: ["refetch", "invalidate", "reset", "remove"] },
+      redaction: { builtInDefaults: true },
     });
     const teardown = extension.start?.(captured.context);
     await client2.fetchQuery({ queryKey: ["tasks"], queryFn: refetchSpy, retry: false });
@@ -601,6 +605,7 @@ describe("createReactQueryExtension", () => {
     const failureExtension = createReactQueryExtension({
       client: client4,
       actions: { enabled: true, allowed: ["refetch"] },
+      redaction: { builtInDefaults: true },
     });
     failureExtension.start?.(failureContext.context);
     const failingFn = vi
@@ -732,6 +737,7 @@ describe("createReactQueryExtension", () => {
       createReactQueryExtension({
         client,
         actions: { enabled: true, allowed: ["invalidate"] },
+        redaction: { builtInDefaults: true },
       }),
     );
     await client.fetchQuery({

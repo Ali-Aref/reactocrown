@@ -15,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{truncate_chars, StorageConfig, StorageError};
 
 pub const MAX_QUERY_VALUE_BYTES_CEILING: usize = 48 * 1024;
@@ -221,23 +221,32 @@ fn is_valid_query_id(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
 }
 
-fn redact_query_strings(value: &mut JsonValue, secrets: &[&str], max_chars: usize) {
+fn redact_query_strings(
+    value: &mut JsonValue,
+    secrets: &[&str],
+    max_chars: usize,
+    reveal_sensitive_values: bool,
+) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text(text, secrets);
+            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
             let (bounded, _) = truncate_chars(&cleaned, max_chars);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             for item in items {
-                redact_query_strings(item, secrets, max_chars);
+                redact_query_strings(item, secrets, max_chars, reveal_sensitive_values);
             }
         }
         JsonValue::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                let safe_key = truncate_chars(&redact_text(&key, secrets), 128).0;
-                if is_sensitive_key(&key) {
+                let safe_key = truncate_chars(
+                    &redact_text_for_mode(&key, secrets, &[], reveal_sensitive_values),
+                    128,
+                )
+                .0;
+                if !reveal_sensitive_values && is_sensitive_key(&key) {
                     if safe_key != key {
                         map.remove(&key);
                     }
@@ -247,7 +256,7 @@ fn redact_query_strings(value: &mut JsonValue, secrets: &[&str], max_chars: usiz
                 let Some(mut entry) = map.remove(&key) else {
                     continue;
                 };
-                redact_query_strings(&mut entry, secrets, max_chars);
+                redact_query_strings(&mut entry, secrets, max_chars, reveal_sensitive_values);
                 map.entry(safe_key).or_insert(entry);
             }
         }
@@ -299,9 +308,16 @@ fn trim_container(value: &mut JsonValue, max_items: usize) -> bool {
     }
 }
 
-fn sanitize_query_key(key: &mut JsonValue, secrets: &[&str]) {
-    redact_json_value(key);
-    redact_query_strings(key, secrets, MAX_QUERY_KEY_STRING_CHARS);
+fn sanitize_query_key(key: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
+    if !reveal_sensitive_values {
+        redact_json_value(key);
+    }
+    redact_query_strings(
+        key,
+        secrets,
+        MAX_QUERY_KEY_STRING_CHARS,
+        reveal_sensitive_values,
+    );
     trim_container(key, MAX_QUERY_KEY_ITEMS);
 }
 
@@ -311,9 +327,12 @@ fn sanitize_query_value(
     max_string_chars: usize,
     max_items: usize,
     max_bytes: usize,
+    reveal_sensitive_values: bool,
 ) -> bool {
-    redact_json_value(value);
-    redact_query_strings(value, secrets, max_string_chars);
+    if !reveal_sensitive_values {
+        redact_json_value(value);
+    }
+    redact_query_strings(value, secrets, max_string_chars, reveal_sensitive_values);
     let mut truncated = trim_container(value, max_items);
     let oversized_strings = contains_oversized_strings(value, max_string_chars);
     truncated |= oversized_strings;
@@ -375,18 +394,18 @@ pub fn sanitize_captured_query_event(
     config: &StorageConfig,
     secrets: &[&str],
 ) {
+    let reveal = config.reveal_sensitive_values;
     match event {
         CapturedQueryEvent::Integration(integration) => {
             integration.actions = sanitize_action_list(&integration.actions);
-            let _ = config;
+            let _ = reveal;
         }
         CapturedQueryEvent::Query(query) => {
-            sanitize_query_key(&mut query.query_key, secrets);
-            let _ = config;
+            sanitize_query_key(&mut query.query_key, secrets, reveal);
         }
         CapturedQueryEvent::Mutation(mutation) => {
             if let Some(key) = &mut mutation.mutation_key {
-                sanitize_query_key(key, secrets);
+                sanitize_query_key(key, secrets, reveal);
             }
         }
         CapturedQueryEvent::Removed(removed) => {
@@ -402,7 +421,8 @@ fn sanitize_query_detail(
     config: &StorageConfig,
     secrets: &[&str],
 ) {
-    sanitize_query_key(&mut detail.query_key, secrets);
+    let reveal = config.reveal_sensitive_values;
+    sanitize_query_key(&mut detail.query_key, secrets, reveal);
     if !detail.has_data {
         detail.data = JsonValue::Null;
         detail.data_truncated = false;
@@ -414,6 +434,7 @@ fn sanitize_query_detail(
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             config.max_query_value_bytes,
+            reveal,
         );
         detail.data_truncated |= truncated;
         detail.data_bytes = serde_json::to_vec(&detail.data)
@@ -430,6 +451,7 @@ fn sanitize_query_detail(
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             4096,
+            reveal,
         );
         detail.error_truncated |= truncated;
     }
@@ -443,8 +465,9 @@ fn sanitize_mutation_detail(
     config: &StorageConfig,
     secrets: &[&str],
 ) {
+    let reveal = config.reveal_sensitive_values;
     if let Some(key) = &mut detail.mutation_key {
-        sanitize_query_key(key, secrets);
+        sanitize_query_key(key, secrets, reveal);
     }
     if !detail.has_variables {
         detail.variables = JsonValue::Null;
@@ -457,6 +480,7 @@ fn sanitize_mutation_detail(
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             config.max_query_value_bytes,
+            reveal,
         );
         detail.variables_truncated |= truncated;
         detail.variables_bytes = serde_json::to_vec(&detail.variables)
@@ -474,6 +498,7 @@ fn sanitize_mutation_detail(
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             config.max_query_value_bytes,
+            reveal,
         );
         detail.data_truncated |= truncated;
         detail.data_bytes = serde_json::to_vec(&detail.data)
@@ -490,6 +515,7 @@ fn sanitize_mutation_detail(
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             4096,
+            reveal,
         );
         detail.error_truncated |= truncated;
     }

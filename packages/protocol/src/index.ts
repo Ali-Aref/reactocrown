@@ -588,6 +588,8 @@ export interface CapturePolicyPayload {
   redactionQueryParams: string[];
   excludedEndpoints: string[];
   allowNetworkBodies: boolean;
+  /** When true, SDKs skip built-in and desktop-configured redaction for new captures. */
+  revealSensitiveValues?: boolean;
 }
 
 export type Event =
@@ -2866,14 +2868,16 @@ function validateCapturePolicyPayload(value: unknown): asserts value is CaptureP
       "excludedEndpoints",
       "allowNetworkBodies",
     ],
-    [],
+    ["revealSensitiveValues"],
     "control.capture_policy payload",
   );
   if (
     !isIntegerInRange(record.maxMessageChars, 256, MAX_TEXT_CHARS) ||
     !isIntegerInRange(record.maxQueueEvents, 1, 20_000) ||
     !isIntegerInRange(record.maxPayloadBytes, 1024, MAX_EVENT_BYTES) ||
-    typeof record.allowNetworkBodies !== "boolean"
+    typeof record.allowNetworkBodies !== "boolean" ||
+    (record.revealSensitiveValues !== undefined &&
+      typeof record.revealSensitiveValues !== "boolean")
   ) {
     malformed("control.capture_policy limits are invalid.");
   }

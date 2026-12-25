@@ -986,7 +986,7 @@ fn import_commands_section(
         .cloned()
         .map(|mut execution| {
             execution.session_id = session_id.to_string();
-            sanitize_command_execution(&mut execution, secrets);
+            sanitize_command_execution(&mut execution, config, secrets);
             execution
         })
         .collect();
@@ -1014,6 +1014,11 @@ pub(crate) fn import_session_archive(
     network_session_counts: &mut HashMap<String, i64>,
     network_total_count: &mut i64,
 ) -> Result<ImportSessionResult, StorageError> {
+    let import_config = StorageConfig {
+        reveal_sensitive_values: false,
+        ..config.clone()
+    };
+    let config = &import_config;
     validate_archive(archive, config)?;
     let (new_session_id, duplicate) =
         resolve_import_session_id(connection, &archive.session.session_id)?;

@@ -5,6 +5,7 @@ export {
   Redactor,
   DEFAULT_SENSITIVE_KEYS,
   REDACTED,
+  isDefaultSensitiveKey,
   type RedactorOptions,
 } from "./redaction";
 export { safeSerialize, truncateChars, charLength, type SafeSerializeOptions } from "./serialize";
@@ -91,6 +92,7 @@ export type {
   ExtensionActionRequest,
   ExtensionActionType,
   ExtensionContext,
+  ExtensionRedactionPolicy,
   LogEntryInput,
   NetworkCaptureConfig,
   PublishableEvent,

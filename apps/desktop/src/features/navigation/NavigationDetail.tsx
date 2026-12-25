@@ -1,3 +1,4 @@
+import { usePreferencesStore } from "@/app/preferences-store";
 import { AlertTriangle, Braces, History, MapPin } from "lucide-react";
 import type { JsonValue } from "@reactocrown/protocol";
 import { CopyButton } from "@/components/CopyButton";
@@ -29,6 +30,12 @@ interface NavigationDetailProps {
   isLive: boolean;
   isDemo: boolean;
 }
+
+const SENSITIVE_VALUES_COPY = {
+  reveal:
+    "Sensitive parameter keys and configured secrets are shown because Show sensitive values is on. Values marked [redacted] were captured while it was off.",
+  mask: "Sensitive parameter keys and configured secrets are masked because Show sensitive values is off; masked values show as [redacted].",
+} as const;
 
 function jsonText(value: JsonValue | null): string {
   if (value === null) {
@@ -161,6 +168,9 @@ export function NavigationDetail({
   isLive,
   isDemo,
 }: NavigationDetailProps) {
+  const revealSensitiveValues = usePreferencesStore(
+    (state) => state.preferences.revealSensitiveValues,
+  );
   if (!selectedNode || !state) {
     return (
       <Overview
@@ -342,13 +352,12 @@ export function NavigationDetail({
             {selectedNode.paramsTruncated ? (
               <div className="flex items-start gap-1.5 rounded-[4px] border border-warning/40 bg-background p-2.5 text-[11px] leading-4 text-warning">
                 <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                Route parameters were bounded or truncated before leaving the application. Sensitive
-                values are redacted before transmission and persisted masked.
+                Route parameters were bounded or truncated before leaving the application.{" "}
+                {revealSensitiveValues ? SENSITIVE_VALUES_COPY.reveal : SENSITIVE_VALUES_COPY.mask}
               </div>
             ) : (
               <div className="text-[10px] leading-4 text-muted">
-                Sensitive parameter keys and configured secrets are redacted before capture; masked
-                values show as [redacted].
+                {revealSensitiveValues ? SENSITIVE_VALUES_COPY.reveal : SENSITIVE_VALUES_COPY.mask}
               </div>
             )}
           </>

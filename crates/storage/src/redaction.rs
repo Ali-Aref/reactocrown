@@ -118,6 +118,57 @@ pub fn redact_json_value_with(
     }
 }
 
+/// Replaces only literal secrets (for example the pairing credential) and
+/// leaves built-in sensitive-key/pattern rules untouched.
+pub fn redact_text_literals(text: &str, secrets: &[&str]) -> String {
+    let mut result = text.to_string();
+    for secret in secrets {
+        result = replace_literal(&result, secret);
+    }
+    result
+}
+
+/// Recursively replaces literal secrets inside JSON string values.
+pub fn redact_json_value_literals(value: &mut Value, secrets: &[&str]) {
+    match value {
+        Value::String(text) => {
+            *text = redact_text_literals(text, secrets);
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_value_literals(item, secrets);
+            }
+        }
+        Value::Object(map) => {
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                let Some(mut entry) = map.remove(&key) else {
+                    continue;
+                };
+                redact_json_value_literals(&mut entry, secrets);
+                let safe_key = redact_text_literals(&key, secrets);
+                map.insert(safe_key, entry);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Applies built-in redaction in redacted mode, or only literal secret masking
+/// in reveal mode.
+pub fn redact_text_for_mode(
+    text: &str,
+    secrets: &[&str],
+    extra_keys: &[String],
+    reveal_sensitive_values: bool,
+) -> String {
+    if reveal_sensitive_values {
+        redact_text_literals(text, secrets)
+    } else {
+        redact_text_with_keys(text, secrets, extra_keys)
+    }
+}
+
 pub fn redact_text_with_keys(text: &str, secrets: &[&str], extra_keys: &[String]) -> String {
     redact_text_internal(text, secrets, extra_keys)
 }

@@ -114,15 +114,17 @@ pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
 - Demo fixtures remain fictional, clearly labeled and isolated from real
   sessions; they cannot be exported or cleared. Captured logs, network
   metadata/details, storage provider metadata/listed previews/lazily fetched
-  values and TanStack Query metadata/lazy details are sanitized in the SDK and
-  again before SQLite persistence/export (sensitive storage/query keys masked
-  to `[redacted]`), bounded by retention
-  limits, and shown with explicit storage error, loss, redaction and
-  truncation indicators. Network body capture is opt-in; the Preserve switch
-  controls whether new live requests are persisted (existing rows are never
-  deleted by turning it off). Storage mutations are off by default, limited to
-  a provider's explicit allowlist/type/capability set and require live
-  confirmation; historical/demo storage is read-only.
+  values and TanStack Query metadata/lazy details are bounded in the SDK and
+  again before SQLite persistence; they are redacted in the SDK/engine when
+  **Show sensitive values** is off (or captured raw by default when it is on,
+  with historical raw reads masked at the IPC boundary while off). Exports and
+  imports remain redacted in both modes. Captured data is shown with explicit
+  storage error, loss, redaction and truncation indicators. Network body
+  capture is opt-in; the Preserve switch controls whether new live requests are
+  persisted (existing rows are never deleted by turning it off). Storage
+  mutations are off by default, limited to a provider's explicit
+  allowlist/type/capability set and require live confirmation; historical/demo
+  storage is read-only.
 - Preferences are validated JSON stored in the OS app-data directory, with a
   localStorage mirror used for fast theme paint and browser previews. The SQLite
   database (`reactocrown.sqlite3`) lives in the same app-data directory.

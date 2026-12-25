@@ -130,11 +130,20 @@ const disposeState = crown.use(
 ## 4. Limits, privacy and troubleshooting
 
 - SDK queues/batches are bounded; overflow is reported as dropped events.
-- Redaction happens before queueing and again in the desktop engine. Custom
-  desktop redaction/excluded endpoints are delivered through
-  `control.capture_policy`; client-side limits always win over remote widening.
-- Desktop settings can only narrow SDK capture (message/payload/queue limits,
-  body capture off, excluded endpoints) or add redaction.
+- By default, desktop **Show sensitive values** is on and the capture policy
+  tells SDKs to skip built-in and desktop-configured redaction so raw captured
+  values are visible in the app. The pairing credential remains a literal secret
+  and is never exposed. Explicit SDK `redaction` config (or
+  `redaction.builtInDefaults: true`) is always honored.
+- Turning **Show sensitive values** off broadcasts `control.capture_policy`
+  with `revealSensitiveValues: false`; redaction then happens before queueing
+  and again in the desktop engine, and historical raw rows are masked at the
+  desktop read boundary. Desktop settings can still narrow SDK capture
+  (message/payload/queue limits, body capture off, excluded endpoints).
+- Exports, imports and sanitized cURL remain redacted in both modes.
+- Older strict-v1 SDK builds must be rebuilt after upgrading the desktop /
+  protocol packages because `control.capture_policy` now carries
+  `revealSensitiveValues`.
 - Manual SDK capture toggles: `consoleCapture` default off; `networkCapture`
   default off; request/response bodies off unless explicitly enabled.
 - `unauthorized`: credential wrong/expired or device identity revoked. Copy the

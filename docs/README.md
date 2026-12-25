@@ -69,6 +69,8 @@ playground or work on the project.
   sprint roadmap and quality gates.
 - [Figma design brief](plans/figma-design.md) — approved HUD Minimalism visual
   direction and design requirements.
+- [Show sensitive values plan](plans/show-sensitive-values.md) — proposed
+  post-MVP default-reveal feature and Settings toggle.
 
 ## Sprint reports
 
@@ -103,6 +105,10 @@ playground or work on the project.
 - [Sprint 13](sprints/sprint-13.md) — QA/regression coverage, release benchmarks,
   SDK package/tarball smoke build, release/CI documentation and platform audit
   (native Linux package/device run blocked in this environment).
+- [Sprint 14](sprints/sprint-14.md) — default-on Show sensitive values
+  preference, Settings toggle, capture-policy reveal field, SDK/extension live
+  redaction mode, Rust engine/storage reveal mode, IPC read-boundary masking and
+  docs/tests.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

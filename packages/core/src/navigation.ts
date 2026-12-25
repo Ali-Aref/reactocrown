@@ -71,6 +71,7 @@ export function buildNavigationRedactor(config?: NavigationBoundsConfig): Redact
     headers: config?.redaction?.headers,
     queryParams: config?.redaction?.queryParams,
     secrets: config?.redaction?.secrets,
+    builtInDefaults: config?.redaction?.builtInDefaults === true,
   });
 }
 

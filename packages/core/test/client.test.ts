@@ -126,6 +126,7 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
       appName: "ReactoCrown Playground",
     },
     capabilities: ["logs"],
+    redaction: { builtInDefaults: true },
     reconnect: { enabled: true, minDelayMs: 500, maxDelayMs: 4000, maxAttempts: 3, jitter: 0 },
     ...overrides,
   };

@@ -58,6 +58,7 @@ export function buildQueryRedactor(config?: QueryBoundsConfig, pairingToken?: st
     headers: config?.redaction?.headers,
     queryParams: config?.redaction?.queryParams,
     secrets,
+    builtInDefaults: config?.redaction?.builtInDefaults === true,
   });
 }
 

@@ -361,15 +361,25 @@ const client = createCoreClient({
   transportFactory: () => transport,
 });
 await client.connect();
-client.info("smoke secret=rc_smoke_only_not_real", { password: "hidden", safe: "visible" });
+client.info("smoke password=raw-smoke-password token=rc_smoke_only_not_real", {
+  password: "raw-arg-password",
+  safe: "visible",
+});
 client.flush();
 await new Promise((resolve) => setTimeout(resolve, 20));
 const batches = sent.filter((frame) => frame.includes("event.batch"));
 if (batches.length === 0) throw new Error("No event batch sent");
-if (batches.join("\\n").includes("rc_smoke_only_not_real") || batches.join("\\n").includes("hidden")) {
-  throw new Error("Redaction failed in packaged SDK");
+const batchText = batches.join("\\n");
+if (batchText.includes("rc_smoke_only_not_real")) {
+  throw new Error("Pairing credential leaked in packaged SDK");
 }
-if (!batches.join("\\n").includes("visible")) throw new Error("Safe log value missing");
+if (
+  !batchText.includes("raw-smoke-password") ||
+  !batchText.includes("raw-arg-password") ||
+  !batchText.includes("visible")
+) {
+  throw new Error("Default reveal failed in packaged SDK");
+}
 client.disconnect();
 
 const native = createNativeClient({
@@ -378,7 +388,7 @@ const native = createNativeClient({
   enabled: false,
 });
 if (native.status.state !== "disabled") throw new Error("Disabled RN client not inert");
-console.log("SDK tarball smoke test passed: 8 packages imported, logging/redaction/transport OK");
+console.log("SDK tarball smoke test passed: 8 packages imported, logging/default-reveal/transport OK");
 `,
 );
 

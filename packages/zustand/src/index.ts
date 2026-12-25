@@ -1,9 +1,11 @@
 import {
   createRedactor,
+  isDefaultSensitiveKey,
   safeSerialize,
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
+  type ExtensionRedactionPolicy,
   type ReactoCrownExtension,
   type RedactionConfig,
 } from "@reactocrown/core";
@@ -169,6 +171,7 @@ function validateStoreConfigs(config: ZustandStateExtensionConfig): {
     headers: config.redaction?.headers,
     queryParams: config.redaction?.queryParams,
     secrets: config.redaction?.secrets,
+    builtInDefaults: config.redaction?.builtInDefaults === true,
   });
   const seenIds = new Set<string>();
   const stores: StoreRuntime[] = [];
@@ -282,8 +285,18 @@ export function createZustandStateExtension(
   config: ZustandStateExtensionConfig,
 ): ReactoCrownExtension {
   const validated = validateStoreConfigs(config);
+  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
+    validated.redactor.configure({
+      fields: [...(config.redaction?.fields ?? []), ...policy.fields],
+      headers: [...(config.redaction?.headers ?? []), ...policy.headers],
+      queryParams: [...(config.redaction?.queryParams ?? []), ...policy.queryParams],
+      secrets: config.redaction?.secrets,
+      builtInDefaults: config.redaction?.builtInDefaults === true || policy.builtInDefaults,
+    });
+  };
   let disposed = false;
   let contextRef: ExtensionContext | null = null;
+  let unsubscribeRedaction: (() => void) | null = null;
 
   const captureSnapshot = (runtime: StoreRuntime): { value: JsonValue; truncated: boolean } => {
     const raw = runtime.config.store.getState();
@@ -390,6 +403,8 @@ export function createZustandStateExtension(
       return;
     }
     disposed = true;
+    unsubscribeRedaction?.();
+    unsubscribeRedaction = null;
     for (const runtime of validated.stores) {
       if (runtime.unsubscribe) {
         try {
@@ -427,7 +442,9 @@ export function createZustandStateExtension(
     }
     if (
       matchesAnyPattern(segments, runtime.sensitivePathPatterns) ||
-      segments.some((segment) => validated.redactor.isSensitiveKey(segment))
+      segments.some(
+        (segment) => validated.redactor.isSensitiveKey(segment) || isDefaultSensitiveKey(segment),
+      )
     ) {
       return { ok: false, error: "Sensitive state paths cannot be edited." };
     }
@@ -543,6 +560,14 @@ export function createZustandStateExtension(
         return () => undefined;
       }
       contextRef = context;
+      if (typeof context.redaction === "function") {
+        applyRedactionPolicy(context.redaction());
+      }
+      unsubscribeRedaction?.();
+      unsubscribeRedaction =
+        typeof context.onRedactionChange === "function"
+          ? context.onRedactionChange(applyRedactionPolicy)
+          : null;
       for (const runtime of validated.stores) {
         runtime.unsubscribe = runtime.config.store.subscribe(() => {
           scheduleFlush(runtime, context);
@@ -561,6 +586,9 @@ export function createZustandStateExtension(
         return;
       }
       contextRef = context;
+      if (typeof context.redaction === "function") {
+        applyRedactionPolicy(context.redaction());
+      }
       for (const runtime of validated.stores) {
         publishSnapshot(runtime, context);
       }

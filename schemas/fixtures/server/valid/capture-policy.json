@@ -11,6 +11,7 @@
     "redactionHeaders": ["x-synthetic-key"],
     "redactionQueryParams": ["syntheticKey"],
     "excludedEndpoints": ["/v1/health"],
-    "allowNetworkBodies": false
+    "allowNetworkBodies": false,
+    "revealSensitiveValues": true
   }
 }

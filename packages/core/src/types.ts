@@ -70,6 +70,12 @@ export interface RedactionConfig {
   queryParams?: string[];
   /** Literal secret strings that must never leave the client. */
   secrets?: string[];
+  /**
+   * Apply built-in sensitive key/pattern masking. SDK clients default this to
+   * false (show sensitive values) unless explicitly enabled; direct Redactor
+   * construction defaults it to true.
+   */
+  builtInDefaults?: boolean;
 }
 
 export interface QueueConfig {
@@ -259,10 +265,23 @@ export type ExtensionActionOutcome =
     }
   | { ok: false; error: string };
 
+export interface ExtensionRedactionPolicy {
+  /** Apply built-in sensitive key/pattern masking. */
+  builtInDefaults: boolean;
+  /** Desktop-configured redaction lists active in the current mode. */
+  fields: string[];
+  headers: string[];
+  queryParams: string[];
+}
+
 export interface ExtensionContext {
   readonly clientInfo: ClientMetadata;
   readonly capabilities: readonly Capability[];
   status(): ReactoCrownStatus;
+  /** Current desktop-controlled redaction mode for extension payloads. */
+  redaction(): ExtensionRedactionPolicy;
+  /** Notified when the desktop capture policy changes. */
+  onRedactionChange(listener: (policy: ExtensionRedactionPolicy) => void): () => void;
   /** Enqueues a bounded event through the normal redaction/queue path. */
   publish(event: PublishableEvent): string | null;
   info(message: string, ...args: unknown[]): void;

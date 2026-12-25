@@ -1622,6 +1622,7 @@ async fn capture_policy_is_sent_after_welcome_and_broadcast_to_clients() {
         redaction_query_params: vec!["shareToken".to_string()],
         excluded_endpoints: vec!["/v1/health".to_string()],
         allow_network_bodies: false,
+        reveal_sensitive_values: true,
     };
     core.set_capture_policy(custom_policy.clone());
 

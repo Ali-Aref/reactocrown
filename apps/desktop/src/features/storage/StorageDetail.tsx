@@ -1,3 +1,4 @@
+import { usePreferencesStore } from "@/app/preferences-store";
 import { AlertTriangle, Database, KeyRound, LoaderCircle, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { JsonValue } from "@reactocrown/protocol";
@@ -93,6 +94,9 @@ export function StorageDetail({
   onRetry,
   onMutate,
 }: StorageDetailProps) {
+  const revealSensitiveValues = usePreferencesStore(
+    (state) => state.preferences.revealSensitiveValues,
+  );
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -218,7 +222,9 @@ export function StorageDetail({
   } else if (!provider.mutationsEnabled) {
     readOnlyReason = "Read-only. The connected adapter has not enabled storage mutations.";
   } else if (detail.masked) {
-    readOnlyReason = "Sensitive storage keys cannot be modified or unmasked.";
+    readOnlyReason = revealSensitiveValues
+      ? "Sensitive storage keys masked by storage configuration are read-only."
+      : "Sensitive storage keys are masked while Show sensitive values is off and are read-only.";
   } else if (!provider.allowedKeys.includes(detail.key)) {
     readOnlyReason = "Read-only key. It is not in the provider allowlist.";
   } else if (detail.type === "unsupported") {
@@ -388,8 +394,9 @@ export function StorageDetail({
       {detail.masked ? (
         <div className="flex items-start gap-1.5 rounded-[4px] border border-warning/40 bg-background p-2.5 text-[11px] leading-4 text-warning">
           <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          Sensitive value masked in the SDK before transmission. The raw value never reached the
-          desktop app or local storage.
+          {revealSensitiveValues
+            ? "Sensitive value masked by storage configuration before transmission. The raw value is not available in this view."
+            : "Sensitive value masked because Show sensitive values is off. The raw value is hidden from this view."}
         </div>
       ) : null}
 

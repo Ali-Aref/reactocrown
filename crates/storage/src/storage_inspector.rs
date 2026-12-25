@@ -15,7 +15,7 @@ use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, O
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{
     get_session_summary, now_ms, truncate_chars, LogSessionSummary, StorageConfig, StorageError,
 };
@@ -181,8 +181,9 @@ pub fn sanitize_captured_storage_provider(
     config: &StorageConfig,
     secrets: &[&str],
 ) {
+    let reveal = config.reveal_sensitive_values;
     let (name, _) = truncate_chars(
-        &redact_text(&provider.name, secrets),
+        &redact_text_for_mode(&provider.name, secrets, &[], reveal),
         MAX_STORAGE_PROVIDER_NAME_CHARS,
     );
     provider.name = if name.trim().is_empty() {
@@ -203,7 +204,7 @@ pub fn sanitize_captured_storage_provider(
         .allowed_keys
         .iter()
         .take(MAX_STORAGE_ALLOWED_KEYS)
-        .filter_map(|key| sanitize_key(key, secrets))
+        .filter_map(|key| sanitize_key(key, secrets, reveal))
         .collect();
     if (provider.can_add || provider.can_edit || provider.can_delete)
         && provider.allowed_keys.is_empty()
@@ -218,7 +219,6 @@ pub fn sanitize_captured_storage_provider(
     }
     provider.mutations_enabled =
         provider.can_add || provider.can_edit || provider.can_delete || provider.can_clear;
-    let _ = config;
 }
 
 fn sanitize_type_list(values: &[String], readable: bool) -> Vec<String> {
@@ -242,8 +242,8 @@ fn has_control(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
 
-fn sanitize_key(key: &str, secrets: &[&str]) -> Option<String> {
-    let cleaned = redact_text(key, secrets);
+fn sanitize_key(key: &str, secrets: &[&str], reveal_sensitive_values: bool) -> Option<String> {
+    let cleaned = redact_text_for_mode(key, secrets, &[], reveal_sensitive_values);
     let (bounded, _) = truncate_chars(&cleaned, MAX_STORAGE_KEY_CHARS);
     if bounded.is_empty() || has_control(&bounded) {
         None
@@ -279,9 +279,10 @@ fn sanitize_storage_row(
     row: &StorageKeyRow,
     secrets: &[&str],
     max_preview_chars: usize,
+    reveal_sensitive_values: bool,
 ) -> Option<StorageKeyRow> {
-    let key = sanitize_key(&row.key, secrets)?;
-    let sensitive = row.masked || storage_key_is_sensitive(&key);
+    let key = sanitize_key(&row.key, secrets, reveal_sensitive_values)?;
+    let sensitive = row.masked || (!reveal_sensitive_values && storage_key_is_sensitive(&key));
     let mut value_type = row.value_type.as_str().to_string();
     let mut unsupported_reason = row
         .unsupported_reason
@@ -306,7 +307,7 @@ fn sanitize_storage_row(
             .map(|ch| if ch.is_control() { ' ' } else { ch })
             .collect();
         let (bounded, _) = truncate_chars(&single_line, preview_limit);
-        redact_text(&bounded, secrets)
+        redact_text_for_mode(&bounded, secrets, &[], reveal_sensitive_values)
     };
     Some(StorageKeyRow {
         key,
@@ -326,29 +327,37 @@ fn sanitize_storage_row(
     })
 }
 
-fn redact_value_strings(value: &mut JsonValue, secrets: &[&str]) {
+fn redact_value_strings(value: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text(text, secrets);
+            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
             let (bounded, _) = truncate_chars(&cleaned, MAX_STORAGE_VALUE_STRING_CHARS);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             items.truncate(MAX_STORAGE_VALUE_ITEMS);
             for item in items {
-                redact_value_strings(item, secrets);
+                redact_value_strings(item, secrets, reveal_sensitive_values);
             }
         }
         JsonValue::Object(map) => {
             let keys: Vec<String> = map.keys().take(MAX_STORAGE_VALUE_ITEMS).cloned().collect();
             for key in keys {
-                if is_sensitive_key(&key) {
+                if !reveal_sensitive_values && is_sensitive_key(&key) {
                     map.insert(key, JsonValue::String(REDACTED.to_string()));
                     continue;
                 }
-                if let Some(item) = map.get_mut(&key) {
-                    redact_value_strings(item, secrets);
-                }
+                let Some(mut item) = map.remove(&key) else {
+                    continue;
+                };
+                redact_value_strings(&mut item, secrets, reveal_sensitive_values);
+                let safe_key = crate::redaction::redact_text_for_mode(
+                    &key,
+                    secrets,
+                    &[],
+                    reveal_sensitive_values,
+                );
+                map.entry(safe_key).or_insert(item);
             }
         }
         _ => {}
@@ -359,9 +368,12 @@ fn sanitize_storage_value(
     mut value: JsonValue,
     secrets: &[&str],
     max_bytes: usize,
+    reveal_sensitive_values: bool,
 ) -> (JsonValue, bool) {
-    redact_json_value(&mut value);
-    redact_value_strings(&mut value, secrets);
+    if !reveal_sensitive_values {
+        redact_json_value(&mut value);
+    }
+    redact_value_strings(&mut value, secrets, reveal_sensitive_values);
     let size = serde_json::to_vec(&value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
@@ -382,7 +394,12 @@ fn row_from_protocol(
     secrets: &[&str],
     config: &StorageConfig,
 ) -> Option<StorageKeyRow> {
-    sanitize_storage_row(row, secrets, config.max_storage_preview_chars)
+    sanitize_storage_row(
+        row,
+        secrets,
+        config.max_storage_preview_chars,
+        config.reveal_sensitive_values,
+    )
 }
 
 fn escape_like(search: &str) -> String {
@@ -676,6 +693,7 @@ pub(crate) fn apply_storage_value_detail(
             detail.value.clone(),
             secrets,
             config.max_storage_value_bytes,
+            config.reveal_sensitive_values,
         );
         if truncated {
             row.truncated = true;
@@ -959,6 +977,7 @@ pub(crate) fn get_storage_key_detail(
                             parsed.clone(),
                             &[],
                             config.max_storage_value_bytes,
+                            config.reveal_sensitive_values,
                         );
                         if truncated {
                             stored.truncated = true;
@@ -1048,9 +1067,31 @@ pub(crate) fn export_session_storage(
                     updated_at_ms,
                 });
             }
+            for detail in &mut details {
+                let row = &mut detail.row;
+                row.key = crate::redaction::redact_text(&row.key, &[]);
+                let sensitive = row.masked || storage_key_is_sensitive(&row.key);
+                if sensitive {
+                    row.masked = true;
+                    row.preview = REDACTED.to_string();
+                    detail.value = Some(JsonValue::String(REDACTED.to_string()));
+                } else {
+                    row.preview = crate::redaction::redact_text(&row.preview, &[]);
+                    if let Some(value) = &mut detail.value {
+                        redact_json_value(value);
+                        redact_value_strings(value, &[], false);
+                    }
+                }
+            }
             details
         };
         exported_providers.push(StorageProviderExport { provider, keys });
+    }
+    for exported in &mut exported_providers {
+        exported.provider.name = crate::redaction::redact_text(&exported.provider.name, &[]);
+        for key in &mut exported.provider.allowed_keys {
+            *key = crate::redaction::redact_text(key, &[]);
+        }
     }
     Ok(StorageExportDocument {
         format: "reactocrown.storage.v1",

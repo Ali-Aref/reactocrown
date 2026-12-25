@@ -293,7 +293,7 @@ describe("@reactocrown/zustand state extension", () => {
     const profile = createTestStore();
     const extension = createZustandStateExtension({
       name: "test-zustand-state",
-      redaction: { fields: ["customerEmail"] },
+      redaction: { fields: ["customerEmail"], builtInDefaults: true },
       stores: [
         {
           storeId: "cart-store",

@@ -11,7 +11,7 @@ export type SidebarShortcutKey = "b" | "s";
 export type SearchShortcutKey = "f" | "g";
 
 export interface AppPreferences {
-  schemaVersion: 2;
+  schemaVersion: 3;
   theme: ThemePreference;
   density: DensityPreference;
   fontSize: FontSizePreference;
@@ -39,6 +39,7 @@ export interface AppPreferences {
   maxImportMb: number;
   sdkMaxQueueEvents: number;
   allowNetworkBodyCapture: boolean;
+  revealSensitiveValues: boolean;
   redactionFields: string[];
   redactionHeaders: string[];
   redactionQueryParams: string[];
@@ -49,7 +50,7 @@ export interface AppPreferences {
   shortcutSearch: SearchShortcutKey;
 }
 
-export const PREFERENCES_SCHEMA_VERSION = 2 as const;
+export const PREFERENCES_SCHEMA_VERSION = 3 as const;
 export const DEFAULT_PORT = 9090;
 export const MIN_PORT = 1024;
 export const MAX_PORT = 65535;
@@ -118,6 +119,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   maxImportMb: DEFAULT_MAX_IMPORT_MB,
   sdkMaxQueueEvents: DEFAULT_SDK_MAX_QUEUE_EVENTS,
   allowNetworkBodyCapture: true,
+  revealSensitiveValues: true,
   redactionFields: [],
   redactionHeaders: [],
   redactionQueryParams: [],
@@ -322,6 +324,10 @@ export function normalizePreferences(input: unknown): AppPreferences {
     allowNetworkBodyCapture: parseBoolean(
       input.allowNetworkBodyCapture,
       DEFAULT_PREFERENCES.allowNetworkBodyCapture,
+    ),
+    revealSensitiveValues: parseBoolean(
+      input.revealSensitiveValues,
+      DEFAULT_PREFERENCES.revealSensitiveValues,
     ),
     redactionFields: parseRuleList(input.redactionFields),
     redactionHeaders: parseRuleList(input.redactionHeaders),

@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text, REDACTED};
+use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{truncate_chars, StorageConfig, StorageError};
 
 pub const MAX_STATE_SNAPSHOT_BYTES: usize = 48 * 1024;
@@ -119,30 +119,40 @@ pub struct StateStoreDetail {
     pub changes: Vec<StateChangeRecord>,
 }
 
-fn redact_state_strings(value: &mut JsonValue, secrets: &[&str]) {
+fn redact_state_strings(value: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text(text, secrets);
+            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
             let (bounded, _) = truncate_chars(&cleaned, MAX_STATE_STRING_CHARS);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             for item in items {
-                redact_state_strings(item, secrets);
+                redact_state_strings(item, secrets, reveal_sensitive_values);
             }
         }
         JsonValue::Object(map) => {
             for item in map.values_mut() {
-                redact_state_strings(item, secrets);
+                redact_state_strings(item, secrets, reveal_sensitive_values);
             }
         }
         _ => {}
     }
 }
 
-fn sanitize_state_value(value: &mut JsonValue, secrets: &[&str], max_bytes: usize) -> bool {
-    redact_json_value(value);
-    redact_state_strings(value, secrets);
+fn sanitize_state_value(
+    value: &mut JsonValue,
+    secrets: &[&str],
+    max_bytes: usize,
+    reveal_sensitive_values: bool,
+) -> bool {
+    if !reveal_sensitive_values {
+        redact_json_value(value);
+    }
+    if reveal_sensitive_values {
+        crate::redaction::redact_json_value_literals(value, secrets);
+    }
+    redact_state_strings(value, secrets, reveal_sensitive_values);
     let size = serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
@@ -156,8 +166,8 @@ fn sanitize_state_value(value: &mut JsonValue, secrets: &[&str], max_bytes: usiz
     }
 }
 
-fn sanitize_state_path(path: &str, secrets: &[&str]) -> String {
-    let cleaned = redact_text(path, secrets);
+fn sanitize_state_path(path: &str, secrets: &[&str], reveal_sensitive_values: bool) -> String {
+    let cleaned = redact_text_for_mode(path, secrets, &[], reveal_sensitive_values);
     let (bounded, _) = truncate_chars(&cleaned, MAX_STATE_PATH_CHARS);
     bounded
 }
@@ -167,7 +177,11 @@ pub fn sanitize_captured_state_snapshot(
     config: &StorageConfig,
     secrets: &[&str],
 ) {
-    let (name, _) = truncate_chars(&redact_text(&snapshot.name, secrets), MAX_STATE_NAME_CHARS);
+    let reveal = config.reveal_sensitive_values;
+    let (name, _) = truncate_chars(
+        &redact_text_for_mode(&snapshot.name, secrets, &[], reveal),
+        MAX_STATE_NAME_CHARS,
+    );
     snapshot.name = if name.is_empty() {
         "State store".to_string()
     } else {
@@ -177,6 +191,7 @@ pub fn sanitize_captured_state_snapshot(
         &mut snapshot.snapshot,
         secrets,
         config.max_state_snapshot_bytes,
+        reveal,
     ) {
         snapshot.truncated = true;
     }
@@ -184,7 +199,7 @@ pub fn sanitize_captured_state_snapshot(
         .allowed_paths
         .iter()
         .take(MAX_STATE_ALLOWED_PATHS)
-        .map(|path| sanitize_state_path(path, secrets))
+        .map(|path| sanitize_state_path(path, secrets, reveal))
         .filter(|path| !path.is_empty())
         .collect();
 }
@@ -194,12 +209,14 @@ pub fn sanitize_captured_state_update(
     config: &StorageConfig,
     secrets: &[&str],
 ) {
+    let reveal = config.reveal_sensitive_values;
     update.changes.truncate(50);
     for change in &mut update.changes {
-        change.path = sanitize_state_path(&change.path, secrets);
-        let sensitive_path = parse_state_path(&change.path)
-            .map(|segments| segments.iter().any(|segment| is_sensitive_key(segment)))
-            .unwrap_or(false);
+        change.path = sanitize_state_path(&change.path, secrets, reveal);
+        let sensitive_path = !reveal
+            && parse_state_path(&change.path)
+                .map(|segments| segments.iter().any(|segment| is_sensitive_key(segment)))
+                .unwrap_or(false);
         if sensitive_path {
             if change.previous.is_some() {
                 change.previous = Some(JsonValue::String(REDACTED.to_string()));
@@ -210,12 +227,12 @@ pub fn sanitize_captured_state_update(
             continue;
         }
         if let Some(previous) = &mut change.previous {
-            if sanitize_state_value(previous, secrets, config.max_state_value_bytes) {
+            if sanitize_state_value(previous, secrets, config.max_state_value_bytes, reveal) {
                 change.previous = Some(JsonValue::String("[State value truncated]".to_string()));
             }
         }
         if let Some(value) = &mut change.value {
-            if sanitize_state_value(value, secrets, config.max_state_value_bytes) {
+            if sanitize_state_value(value, secrets, config.max_state_value_bytes, reveal) {
                 *value = JsonValue::String("[State value truncated]".to_string());
             }
         }

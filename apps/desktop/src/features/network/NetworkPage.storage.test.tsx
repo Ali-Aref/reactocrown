@@ -312,7 +312,9 @@ describe("NetworkPage persisted capture", () => {
     });
     await user.click(within(inspector).getByRole("tab", { name: "Headers" }));
     expect(
-      within(inspector).getAllByText(/Sensitive values are masked before capture/).length,
+      within(inspector).getAllByText(
+        /Values marked \[redacted\] were captured while Show sensitive values was off/,
+      ).length,
     ).toBeGreaterThan(0);
     expect(within(inspector).getAllByText("[redacted]").length).toBeGreaterThan(0);
 
