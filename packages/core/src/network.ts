@@ -24,8 +24,8 @@ const HTTP_METHOD_SET = new Set<HttpMethod>([
   "OPTIONS",
 ]);
 
-const DEFAULT_MAX_REQUEST_BODY_BYTES = 8 * 1024;
-const DEFAULT_MAX_RESPONSE_BODY_BYTES = 16 * 1024;
+const DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024;
+const DEFAULT_MAX_RESPONSE_BODY_BYTES = 24 * 1024;
 const MAX_REQUEST_BODY_BYTES_LIMIT = 16 * 1024;
 const MAX_RESPONSE_BODY_BYTES_LIMIT = 24 * 1024;
 const DEFAULT_MAX_URL_CHARS = 2048;
@@ -102,8 +102,8 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
   const defaults: ResolvedNetworkCaptureConfig = {
     fetch: true,
     xhr: true,
-    captureRequestBodies: false,
-    captureResponseBodies: false,
+    captureRequestBodies: true,
+    captureResponseBodies: true,
     maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
     maxResponseBodyBytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
     maxUrlChars: DEFAULT_MAX_URL_CHARS,
@@ -134,8 +134,8 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
     config: {
       fetch: requested.fetch ?? true,
       xhr: requested.xhr ?? true,
-      captureRequestBodies: requested.captureRequestBodies ?? false,
-      captureResponseBodies: requested.captureResponseBodies ?? false,
+      captureRequestBodies: requested.captureRequestBodies ?? true,
+      captureResponseBodies: requested.captureResponseBodies ?? true,
       maxRequestBodyBytes: clampInteger(
         requested.maxRequestBodyBytes,
         DEFAULT_MAX_REQUEST_BODY_BYTES,

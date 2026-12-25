@@ -84,8 +84,8 @@ const crown = __DEV__
         enabled: true,
         fetch: true,
         xhr: true,
-        captureRequestBodies: false, // opt-in
-        captureResponseBodies: false, // opt-in
+        // Bodies are captured by default within bounded limits; set these
+        // fields to false to opt out.
       },
       redaction: {
         fields: ["customerEmail"],
@@ -139,13 +139,14 @@ const disposeState = crown.use(
   with `revealSensitiveValues: false`; redaction then happens before queueing
   and again in the desktop engine, and historical raw rows are masked at the
   desktop read boundary. Desktop settings can still narrow SDK capture
-  (message/payload/queue limits, body capture off, excluded endpoints).
+  (message/payload/queue limits, allowing body capture off, excluded endpoints).
 - Exports, imports and sanitized cURL remain redacted in both modes.
 - Older strict-v1 SDK builds must be rebuilt after upgrading the desktop /
   protocol packages because `control.capture_policy` now carries
   `revealSensitiveValues`.
 - Manual SDK capture toggles: `consoleCapture` default off; `networkCapture`
-  default off; request/response bodies off unless explicitly enabled.
+  default off; once network capture is enabled, request/response bodies are
+  captured by default within bounded limits unless explicitly turned off.
 - `unauthorized`: credential wrong/expired or device identity revoked. Copy the
   current credential from ReactoCrown and restore device authorization in
   Settings if revoked.

@@ -105,9 +105,9 @@ export interface NetworkCaptureConfig {
   fetch?: boolean;
   /** Instrument XMLHttpRequest. Defaults to true. */
   xhr?: boolean;
-  /** Opt-in request body capture. Off by default (metadata/headers only). */
+  /** Request body capture. On by default; bounded and redacted. */
   captureRequestBodies?: boolean;
-  /** Opt-in response body capture. Off by default (metadata/headers only). */
+  /** Response body capture. On by default; bounded and redacted. */
   captureResponseBodies?: boolean;
   maxRequestBodyBytes?: number;
   maxResponseBodyBytes?: number;
@@ -145,7 +145,7 @@ export interface ReactoCrownConfig {
   consoleCapture?: boolean | ConsoleCaptureConfig;
   /**
    * Opt-in, reversible fetch/XMLHttpRequest instrumentation. Off by default.
-   * Metadata and sanitized headers are captured; bodies stay opt-in and bounded.
+   * Bodies are captured and bounded by default; redaction follows the active policy.
    */
   networkCapture?: boolean | NetworkCaptureConfig;
   queue?: Partial<QueueConfig>;

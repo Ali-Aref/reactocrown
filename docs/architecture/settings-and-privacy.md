@@ -119,8 +119,8 @@ both Rust/TS validators cover the message.
   `min(clientMaxEvents, serverMaxQueueEvents)` and trims overflow immediately.
 - Network capture clamps body sizes to `min(clientLimit, maxPayloadBytes)`,
   forces request/response body capture off when `allowNetworkBodies` is false
-  (the client's explicit opt-in is still required when true), and merges
-  excluded endpoints into the active capture config.
+  (when true the SDK's configured body capture, on by default, applies), and
+  merges excluded endpoints into the active capture config.
 - Remote policy can never widen capture or re-enable disabled capture.
 
 ## Connection hardening and authorization

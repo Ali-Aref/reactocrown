@@ -1080,7 +1080,7 @@ function CaptureSettings() {
           />
           <SettingRow
             title="Allow request/response body capture"
-            description="When off, the desktop policy forces body capture off in connected SDKs. When on, the SDK's own explicit body-capture opt-in is still required."
+            description="When off, the desktop policy forces body capture off in connected SDKs. When on, SDKs capture bounded bodies unless explicitly disabled in their config."
             control={
               <Switch
                 aria-label="Allow request/response body capture"

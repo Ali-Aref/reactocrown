@@ -59,12 +59,12 @@ No Reactotron message, field or compatibility mode exists.
   Object fields: `enabled`, `fetch`, `xhr`, `captureRequestBodies`,
   `captureResponseBodies`, `maxRequestBodyBytes`, `maxResponseBodyBytes`,
   `maxUrlChars`, `maxHeaders`, `maxHeaderValueChars`.
-- Defaults: metadata + sanitized headers only; body capture is off. Request
-  body capture default/current cap 8 KiB (max 16 KiB), response body cap 16 KiB
-  (max 24 KiB), URL 2048 chars, up to 32 headers × 512 chars with an 8 KiB
-  header budget, and events must fit the 64 KiB protocol limit. Filtered values
-  carry explicit `truncated` or omitted-reason flags rather than silently
-  disappearing.
+- Defaults: request and response body capture are on (explicitly disable with
+  `captureRequestBodies: false` / `captureResponseBodies: false`). Default/high
+  caps are 16 KiB request and 24 KiB response, URL 2048 chars, up to 32 headers
+  × 512 chars with an 8 KiB header budget, and events must fit the 64 KiB
+  protocol limit. Filtered values carry explicit `truncated` or omitted-reason
+  flags rather than silently disappearing.
 - Shared hook: one global wrapper set under
   `Symbol.for("reactocrown.networkHook.v1")`, reference-counted across clients
   and Fast Refresh. Install happens on `connect()` alongside opt-in console
@@ -85,8 +85,8 @@ No Reactotron message, field or compatibility mode exists.
   content-type bodies parsed for display); `FormData`, `Blob`, `ArrayBuffer`,
   typed arrays and streams are skipped with explicit omitted reasons because
   reading arbitrary/streaming bodies in full is avoided.
-- Response body capture: uses `Response.clone()` only when body capture is
-  enabled. It skips reading if Content-Length exceeds the cap, if the content
+- Response body capture: uses `Response.clone()` when body capture is enabled
+  (default). It skips reading if Content-Length exceeds the cap, if the content
   type is streaming, or if no bounded reader exists with unknown length. When a
   cloned body stream is available it reads at most the configured byte cap and
   cancels the clone reader; the original app response stream is never consumed.
@@ -231,9 +231,9 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   retention, clear isolation, disconnect/reopen interruption, v1->v2 migration.
 - Core/manager: network ingestion + pairing-secret redaction + preservation
   toggle; Tauri manager query/detail/export/clear/preservation commands.
-- SDK: `packages/core/test/network.test.ts` (fetch metadata default, promise/
-  response preservation, body opt-in/redaction/too_large, abort/failure,
-  disconnect teardown, disabled inert) and
+- SDK: `packages/core/test/network.test.ts` (fetch defaults with bounded
+  redacted bodies, promise/response preservation, body redaction/too_large,
+  abort/failure, disconnect teardown, disabled inert) and
   `packages/react-native/test/network.test.ts` (XHR success/abort/timeout,
   fetch-over-XHR single capture, real Axios XHR adapter exactly once).
 - Integration: real TS SDK network lifecycle batch over loopback WebSocket to
@@ -247,7 +247,7 @@ Known limits: only JavaScript fetch/XHR traffic is visible; native modules,
 streams, binary bodies and custom transports are not captured; detailed timing
 phases are not available from fetch/XHR instrumentation; responses with unknown
 length and no stream reader are skipped for body capture; large bodies are
-truncated to the configured cap; retention/limits are engine defaults until
+captured up to the configured cap and flagged truncated; retention/limits are engine defaults until
 Settings in Sprint 12; physical Android verification of the Sprint 04 Network
 lab and native window screenshots must be completed manually by the owner in
 the test environment.

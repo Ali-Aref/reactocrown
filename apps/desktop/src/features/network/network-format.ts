@@ -126,7 +126,7 @@ export function bodyOmittedMessage(
   const subject = side === "request" ? "Request body" : "Response body";
   switch (reason) {
     case "capture_disabled":
-      return `${subject} capture is disabled. Only metadata and sanitized headers are captured by default; body capture is opt-in in the SDK.`;
+      return `${subject} capture is disabled. Enable body capture in the SDK config and keep "Allow request/response body capture" on in desktop Settings.`;
     case "empty":
       return side === "request" ? "No request body was sent." : "No response body was received.";
     case "too_large":

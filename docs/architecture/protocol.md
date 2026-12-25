@@ -315,9 +315,10 @@ in [network-capture.md](network-capture.md).
   credential patterns and query parameters for the configured/sensitive query
   names.
 - This is a documented best-effort key/pattern policy, not a claim to catch
-  every secret. Network capture follows the same rule: metadata and sanitized
-  headers by default, bodies only with explicit opt-in and bounded/redacted
-  before queueing; pairing credentials are removed as literal secrets. State
+  every secret. Network capture follows the same rule: headers and bounded
+  request/response bodies are captured by default (explicitly disable bodies in
+  SDK config), then bounded/redacted before queueing; pairing credentials are
+  removed as literal secrets. State
   and storage events follow the same pre-queue sanitization: state snapshots/
   diffs, storage provider metadata/listed previews/fetched values/detail
   responses and TanStack Query keys/metadata/lazy details are bounded and

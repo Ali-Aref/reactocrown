@@ -109,6 +109,8 @@ playground or work on the project.
   preference, Settings toggle, capture-policy reveal field, SDK/extension live
   redaction mode, Rust engine/storage reveal mode, IPC read-boundary masking and
   docs/tests.
+- [Sprint 15](sprints/sprint-15.md) — request/response body capture enabled by
+  default within bounded limits, playground toggle default and desktop copy.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

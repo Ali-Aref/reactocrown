@@ -146,7 +146,7 @@ describe("@reactocrown/core network capture", () => {
     vi.restoreAllMocks();
   });
 
-  it("captures sanitized fetch metadata by default, preserves app behavior and tears down", async () => {
+  it("captures sanitized fetch headers and bodies by default, preserves app behavior and tears down", async () => {
     const responseBody = { ok: true, password: "app-password", safe: "visible" };
     const originalResponse = new Response(JSON.stringify(responseBody), {
       status: 200,
@@ -196,7 +196,10 @@ describe("@reactocrown/core network capture", () => {
     expect(startPayload.transport).toBe("fetch");
     expect(startPayload.url).toContain("token=[redacted]");
     expect(startPayload.url).toContain("page=2");
-    expect(startPayload.requestBodyOmitted).toBe("capture_disabled");
+    expect(startPayload.requestBodyOmitted).toBeUndefined();
+    expect(startPayload.requestBody).toMatchObject({
+      value: { title: "Synthetic", password: "[redacted]" },
+    });
     expect(startPayload.requestHeaders).toMatchObject({
       Authorization: "[redacted]",
       "X-Trace": "visible-trace",
@@ -207,7 +210,10 @@ describe("@reactocrown/core network capture", () => {
     expect(completePayload.requestId).toBe(startPayload.requestId);
     expect(completePayload.status).toBe(200);
     expect(completePayload.statusText).toBe("OK");
-    expect(completePayload.responseBodyOmitted).toBe("capture_disabled");
+    expect(completePayload.responseBodyOmitted).toBeUndefined();
+    expect(completePayload.responseBody).toMatchObject({
+      value: { ok: true, password: "[redacted]", safe: "visible" },
+    });
     expect(completePayload.responseSizeBytes).toBe(52);
     expect(completePayload.responseHeaders).toMatchObject({
       "set-cookie": "[redacted]",
@@ -231,7 +237,7 @@ describe("@reactocrown/core network capture", () => {
     expect(networkEvents(transport.sent).length).toBe(before);
   });
 
-  it("captures opt-in bodies with redaction and bounds without affecting the app response", async () => {
+  it("captures bounded bodies by default without affecting the app response", async () => {
     const smallBody = JSON.stringify({ ok: true, token: "response-secret", note: "visible" });
     const largeBody = "x".repeat(400);
     const fakeFetch = vi
@@ -262,8 +268,6 @@ describe("@reactocrown/core network capture", () => {
       baseConfig({
         networkCapture: {
           enabled: true,
-          captureRequestBodies: true,
-          captureResponseBodies: true,
           maxRequestBodyBytes: 512,
           maxResponseBodyBytes: 96,
         },

@@ -60,7 +60,7 @@ export type PlaygroundDeviceProfile = "a" | "b";
 export interface PlaygroundConnectionConfig {
   url: string;
   token: string;
-  /** Explicit opt-in for bounded request/response body capture. */
+  /** Bounded request/response body capture (on by default). */
   captureNetworkBodies?: boolean;
   /** Two stable synthetic identities for multi-device testing. */
   deviceProfile?: PlaygroundDeviceProfile;
@@ -108,14 +108,14 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
     capabilities: ["logs"],
     // Explicit opt-in to reversible console interception for the log lab.
     consoleCapture: true,
-    // Opt-in reversible fetch/XHR capture. Bodies stay off unless the toggle
-    // on the connection card is enabled before connecting.
+    // Opt-in reversible fetch/XHR capture. Bounded bodies are captured unless
+    // disabled by the toggle on the connection card before connecting.
     networkCapture: {
       enabled: true,
       fetch: true,
       xhr: true,
-      captureRequestBodies: config.captureNetworkBodies ?? false,
-      captureResponseBodies: config.captureNetworkBodies ?? false,
+      captureRequestBodies: config.captureNetworkBodies ?? true,
+      captureResponseBodies: config.captureNetworkBodies ?? true,
     },
     redaction: {
       fields: ["demoSecret", "customerEmail"],

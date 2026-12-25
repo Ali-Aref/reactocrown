@@ -398,9 +398,9 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   instrumentation (`networkCapture`) under a shared `globalThis` symbol hook,
   preserving original promises/responses/errors/aborts/XHR behavior. Fetch
   implementations built on XHR are not double-captured; Axios works through the
-  XHR adapter. Metadata + sanitized headers are default; bodies are explicit
-  opt-in, redacted, bounded and skipped/flagged for streams/large/unsupported
-  payloads. Hook installs on connect and is restored on disconnect/terminal
+  XHR adapter. Request/response bodies are captured by default (bounded, redacted
+  per policy, explicitly disableable in SDK config) and skipped/flagged for
+  streams/oversized/unsupported payloads. Hook installs on connect and is restored on disconnect/terminal
   states.
 - Protocol v1 adds `network.start`, `network.complete`, `network.failure` and
   `network.cancel` events with correlation IDs and bounded fields; schemas,
@@ -424,7 +424,7 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   cURL/request/session exports and honest empty/error/demo/history states.
 - `tools/fixture-api/server.mjs` (`pnpm dev:fixtures`) provides deterministic
   loopback `127.0.0.1:7070` endpoints and fictional data for manual/playground
-  testing. The playground adds an explicit body-capture opt-in toggle and a
+  testing. The playground adds a body-capture toggle (on by default) and a
   Network lab using real fetch/XHR/Axios requests.
 - Still later sprint scope after Sprint 04: multi-device switching/Overview
   (delivered in Sprint 05), state/storage/queries/navigation/commands (state,

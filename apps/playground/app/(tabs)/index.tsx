@@ -134,7 +134,7 @@ export default function SetupScreen() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [sentCount, setSentCount] = useState(0);
   const [burst, setBurst] = useState<{ active: boolean; sent: number; total: number } | null>(null);
-  const [captureBodies, setCaptureBodies] = useState(false);
+  const [captureBodies, setCaptureBodies] = useState(true);
   const [storageMutations, setStorageMutations] = useState(false);
   const [queryActions, setQueryActions] = useState(false);
   const [navigationSource, setNavigationSource] =
@@ -659,8 +659,8 @@ export default function SetupScreen() {
             <View style={styles.toggleText}>
               <Text style={styles.toggleTitle}>Capture request / response bodies</Text>
               <Text style={styles.helperText}>
-                Off by default. Metadata and sanitized headers are always captured when connected.
-                Bodies are opt-in, redacted and bounded.
+                On by default. Request and response bodies are captured with the active redaction
+                policy and bounded by the capture limits.
               </Text>
             </View>
             <Badge
