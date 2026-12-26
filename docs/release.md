@@ -1,8 +1,8 @@
 # ReactoCrown release and packaging guide (Sprint 13)
 
-Status: release candidate build/package documentation. No public npm/GitHub
-publishing or auto-update channel is configured; those require separate owner
-approval. Public package names remain subject to owner approval.
+Status: release candidate build/package documentation. The eight SDK packages
+are published to npm under `@reactocrown` at `0.1.0`. Desktop app release
+distribution, GitHub releases and an auto-update channel are not configured.
 
 ## Supported versions and platform matrix
 
@@ -99,9 +99,10 @@ No Windows/macOS artifact was produced or runtime-tested in this environment.
    for the smoke), runs runtime import/redaction/disabled-mode assertions and a
    strict NodeNext TypeScript check.
 
-`dist/` is gitignored; tarballs are build artifacts. Do not publish them to
-npm without owner approval and a package-name availability check (not performed
-here). See [SDK integration](sdk/integration.md).
+`dist/` is gitignored; tarballs are build artifacts for local verification. The
+published npm packages are built from the same staging manifests; publish them
+from each staged package directory with `pnpm publish --access public`. See
+[SDK integration](sdk/integration.md).
 
 ## Benchmarks
 
@@ -160,5 +161,5 @@ regression smoke with reduced workload; full runs are manual/release tasks.
   dominated), above the aspirational <100 MB target; no new native memory
   measurement was possible without a runnable desktop window. Storage/server
   benchmark RSS/PSS-to-RSS figures are recorded separately.
-- Package names/publishing are subject to owner approval; no npm/GitHub publish
-  was performed.
+- SDK packages are published to npm under `@reactocrown` at `0.1.0`; no GitHub
+  release or auto-update channel has been published.

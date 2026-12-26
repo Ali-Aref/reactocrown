@@ -13,9 +13,20 @@ Start the [native desktop app](apps/desktop/README.md#development) and copy the
 pairing credential from **Connection setup**. The default server URL is
 `ws://127.0.0.1:9090`.
 
-The SDK isn't published to npm yet. Run `pnpm build:sdk` from the ReactoCrown
-checkout, then [install the local packages](docs/sdk/integration.md#1-build-and-install-the-sdk)
-in your React Native or Expo app.
+Install the SDK in your React Native or Expo app from npm:
+
+```bash
+pnpm add @reactocrown/react-native
+```
+
+Optional inspectors are published under the same scope:
+
+```bash
+pnpm add @reactocrown/zustand @reactocrown/mmkv @reactocrown/async-storage @reactocrown/react-query @reactocrown/navigation
+```
+
+See the [SDK guide](docs/sdk/integration.md#1-install-the-sdk) for package
+details and local tarball builds.
 
 ### 2. Connect and send a log
 

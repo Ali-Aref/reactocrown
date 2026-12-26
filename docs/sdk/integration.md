@@ -4,23 +4,23 @@ ReactoCrown is development-only. Initialize the SDK behind an explicit
 development guard and keep it inert in production builds (`enabled: false` or
 `__DEV__ === false`). Never commit pairing credentials.
 
-## 1. Build and install the SDK
+## 1. Install the SDK
 
-The packages aren't published to npm. From the ReactoCrown repository root,
-build the local package tarballs:
+Install the React Native/Expo entry point from npm:
 
 ```bash
-pnpm build:sdk
+pnpm add @reactocrown/react-native
 ```
 
-This compiles all eight first-party packages to ESM + declarations, rewrites
-workspace dependencies to exact `0.1.0` versions, packs tarballs into
-`dist/sdk-packages/`, and installs them into an independent offline smoke
-project under `dist/sdk/smoke/` (no workspace aliases). The smoke project
-asserts runtime imports, type resolution, disabled mode and redaction, and
-prints `SDK tarball smoke test passed`.
+`@reactocrown/core` and `@reactocrown/protocol` are installed automatically as
+transitive dependencies. Add optional extensions only for the libraries your
+app uses:
 
-Packages:
+```bash
+pnpm add @reactocrown/zustand @reactocrown/mmkv @reactocrown/async-storage @reactocrown/react-query @reactocrown/navigation
+```
+
+Packages are published on npm under the `@reactocrown` scope:
 
 | Package                      | Purpose                                                             | Peer dependencies                                                                    |
 | ---------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -33,26 +33,12 @@ Packages:
 | `@reactocrown/react-query`   | TanStack Query inspector extension                                  | `@tanstack/react-query >=5 <6`                                                       |
 | `@reactocrown/navigation`    | Expo Router / React Navigation inspector                            | optional `expo-router >=58 <59`, `@react-navigation/native >=7 <8`, `react >=19 <20` |
 
-For an existing React Native or Expo app using pnpm, add these entries to
-`pnpm-workspace.yaml` at your app's workspace root. Adjust the paths to point
-to your ReactoCrown checkout. These overrides resolve the SDK's transitive
-dependencies without looking for unpublished packages on npm.
-
-```yaml
-overrides:
-  "@reactocrown/core": "file:../reactocrown/dist/sdk-packages/reactocrown-core-0.1.0.tgz"
-  "@reactocrown/protocol": "file:../reactocrown/dist/sdk-packages/reactocrown-protocol-0.1.0.tgz"
-```
-
-From your app directory, install the React Native package:
-
-```bash
-pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.0.tgz
-```
-
-Install optional extensions from their tarballs the same way, using peer
-versions compatible with your app. The generated
-`dist/sdk/smoke/pnpm-workspace.yaml` shows the overrides for all packages.
+For local development against a ReactoCrown checkout, `pnpm build:sdk` compiles
+all eight packages to ESM + declarations, rewrites workspace dependencies to
+exact `0.1.0` versions, packs tarballs into `dist/sdk-packages/`, and runs an
+independent smoke test under `dist/sdk/smoke/`. Install a local tarball with
+`pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.0.tgz`;
+the generated smoke project shows overrides for all packages.
 
 ## 2. Connect the app
 
