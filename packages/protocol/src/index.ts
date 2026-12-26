@@ -51,6 +51,8 @@ export const NETWORK_BODY_OMITTED_REASONS = [
 ] as const;
 export type NetworkBodyOmittedReason = (typeof NETWORK_BODY_OMITTED_REASONS)[number];
 
+export const MAX_WELCOME_FRAME_BYTES = 1_048_576;
+export const MAX_CAPTURE_POLICY_PAYLOAD_BYTES = 65_536;
 export const MAX_NETWORK_URL_CHARS = 65_536;
 export const MAX_NETWORK_HEADER_COUNT = 512;
 export const MAX_NETWORK_HEADER_KEY_CHARS = 256;
@@ -2874,7 +2876,7 @@ function validateCapturePolicyPayload(value: unknown): asserts value is CaptureP
   if (
     !isIntegerInRange(record.maxMessageChars, 256, MAX_TEXT_CHARS) ||
     !isIntegerInRange(record.maxQueueEvents, 1, 20_000) ||
-    !isIntegerInRange(record.maxPayloadBytes, 1024, MAX_EVENT_BYTES) ||
+    !isIntegerInRange(record.maxPayloadBytes, 1024, MAX_CAPTURE_POLICY_PAYLOAD_BYTES) ||
     typeof record.allowNetworkBodies !== "boolean" ||
     (record.revealSensitiveValues !== undefined &&
       typeof record.revealSensitiveValues !== "boolean")
@@ -3140,7 +3142,7 @@ export function parseServerMessage(raw: string): ServerMessage {
     if (
       !isIntegerInRange(welcome.heartbeatIntervalMs, 1000, 120_000) ||
       !isIntegerInRange(welcome.heartbeatTimeoutMs, 2000, 300_000) ||
-      !isIntegerInRange(welcome.maxFrameBytes, 1024, MAX_FRAME_BYTES) ||
+      !isIntegerInRange(welcome.maxFrameBytes, 1024, MAX_WELCOME_FRAME_BYTES) ||
       !isIntegerInRange(welcome.maxBatchEvents, 1, 200) ||
       !isIntegerInRange(welcome.maxQueueEvents, 1, 10_000) ||
       welcome.resume !== false

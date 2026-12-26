@@ -28,7 +28,7 @@ use reactocrown_protocol::{
     StateEditResultPayload, StateResyncPayload, StorageOperation, StorageRequestPayload,
     StorageResponsePayload, WelcomePayload, DEFAULT_HEARTBEAT_INTERVAL_MS,
     DEFAULT_HEARTBEAT_TIMEOUT_MS, DEFAULT_MAX_QUEUE_EVENTS, MAX_EVENTS_PER_BATCH, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    MAX_WELCOME_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -1352,7 +1352,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
                 .unwrap_or(DEFAULT_HEARTBEAT_INTERVAL_MS),
             heartbeat_timeout_ms: u64::try_from(state.config.heartbeat_timeout.as_millis())
                 .unwrap_or(DEFAULT_HEARTBEAT_TIMEOUT_MS),
-            max_frame_bytes: MAX_FRAME_BYTES as u64,
+            // Keep the welcome advertisement within the legacy v1 ceiling so
+            // older strict CLIENTS still accept it; the server itself accepts
+            // frames up to MAX_FRAME_BYTES.
+            max_frame_bytes: MAX_WELCOME_FRAME_BYTES as u64,
             max_batch_events: MAX_EVENTS_PER_BATCH as u64,
             max_queue_events: DEFAULT_MAX_QUEUE_EVENTS as u64,
             resume: false,

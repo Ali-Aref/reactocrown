@@ -99,7 +99,7 @@ strict v1 SDK builds must be rebuilt because exact-key validators reject the
 new field.
 
 Validation bounds: `maxMessageChars` 256–8192, `maxQueueEvents` 1–20000,
-`maxPayloadBytes` 1024–33554432, lists ≤32 unique single-line entries (64 chars for
+`maxPayloadBytes` 1024–65536, lists ≤32 unique single-line entries (64 chars for
 redaction keys, 256 for endpoints). Schemas, shared valid/invalid fixtures and
 both Rust/TS validators cover the message.
 

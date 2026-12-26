@@ -168,8 +168,15 @@ async fn handshake(port: u16, token: &str) -> (Client, String) {
             assert_eq!(payload.protocol_version, 1);
             assert_eq!(payload.server.name, "ReactoCrown");
             assert!(!payload.resume);
+            // Older strict v1 SDK builds only accept the legacy welcome range.
+            assert!((1024..=1_048_576).contains(&payload.max_frame_bytes));
             let policy = recv_server_raw(&mut client).await;
-            assert!(matches!(policy, ServerMessage::CapturePolicy { .. }));
+            match policy {
+                ServerMessage::CapturePolicy { payload, .. } => {
+                    assert!((1024..=65_536).contains(&payload.max_payload_bytes));
+                }
+                other => panic!("expected capture policy, got {other:?}"),
+            }
             (client, payload.session_id)
         }
         other => panic!("expected welcome, got {other:?}"),

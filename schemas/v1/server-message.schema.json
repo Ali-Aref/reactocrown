@@ -77,7 +77,7 @@
                 "maxFrameBytes": {
                   "type": "integer",
                   "minimum": 1024,
-                  "maximum": 50331648
+                  "maximum": 1048576
                 },
                 "maxBatchEvents": {
                   "type": "integer",
@@ -384,7 +384,7 @@
                 "maxPayloadBytes": {
                   "type": "integer",
                   "minimum": 1024,
-                  "maximum": 33554432
+                  "maximum": 65536
                 },
                 "redactionFields": {
                   "$ref": "#/$defs/capturePolicyList"

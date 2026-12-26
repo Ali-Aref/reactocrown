@@ -36,6 +36,12 @@ pub const MAX_PAIRING_TOKEN_CHARS: usize = 128;
 pub const MAX_SOURCE_CHARS: usize = 128;
 /// Maximum characters for a rejection message.
 pub const MAX_REJECTION_MESSAGE_CHARS: usize = 512;
+/// Maximum advertised frame size in control.welcome. Kept at the legacy v1
+/// ceiling so older strict v1 clients can still parse the welcome message.
+pub const MAX_WELCOME_FRAME_BYTES: usize = 1_048_576;
+/// Maximum serialized payload bytes accepted in control.capture_policy. Kept
+/// at the legacy v1 ceiling so older strict v1 clients can parse the policy.
+pub const MAX_CAPTURE_POLICY_PAYLOAD_BYTES: u64 = 65_536;
 /// Maximum characters for a network request URL after redaction.
 pub const MAX_NETWORK_URL_CHARS: usize = 65_536;
 /// Maximum headers captured per request/response.
@@ -1369,7 +1375,7 @@ impl Default for CapturePolicyPayload {
         Self {
             max_message_chars: MAX_TEXT_CHARS as u64,
             max_queue_events: DEFAULT_MAX_QUEUE_EVENTS as u64,
-            max_payload_bytes: MAX_EVENT_BYTES as u64,
+            max_payload_bytes: MAX_CAPTURE_POLICY_PAYLOAD_BYTES,
             redaction_fields: Vec::new(),
             redaction_headers: Vec::new(),
             redaction_query_params: Vec::new(),
@@ -3168,7 +3174,7 @@ fn validate_capture_policy_list(values: &[String], max_chars: usize) -> Result<(
 fn validate_capture_policy(payload: &CapturePolicyPayload) -> Result<(), ProtocolError> {
     if !(256..=MAX_TEXT_CHARS as u64).contains(&payload.max_message_chars)
         || !(1..=20_000).contains(&payload.max_queue_events)
-        || !(1024..=MAX_EVENT_BYTES as u64).contains(&payload.max_payload_bytes)
+        || !(1024..=MAX_CAPTURE_POLICY_PAYLOAD_BYTES).contains(&payload.max_payload_bytes)
     {
         return Err(ProtocolError::InvalidPayload("control.capture_policy"));
     }
@@ -3504,7 +3510,7 @@ fn validate_welcome(payload: &WelcomePayload) -> Result<(), ProtocolError> {
         || !check_chars(&payload.server.version, 1, 32)
         || !(1000..=120_000).contains(&payload.heartbeat_interval_ms)
         || !(2000..=300_000).contains(&payload.heartbeat_timeout_ms)
-        || !(1024..=MAX_FRAME_BYTES as u64).contains(&payload.max_frame_bytes)
+        || !(1024..=MAX_WELCOME_FRAME_BYTES as u64).contains(&payload.max_frame_bytes)
         || !(1..=200).contains(&payload.max_batch_events)
         || !(1..=10_000).contains(&payload.max_queue_events)
         || payload.capabilities.len() > 8
