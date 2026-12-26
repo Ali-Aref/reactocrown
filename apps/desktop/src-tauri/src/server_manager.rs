@@ -29,7 +29,7 @@ use reactocrown_storage::{
     CommandExecutionRecord, CommandRegistryRecord, DeletedSession, ImportSessionResult, LogDetail,
     LogExportDocument, LogPage, LogQuery, LogSessionSummary, MutationDetailRecord, MutationSummary,
     NavigationHistoryEntry, NavigationIntegrationSummary, NavigationStateRecord, NetworkDetail,
-    NetworkExportDocument, NetworkPage, NetworkQuery, NetworkRequestExportDocument,
+    NetworkExportDocument, NetworkPage, NetworkQuery, NetworkRequestExportDocument, NetworkRow,
     QueryDetailRecord, QueryIntegrationSummary, QuerySummary, SessionArchive, SessionLibraryPage,
     SessionLibraryQuery, SessionOverview, SessionSearchResults, SessionStorageUsage,
     StateStoreDetail, StateStoreSummary, Storage, StorageConfig, StorageExportDocument,
@@ -680,6 +680,19 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?;
         Ok(self.present(page))
+    }
+
+    pub async fn query_network_rows(
+        &self,
+        session_id: &str,
+        request_ids: Vec<String>,
+    ) -> Result<Vec<NetworkRow>, String> {
+        let storage = self.require_storage()?;
+        let rows = storage
+            .query_network_rows(session_id, request_ids)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(self.present(rows))
     }
 
     pub async fn get_network_detail(
@@ -2533,6 +2546,15 @@ pub async fn query_network(
 }
 
 #[tauri::command]
+pub async fn query_network_rows(
+    session_id: String,
+    request_ids: Vec<String>,
+    manager: tauri::State<'_, Arc<ServerManager>>,
+) -> Result<Vec<NetworkRow>, String> {
+    manager.query_network_rows(&session_id, request_ids).await
+}
+
+#[tauri::command]
 pub async fn get_network_request_detail(
     session_id: String,
     request_id: String,
@@ -3352,6 +3374,14 @@ mod tests {
             .expect("network page");
         assert!(!serde_json::to_string(&masked_page)
             .expect("serialize network page")
+            .contains("raw-query"));
+        let masked_rows = manager
+            .query_network_rows(&session_id, vec!["req-reveal-manager".to_string()])
+            .await
+            .expect("network rows");
+        assert_eq!(masked_rows.len(), 1);
+        assert!(!serde_json::to_string(&masked_rows)
+            .expect("serialize network rows")
             .contains("raw-query"));
         let export = manager
             .export_session_logs(&session_id)

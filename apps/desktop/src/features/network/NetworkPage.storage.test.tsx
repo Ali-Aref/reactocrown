@@ -34,6 +34,7 @@ import { seedHydratedPreferences } from "@/test/helpers";
 const mocks = vi.hoisted(() => ({
   fetchLogSessions: vi.fn(),
   fetchNetworkPage: vi.fn(),
+  fetchNetworkRows: vi.fn(),
   fetchNetworkDetail: vi.fn(),
   clearSessionNetwork: vi.fn(),
   exportSessionNetwork: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("@/features/connection/connection-ipc", async (importOriginal) => {
 
 vi.mock("@/features/network/network-ipc", () => ({
   fetchNetworkPage: mocks.fetchNetworkPage,
+  fetchNetworkRows: mocks.fetchNetworkRows,
   fetchNetworkDetail: mocks.fetchNetworkDetail,
   clearSessionNetwork: mocks.clearSessionNetwork,
   exportSessionNetwork: mocks.exportSessionNetwork,
@@ -252,6 +254,7 @@ beforeEach(() => {
   const rows = [makeRow(1), makeRow(2), makeRow(3)];
   mocks.fetchLogSessions.mockResolvedValue([makeSession()]);
   mocks.fetchNetworkPage.mockResolvedValue(makePage(rows));
+  mocks.fetchNetworkRows.mockResolvedValue([]);
   mocks.fetchNetworkDetail.mockImplementation(async (_sessionId: string, requestId: string) => {
     const row = rows.find((item) => item.requestId === requestId);
     return row ? makeDetail(row) : null;
@@ -504,6 +507,91 @@ describe("NetworkPage persisted capture", () => {
     await waitFor(() => {
       expect(mocks.setNetworkPreservation).toHaveBeenCalledWith(true);
     });
+  });
+
+  it("updates a pending live row when it completes while the live view is open", async () => {
+    const user = userEvent.setup();
+    const liveDevice = makeDevice();
+    const startedAt = Date.now() - 2000;
+    const pendingRow = makeRow(1, {
+      sessionId: "sess_live",
+      requestId: "req-live-pending",
+      url: "http://127.0.0.1:7070/v1/slow",
+      state: "pending",
+      statusCode: null,
+      statusText: null,
+      durationMs: null,
+      startedAtMs: startedAt,
+      completedAtMs: null,
+      responseSizeBytes: null,
+      errorMessage: null,
+      hasResponseBody: false,
+      responseBodyOmitted: null,
+    });
+    const completedRow: NetworkRow = {
+      ...pendingRow,
+      state: "success",
+      statusCode: 200,
+      statusText: "OK",
+      durationMs: 420,
+      completedAtMs: startedAt + 420,
+      responseSizeBytes: 256,
+      hasResponseBody: true,
+    };
+    let completed = false;
+    seedConnectionForTests({
+      mode: "desktop",
+      status: makeStatus({ devices: [liveDevice], connectedDevices: 1, totalEvents: 2 }),
+    });
+    mocks.fetchLogSessions.mockResolvedValue([
+      makeSession({
+        sessionId: "sess_live",
+        networkCount: 1,
+        endedAtMs: null,
+        lastNetworkAtMs: Date.now(),
+      }),
+    ]);
+    // Newer-page queries only return rows beyond the loaded cursor; the pending
+    // row's completion updates the existing row in place.
+    mocks.fetchNetworkPage.mockImplementation(async (query: NetworkQuery) => {
+      if (query.direction === "newer") {
+        const page = makePage([completed ? completedRow : pendingRow], {
+          sessionId: "sess_live",
+        });
+        return { ...page, rows: [], hasMore: false, matchedCount: 1 };
+      }
+      return makePage([pendingRow], { sessionId: "sess_live" });
+    });
+    mocks.fetchNetworkRows.mockImplementation(async (_sessionId: string, requestIds: string[]) =>
+      requestIds.includes("req-live-pending") ? [completedRow] : [],
+    );
+    mocks.fetchNetworkDetail.mockImplementation(async () =>
+      makeDetail(completed ? completedRow : pendingRow),
+    );
+
+    renderNetworkPage();
+    expect(await screen.findByText("/v1/slow")).toBeInTheDocument();
+    expect(screen.getByText(/1 pending/)).toBeInTheDocument();
+
+    await user.click(screen.getByText("/v1/slow").closest("[data-request-id]")!);
+    const inspector = screen.getByRole("complementary", { name: "Request detail" });
+    expect((await within(inspector).findAllByText("Still pending")).length).toBeGreaterThan(0);
+
+    completed = true;
+    act(() => {
+      useConnectionStore.setState((state) => ({
+        liveNetworkRevision: state.liveNetworkRevision + 1,
+      }));
+    });
+
+    await waitFor(() => {
+      expect(mocks.fetchNetworkRows).toHaveBeenCalledWith("sess_live", ["req-live-pending"]);
+    });
+    await waitFor(() => {
+      expect(within(inspector).queryByText("Still pending")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/0 pending/)).toBeInTheDocument();
+    expect(within(rowsInTable()[0]!).getByText("200")).toBeInTheDocument();
   });
 
   it("shows honest empty, connected-empty and storage error states", async () => {

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   LoaderCircle,
@@ -40,7 +40,11 @@ import { ColumnVisibilityMenu } from "@/features/network/ColumnVisibilityMenu";
 import { NetworkSummary } from "@/features/network/NetworkSummary";
 import { NetworkTable, type NetworkTableHandle } from "@/features/network/NetworkTable";
 import { RequestDetail, RequestDetailFooter } from "@/features/network/RequestDetail";
-import { fetchNetworkDetail, fetchNetworkPage } from "@/features/network/network-ipc";
+import {
+  fetchNetworkDetail,
+  fetchNetworkPage,
+  fetchNetworkRows,
+} from "@/features/network/network-ipc";
 import {
   demoRequestToDetail,
   demoRequestToRow,
@@ -231,6 +235,7 @@ export function NetworkWorkspace({
 }: NetworkWorkspaceProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const tableRef = useRef<NetworkTableHandle>(null);
+  const queryClient = useQueryClient();
   const columnsPrefs = useNetworkTablePreferences();
 
   const [search, setSearch] = useState("");
@@ -448,6 +453,53 @@ export function NetworkWorkspace({
       const currentHasMore = serverView?.hasMore ?? false;
       let currentUnseen = serverView?.unseenCount ?? 0;
       const chronological = sortBy === "time" && sortDir === "asc";
+
+      const refreshPendingRows = async (rows: NetworkRow[]): Promise<NetworkRow[]> => {
+        const pendingRequestIds = rows
+          .filter((row) => row.state === "pending")
+          .map((row) => row.requestId);
+        if (pendingRequestIds.length === 0) {
+          return rows;
+        }
+        let refreshedRows: NetworkRow[];
+        try {
+          refreshedRows = await fetchNetworkRows(sessionId, pendingRequestIds);
+        } catch {
+          return rows;
+        }
+        if (refreshedRows.length === 0) {
+          return rows;
+        }
+        const refreshedById = new Map(refreshedRows.map((row) => [row.requestId, row]));
+        const merged: NetworkRow[] = [];
+        const changedRequestIds: string[] = [];
+        for (const row of rows) {
+          const refreshed = refreshedById.get(row.requestId);
+          if (!refreshed) {
+            merged.push(row);
+            continue;
+          }
+          if (
+            row.state !== refreshed.state ||
+            row.statusCode !== refreshed.statusCode ||
+            row.completedAtMs !== refreshed.completedAtMs ||
+            row.durationMs !== refreshed.durationMs ||
+            row.errorMessage !== refreshed.errorMessage
+          ) {
+            changedRequestIds.push(row.requestId);
+          }
+          if (rowMatchesNetworkFilters(refreshed, filterValues)) {
+            merged.push(refreshed);
+          }
+        }
+        for (const requestId of changedRequestIds) {
+          void queryClient.invalidateQueries({
+            queryKey: ["network-detail", sessionId, requestId],
+          });
+        }
+        return sortNetworkRows(merged, sortFieldToRowKey(sortBy), sortDir);
+      };
+
       if (chronological) {
         let cursor = currentRows[currentRows.length - 1]?.id ?? null;
         if (cursor === null) {
@@ -480,28 +532,37 @@ export function NetworkWorkspace({
           if (response.rows.length === 0) {
             break;
           }
-          const existing = new Set(currentRows.map((row) => row.requestId));
-          const fresh = response.rows.filter((row) => !existing.has(row.requestId));
-          if (fresh.length > 0) {
-            currentRows = [...currentRows, ...fresh];
-            if (currentRows.length > MAX_LOADED_REQUESTS) {
-              currentRows = currentRows.slice(currentRows.length - MAX_LOADED_REQUESTS);
+          const rowsById = new Map(currentRows.map((row) => [row.requestId, row]));
+          for (const row of response.rows) {
+            if (!rowsById.has(row.requestId)) {
+              currentUnseen += 1;
             }
-            currentUnseen += fresh.length;
+            rowsById.set(row.requestId, row);
           }
-          setOverride({
-            key: queryKeyString,
-            rows: currentRows,
-            facets: currentFacets,
-            matchedCount: currentMatched,
-            hasMore: currentHasMore,
-            unseenCount: currentUnseen,
-          });
+          currentRows = Array.from(rowsById.values());
+          if (currentRows.length > MAX_LOADED_REQUESTS) {
+            currentRows = currentRows.slice(currentRows.length - MAX_LOADED_REQUESTS);
+          }
           cursor = response.rows[response.rows.length - 1]?.id ?? cursor;
           if (response.rows.length < NETWORK_NEWER_PAGE_SIZE) {
             break;
           }
         }
+        if (!aliveRef.current || !liveRef.current || pausedRef.current) {
+          return;
+        }
+        currentRows = await refreshPendingRows(currentRows);
+        if (!aliveRef.current) {
+          return;
+        }
+        setOverride({
+          key: queryKeyString,
+          rows: currentRows,
+          facets: currentFacets,
+          matchedCount: currentMatched,
+          hasMore: currentHasMore,
+          unseenCount: currentUnseen,
+        });
       } else {
         const response = await fetchNetworkPage(buildQuery("latest", null, NETWORK_PAGE_SIZE));
         if (!aliveRef.current) {
@@ -509,21 +570,30 @@ export function NetworkWorkspace({
         }
         currentFacets = response.facets;
         currentMatched = response.matchedCount;
-        const existing = new Set(currentRows.map((row) => row.requestId));
-        const fresh = response.rows.filter((row) => !existing.has(row.requestId));
+        const existingRequestIds = new Set(currentRows.map((row) => row.requestId));
+        const fresh = response.rows.filter((row) => !existingRequestIds.has(row.requestId));
+        let mergedRows: NetworkRow[];
         if (currentRows.length === 0) {
-          currentRows = response.rows;
-        } else if (fresh.length > 0) {
-          currentRows = sortNetworkRows(
-            [...currentRows, ...fresh],
+          mergedRows = response.rows;
+        } else {
+          const rowsById = new Map(currentRows.map((row) => [row.requestId, row]));
+          for (const row of response.rows) {
+            rowsById.set(row.requestId, row);
+          }
+          mergedRows = sortNetworkRows(
+            Array.from(rowsById.values()),
             sortFieldToRowKey(sortBy),
             sortDir,
           );
-          if (currentRows.length > MAX_LOADED_REQUESTS) {
-            currentRows = currentRows.slice(currentRows.length - MAX_LOADED_REQUESTS);
+          if (mergedRows.length > MAX_LOADED_REQUESTS) {
+            mergedRows = mergedRows.slice(mergedRows.length - MAX_LOADED_REQUESTS);
           }
         }
         currentUnseen += fresh.length;
+        currentRows = await refreshPendingRows(mergedRows);
+        if (!aliveRef.current) {
+          return;
+        }
         setOverride({
           key: queryKeyString,
           rows: currentRows,

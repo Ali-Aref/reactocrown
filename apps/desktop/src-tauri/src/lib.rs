@@ -18,10 +18,10 @@ use server_manager::{
     get_storage_key_detail, import_session_archive, list_command_history, list_log_sessions,
     list_mutations, list_navigation_history, list_queries, list_session_library, list_state_stores,
     list_storage_providers, mutate_storage, perform_query_action, query_logs, query_network,
-    query_storage_keys, refresh_storage_keys, rename_device, rename_session, request_query_resync,
-    request_state_resync, restore_device_identity, revoke_device_identity, rotate_pairing_token,
-    search_session_data, set_network_preservation, start_server, stop_server, subscribe_live,
-    ServerManager,
+    query_network_rows, query_storage_keys, refresh_storage_keys, rename_device, rename_session,
+    request_query_resync, request_state_resync, restore_device_identity, revoke_device_identity,
+    rotate_pairing_token, search_session_data, set_network_preservation, start_server, stop_server,
+    subscribe_live, ServerManager,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -116,6 +116,7 @@ pub fn run() {
             clear_session_logs,
             export_session_logs,
             query_network,
+            query_network_rows,
             get_network_request_detail,
             clear_session_network,
             export_session_network,

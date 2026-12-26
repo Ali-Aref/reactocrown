@@ -57,7 +57,7 @@ pub use navigation::{
 use network::{
     apply_network_events, clear_session_network, export_network_request, export_session_network,
     get_network_detail, mark_all_network_interrupted, mark_session_network_interrupted,
-    query_network,
+    query_network, query_network_rows,
 };
 pub use network::{
     sanitize_captured_network_cancel, sanitize_captured_network_complete,
@@ -672,6 +672,11 @@ enum Command {
     QueryNetwork {
         query: NetworkQuery,
         reply: oneshot::Sender<Result<NetworkPage, StorageError>>,
+    },
+    QueryNetworkRows {
+        session_id: String,
+        request_ids: Vec<String>,
+        reply: oneshot::Sender<Result<Vec<NetworkRow>, StorageError>>,
     },
     GetNetworkDetail {
         session_id: String,
@@ -1662,6 +1667,20 @@ impl Storage {
     pub async fn query_network(&self, query: NetworkQuery) -> Result<NetworkPage, StorageError> {
         self.request(|reply| Command::QueryNetwork { query, reply })
             .await
+    }
+
+    pub async fn query_network_rows(
+        &self,
+        session_id: &str,
+        request_ids: Vec<String>,
+    ) -> Result<Vec<NetworkRow>, StorageError> {
+        let session_id = session_id.to_string();
+        self.request(|reply| Command::QueryNetworkRows {
+            session_id,
+            request_ids,
+            reply,
+        })
+        .await
     }
 
     pub async fn get_network_detail(
@@ -2800,6 +2819,13 @@ fn worker_loop(
             }
             Command::QueryNetwork { query, reply } => {
                 let _ = reply.send(query_network(&connection, query));
+            }
+            Command::QueryNetworkRows {
+                session_id,
+                request_ids,
+                reply,
+            } => {
+                let _ = reply.send(query_network_rows(&connection, &session_id, &request_ids));
             }
             Command::GetNetworkDetail {
                 session_id,
@@ -4769,6 +4795,26 @@ mod tests {
         assert_eq!(page.facets.pending, 0);
         assert_eq!(page.facets.cancelled, 1);
         assert_eq!(page.facets.transferred_bytes, 120 + 64);
+
+        let refreshed_rows = storage
+            .query_network_rows(
+                "sess-net",
+                vec![
+                    "req-1".to_string(),
+                    "req-4".to_string(),
+                    "missing".to_string(),
+                    "req-1".to_string(),
+                ],
+            )
+            .await
+            .expect("refreshed rows");
+        assert_eq!(refreshed_rows.len(), 2);
+        assert!(refreshed_rows
+            .iter()
+            .any(|row| row.request_id == "req-1" && row.state == NetworkRequestState::Success));
+        assert!(refreshed_rows
+            .iter()
+            .any(|row| row.request_id == "req-4" && row.status_code == Some(404)));
 
         let first = page
             .rows

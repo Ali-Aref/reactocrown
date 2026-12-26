@@ -176,9 +176,12 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 
 ## Tauri backend and preservation preference
 
-- New commands: `query_network`, `get_network_request_detail`,
-  `clear_session_network`, `export_session_network`, `export_network_request`,
-  `set_network_preservation`. Storage health includes
+- New commands: `query_network`, `query_network_rows`,
+  `get_network_request_detail`, `clear_session_network`, `export_session_network`,
+  `export_network_request`, `set_network_preservation`. `query_network_rows`
+  refreshes metadata-only rows by session + request IDs (bounded, privacy-masked
+  at the IPC read boundary) so the live view can update pending requests when
+  they complete/fail/cancel without loading detail bodies. Storage health includes
   `networkRequestsWritten`; `StorageHealth` error/drop accounting is shared.
 - `LiveUpdate` adds `{ kind: "network", events }`; the live bridge coalesces at
   the existing 50 ms tick and triggers frontend revision counters; the UI then

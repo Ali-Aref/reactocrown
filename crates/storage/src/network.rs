@@ -33,6 +33,7 @@ pub const DEFAULT_MAX_REQUESTS_PER_SESSION: usize = 50_000;
 pub const DEFAULT_MAX_TOTAL_REQUESTS: usize = 100_000;
 pub const DEFAULT_MAX_EXPORT_REQUESTS: usize = 20_000;
 pub const MAX_NETWORK_PAGE_LIMIT: u32 = 500;
+pub const MAX_NETWORK_REFRESH_IDS: usize = 256;
 pub const DEFAULT_NETWORK_PAGE_LIMIT: u32 = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1076,6 +1077,50 @@ pub(crate) fn mark_all_network_interrupted(
          WHERE state = 'pending'",
         params![now],
     )
+}
+
+pub(crate) fn query_network_rows(
+    connection: &Connection,
+    session_id: &str,
+    request_ids: &[String],
+) -> Result<Vec<NetworkRow>, StorageError> {
+    let mut ids: Vec<&str> = Vec::new();
+    for request_id in request_ids {
+        if ids.len() >= MAX_NETWORK_REFRESH_IDS {
+            break;
+        }
+        let chars = request_id.chars().count();
+        if !(1..=64).contains(&chars) || ids.contains(&request_id.as_str()) {
+            continue;
+        }
+        ids.push(request_id.as_str());
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT {NETWORK_ROW_COLUMNS} FROM network_requests n
+         WHERE n.session_id = ?1 AND n.request_id IN ({placeholders})"
+    );
+    let mut sql_params: Vec<SqlValue> = Vec::with_capacity(ids.len() + 1);
+    sql_params.push(SqlValue::Text(session_id.to_string()));
+    for request_id in ids {
+        sql_params.push(SqlValue::Text(request_id.to_string()));
+    }
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(|_| StorageError::ReadFailed)?;
+    let rows = statement
+        .query_map(params_from_iter(sql_params.iter()), network_row_from_row)
+        .map_err(|_| StorageError::ReadFailed)?;
+    let mut result = Vec::new();
+    for row in rows {
+        result.push(row.map_err(|_| StorageError::ReadFailed)?);
+    }
+    Ok(result)
 }
 
 fn validate_status_group(value: Option<&str>) -> Result<Option<&'static str>, StorageError> {

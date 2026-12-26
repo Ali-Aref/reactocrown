@@ -5,6 +5,7 @@ import type {
   NetworkDetail,
   NetworkPage,
   NetworkQuery,
+  NetworkRow,
 } from "@/features/network/network-types";
 
 /**
@@ -13,6 +14,13 @@ import type {
  */
 export async function fetchNetworkPage(query: NetworkQuery): Promise<NetworkPage> {
   return invoke<NetworkPage>("query_network", { query });
+}
+
+export async function fetchNetworkRows(
+  sessionId: string,
+  requestIds: string[],
+): Promise<NetworkRow[]> {
+  return invoke<NetworkRow[]>("query_network_rows", { sessionId, requestIds });
 }
 
 export async function fetchNetworkDetail(

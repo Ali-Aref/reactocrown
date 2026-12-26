@@ -411,7 +411,7 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   in place. Keyset queries support chronological latest/older/newer windows,
   filters, sorting, lazy detail and session-scoped clear/export. Unfinished
   requests become interrupted on disconnect or unclean reopen.
-- Tauri exposes `query_network`, `get_network_request_detail`,
+- Tauri exposes `query_network`, `query_network_rows`, `get_network_request_detail`,
   `clear_session_network`, `export_session_network`, `export_network_request`
   and `set_network_preservation`; `LiveUpdate` adds a bounded-coalesced
   `{kind:"network", events}` trigger. Preferences add `preserveNetworkRequests`
