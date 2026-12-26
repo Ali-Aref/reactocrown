@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use reactocrown_protocol::{
-    parse_client_message, parse_server_message, RejectionCode, ServerMessage, PROTOCOL_VERSION,
+    parse_client_message, parse_server_message, RejectionCode, ServerMessage, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 
 fn fixture_dir(kind: &str, validity: &str) -> PathBuf {
@@ -115,7 +116,7 @@ fn specific_failures_map_to_expected_codes() {
     let mut oversized = String::from(
         r#"{"v":1,"type":"control.hello","id":"h2","timestamp":1,"payload":{"protocolVersion":1,"client":{"name":"a","version":"1"},"capabilities":[],"pairingToken":""#,
     );
-    oversized.push_str(&"a".repeat(300_000));
+    oversized.push_str(&"a".repeat(MAX_FRAME_BYTES));
     oversized.push_str(r#""}}"#);
     let error = parse_client_message(&oversized).expect_err("oversized frame rejected");
     assert_eq!(error.rejection_code(), "frame_too_large");

@@ -6,9 +6,9 @@
 
 export const PROTOCOL_VERSION = 1 as const;
 
-export const MAX_FRAME_BYTES = 256 * 1024;
-export const MAX_BATCH_BYTES = 192 * 1024;
-export const MAX_EVENT_BYTES = 64 * 1024;
+export const MAX_FRAME_BYTES = 48 * 1024 * 1024;
+export const MAX_BATCH_BYTES = 40 * 1024 * 1024;
+export const MAX_EVENT_BYTES = 32 * 1024 * 1024;
 export const MAX_EVENTS_PER_BATCH = 100;
 export const MAX_TEXT_CHARS = 8192;
 export const MAX_ARGS = 20;
@@ -51,12 +51,12 @@ export const NETWORK_BODY_OMITTED_REASONS = [
 ] as const;
 export type NetworkBodyOmittedReason = (typeof NETWORK_BODY_OMITTED_REASONS)[number];
 
-export const MAX_NETWORK_URL_CHARS = 2048;
-export const MAX_NETWORK_HEADER_COUNT = 64;
-export const MAX_NETWORK_HEADER_KEY_CHARS = 128;
-export const MAX_NETWORK_HEADER_VALUE_CHARS = 2048;
-export const MAX_NETWORK_BODY_STRING_CHARS = 32768;
-export const MAX_NETWORK_BODY_ITEMS = 50;
+export const MAX_NETWORK_URL_CHARS = 65_536;
+export const MAX_NETWORK_HEADER_COUNT = 512;
+export const MAX_NETWORK_HEADER_KEY_CHARS = 256;
+export const MAX_NETWORK_HEADER_VALUE_CHARS = 65_536;
+export const MAX_NETWORK_BODY_STRING_CHARS = 16 * 1024 * 1024;
+export const MAX_NETWORK_BODY_ITEMS = 1_000_000;
 export const MAX_NETWORK_TIMING_MS = 3_600_000;
 export const MAX_STATE_NAME_CHARS = 64;
 export const MAX_STATE_PATH_CHARS = 256;
@@ -3140,7 +3140,7 @@ export function parseServerMessage(raw: string): ServerMessage {
     if (
       !isIntegerInRange(welcome.heartbeatIntervalMs, 1000, 120_000) ||
       !isIntegerInRange(welcome.heartbeatTimeoutMs, 2000, 300_000) ||
-      !isIntegerInRange(welcome.maxFrameBytes, 1024, 1_048_576) ||
+      !isIntegerInRange(welcome.maxFrameBytes, 1024, MAX_FRAME_BYTES) ||
       !isIntegerInRange(welcome.maxBatchEvents, 1, 200) ||
       !isIntegerInRange(welcome.maxQueueEvents, 1, 10_000) ||
       welcome.resume !== false

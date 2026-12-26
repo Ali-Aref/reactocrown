@@ -20,11 +20,11 @@ use crate::redaction::{
 use crate::sessions::fts_phrase;
 use crate::{escape_like, truncate_chars, StorageConfig, StorageError};
 
-pub const MAX_NETWORK_URL_CHARS: usize = 2048;
-pub const MAX_NETWORK_HEADER_COUNT: usize = 64;
-pub const MAX_NETWORK_HEADER_KEY_CHARS: usize = 128;
-pub const MAX_NETWORK_HEADER_VALUE_CHARS: usize = 2048;
-pub const MAX_NETWORK_BODY_JSON_BYTES: usize = 32 * 1024;
+pub const MAX_NETWORK_URL_CHARS: usize = 65_536;
+pub const MAX_NETWORK_HEADER_COUNT: usize = 512;
+pub const MAX_NETWORK_HEADER_KEY_CHARS: usize = 256;
+pub const MAX_NETWORK_HEADER_VALUE_CHARS: usize = 65_536;
+pub const MAX_NETWORK_BODY_JSON_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_NETWORK_ERROR_CHARS: usize = 512;
 pub const MAX_NETWORK_STATUS_TEXT_CHARS: usize = 128;
 pub const MAX_NETWORK_REASON_CHARS: usize = 256;

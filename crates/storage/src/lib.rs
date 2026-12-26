@@ -7372,6 +7372,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stores_full_network_bearer_headers_and_large_bodies_without_truncation() {
+        use reactocrown_protocol::{HttpMethod, NetworkBody};
+
+        let storage = Storage::open_in_memory(StorageConfig {
+            reveal_sensitive_values: true,
+            ..StorageConfig::default()
+        })
+        .expect("open in-memory storage");
+        storage.upsert_session(metadata("sess-full"));
+
+        let bearer = format!("Bearer {}", "t".repeat(5000));
+        let request_token = "q".repeat(5000);
+        let response_token = "s".repeat(5000);
+        let large_text = "x".repeat(60 * 1024);
+        let request_body = json!({
+            "token": request_token,
+            "values": (0..120).collect::<Vec<u32>>(),
+        });
+        let response_body = json!({
+            "token": response_token,
+            "values": (0..120).collect::<Vec<u32>>(),
+            "bigText": large_text,
+        });
+
+        let start = CapturedNetworkEvent::Start(CapturedNetworkStart {
+            event_id: "evt-full-1".to_string(),
+            session_id: "sess-full".to_string(),
+            timestamp_ms: 1_700_000_100_000,
+            received_at_ms: 1_700_000_100_010,
+            request_id: "req-full".to_string(),
+            method: HttpMethod::Post,
+            url: format!("http://127.0.0.1:7070/v1/tasks?q={}", "u".repeat(3000)),
+            transport: reactocrown_protocol::NetworkTransport::Fetch,
+            request_headers: Some(BTreeMap::from([(
+                "Authorization".to_string(),
+                bearer.clone(),
+            )])),
+            request_body: Some(NetworkBody {
+                value: request_body.clone(),
+                bytes: None,
+                truncated: None,
+            }),
+            request_body_omitted: None,
+            request_size_bytes: None,
+        });
+        let complete = CapturedNetworkEvent::Complete(CapturedNetworkComplete {
+            event_id: "evt-full-2".to_string(),
+            session_id: "sess-full".to_string(),
+            timestamp_ms: 1_700_000_100_200,
+            received_at_ms: 1_700_000_100_210,
+            request_id: "req-full".to_string(),
+            status: 200,
+            status_text: Some("OK".to_string()),
+            duration_ms: 200,
+            response_headers: Some(BTreeMap::from([(
+                "content-type".to_string(),
+                "application/json".to_string(),
+            )])),
+            response_body: Some(NetworkBody {
+                value: response_body.clone(),
+                bytes: None,
+                truncated: Some(false),
+            }),
+            response_body_omitted: None,
+            request_size_bytes: None,
+            response_size_bytes: None,
+            timing: None,
+        });
+        storage.insert_network_events(vec![start, complete]);
+        storage.flush().await.expect("flush");
+
+        let detail = storage
+            .get_network_detail("sess-full", "req-full")
+            .await
+            .expect("detail")
+            .expect("stored detail");
+        assert_eq!(
+            detail
+                .request_headers
+                .as_ref()
+                .and_then(|headers| headers.get("Authorization"))
+                .map(String::as_str),
+            Some(bearer.as_str())
+        );
+        assert_eq!(
+            detail.request_body.as_ref().map(|body| &body.value),
+            Some(&request_body)
+        );
+        assert_eq!(
+            detail.response_body.as_ref().map(|body| &body.value),
+            Some(&response_body)
+        );
+        assert!(!detail.request.request_body_truncated);
+        assert!(!detail.request.response_body_truncated);
+    }
+
+    #[tokio::test]
     async fn recovers_interrupted_sessions_and_enforces_retention_quota() {
         let directory = std::env::temp_dir().join(format!(
             "reactocrown-session-recover-{}-{}",

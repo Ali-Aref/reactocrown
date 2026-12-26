@@ -70,7 +70,7 @@ const crown = __DEV__
         enabled: true,
         fetch: true,
         xhr: true,
-        // Bodies are captured by default within bounded limits; set these
+        // Bodies are captured in full by default (16 MiB cap); set these
         // fields to false to opt out.
       },
       redaction: {
@@ -132,7 +132,8 @@ const disposeState = crown.use(
   `revealSensitiveValues`.
 - Manual SDK capture toggles: `consoleCapture` default off; `networkCapture`
   default off; once network capture is enabled, request/response bodies are
-  captured by default within bounded limits unless explicitly turned off.
+  captured in full by default (16 MiB body cap, 32 MiB event cap) unless
+  explicitly turned off or given a smaller cap.
 - `unauthorized`: credential wrong/expired or device identity revoked. Copy the
   current credential from ReactoCrown and restore device authorization in
   Settings if revoked.

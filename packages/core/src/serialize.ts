@@ -20,6 +20,8 @@ const DEFAULT_LIMITS = {
 };
 
 const MAX_PROTOCOL_DEPTH = 7;
+const MAX_STRING_CHARS_LIMIT = 16 * 1024 * 1024;
+const MAX_ITEMS_LIMIT = 1_000_000;
 
 /** Counts Unicode code points (used to match the protocol character limits). */
 export function charLength(value: string): number {
@@ -55,10 +57,16 @@ function resolveLimits(options: SafeSerializeOptions): ResolvedLimits {
     maxDepth,
     maxStringChars: Math.max(
       16,
-      Math.min(options.maxStringChars ?? DEFAULT_LIMITS.maxStringChars, 8192),
+      Math.min(options.maxStringChars ?? DEFAULT_LIMITS.maxStringChars, MAX_STRING_CHARS_LIMIT),
     ),
-    maxArrayItems: Math.max(1, Math.min(options.maxArrayItems ?? DEFAULT_LIMITS.maxArrayItems, 50)),
-    maxObjectKeys: Math.max(1, Math.min(options.maxObjectKeys ?? DEFAULT_LIMITS.maxObjectKeys, 50)),
+    maxArrayItems: Math.max(
+      1,
+      Math.min(options.maxArrayItems ?? DEFAULT_LIMITS.maxArrayItems, MAX_ITEMS_LIMIT),
+    ),
+    maxObjectKeys: Math.max(
+      1,
+      Math.min(options.maxObjectKeys ?? DEFAULT_LIMITS.maxObjectKeys, MAX_ITEMS_LIMIT),
+    ),
     maxBytes: Math.max(64, options.maxBytes ?? DEFAULT_LIMITS.maxBytes),
     redactor: options.redactor ?? createRedactor(),
   };

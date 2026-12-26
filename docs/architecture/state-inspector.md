@@ -59,7 +59,7 @@ State paths use escaped dot notation shared with the SDK and UI: `\.` `\\`
 `\*` escape literal characters, `.` separates segments, and `*` matches one
 segment in allowlists/sensitive paths.
 
-Each event still must fit the existing 64 KiB event and 256 KiB frame limits.
+Each event must fit the existing 32 MiB event and 48 MiB frame limits.
 The state events are accepted only for connected sessions that declared the
 `state` capability in `control.hello`; otherwise the event is rejected and
 counted in the batch ack.

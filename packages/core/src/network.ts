@@ -24,14 +24,14 @@ const HTTP_METHOD_SET = new Set<HttpMethod>([
   "OPTIONS",
 ]);
 
-const DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024;
-const DEFAULT_MAX_RESPONSE_BODY_BYTES = 24 * 1024;
-const MAX_REQUEST_BODY_BYTES_LIMIT = 16 * 1024;
-const MAX_RESPONSE_BODY_BYTES_LIMIT = 24 * 1024;
-const DEFAULT_MAX_URL_CHARS = 2048;
-const DEFAULT_MAX_HEADERS = 32;
-const DEFAULT_MAX_HEADER_VALUE_CHARS = 512;
-const MAX_HEADER_BUDGET_BYTES = 8 * 1024;
+const DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_REQUEST_BODY_BYTES_LIMIT = 16 * 1024 * 1024;
+const MAX_RESPONSE_BODY_BYTES_LIMIT = 16 * 1024 * 1024;
+const DEFAULT_MAX_URL_CHARS = 65_536;
+const DEFAULT_MAX_HEADERS = 512;
+const DEFAULT_MAX_HEADER_VALUE_CHARS = 65_536;
+const MAX_NETWORK_BODY_ITEMS = 1_000_000;
 const MAX_ERROR_CHARS = 512;
 const MAX_STATUS_TEXT_CHARS = 128;
 const MAX_TIMING_MS = 3_600_000;
@@ -149,13 +149,13 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
         256,
         MAX_RESPONSE_BODY_BYTES_LIMIT,
       ),
-      maxUrlChars: clampInteger(requested.maxUrlChars, DEFAULT_MAX_URL_CHARS, 128, 2048),
-      maxHeaders: clampInteger(requested.maxHeaders, DEFAULT_MAX_HEADERS, 1, 64),
+      maxUrlChars: clampInteger(requested.maxUrlChars, DEFAULT_MAX_URL_CHARS, 128, 65_536),
+      maxHeaders: clampInteger(requested.maxHeaders, DEFAULT_MAX_HEADERS, 1, 512),
       maxHeaderValueChars: clampInteger(
         requested.maxHeaderValueChars,
         DEFAULT_MAX_HEADER_VALUE_CHARS,
         32,
-        2048,
+        65_536,
       ),
       excludedEndpoints,
     },
@@ -347,7 +347,6 @@ function sanitizeHeaders(
 ): Record<string, string> | undefined {
   const result: Record<string, string> = {};
   let count = 0;
-  let budget = MAX_HEADER_BUDGET_BYTES;
   const seen = new Set<string>();
   for (const [rawKey, rawValue] of entries) {
     if (count >= config.maxHeaders) {
@@ -371,11 +370,6 @@ function sanitizeHeaders(
         config.maxHeaderValueChars,
       );
     }
-    const cost = stringByteLength(key) + stringByteLength(value) + 6;
-    if (cost > budget) {
-      break;
-    }
-    budget -= cost;
     seen.add(dedupeKey);
     result[key] = value;
     count += 1;
@@ -439,8 +433,8 @@ function serializeBodyValue(
       maxStringChars: maxBytes,
       maxBytes,
       maxDepth: 7,
-      maxArrayItems: 50,
-      maxObjectKeys: 50,
+      maxArrayItems: MAX_NETWORK_BODY_ITEMS,
+      maxObjectKeys: MAX_NETWORK_BODY_ITEMS,
     });
     return { value: serialized, truncated: true };
   }
@@ -449,8 +443,8 @@ function serializeBodyValue(
     maxStringChars: maxBytes,
     maxBytes,
     maxDepth: 7,
-    maxArrayItems: 50,
-    maxObjectKeys: 50,
+    maxArrayItems: MAX_NETWORK_BODY_ITEMS,
+    maxObjectKeys: MAX_NETWORK_BODY_ITEMS,
   });
   const serialized = JSON.stringify(direct);
   if (serialized !== undefined && stringByteLength(serialized) > maxBytes) {
@@ -481,34 +475,34 @@ function captureRequestBody(call: CallInfo, listener: ActiveListener): CapturedB
   try {
     if (typeof body === "string") {
       const originalSize = stringByteLength(body);
-      const truncatedBySize = originalSize > config.maxRequestBodyBytes;
-      const text = truncatedBySize ? truncateStringToBytes(body, config.maxRequestBodyBytes) : body;
-      const parsed = parseJsonIfPossible(text, call.contentType, truncatedBySize);
+      if (originalSize > config.maxRequestBodyBytes) {
+        return { omitted: "too_large" };
+      }
+      const parsed = parseJsonIfPossible(body, call.contentType, false);
       const serialized = serializeBodyValue(parsed, redactor, config.maxRequestBodyBytes);
+      if (serialized.truncated) {
+        return { omitted: "too_large" };
+      }
       return {
         body: {
           value: serialized.value,
           bytes: originalSize,
-          ...(serialized.truncated || truncatedBySize ? { truncated: true } : {}),
         },
       };
     }
     if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
       const record: Record<string, unknown> = {};
-      let count = 0;
       for (const [key, value] of body.entries()) {
-        if (count >= 50) {
-          break;
-        }
         record[key] = value;
-        count += 1;
       }
       const serialized = serializeBodyValue(record, redactor, config.maxRequestBodyBytes);
+      if (serialized.truncated) {
+        return { omitted: "too_large" };
+      }
       return {
         body: {
           value: serialized.value,
           bytes: safeStringSize(body) ?? undefined,
-          ...(serialized.truncated || count >= 50 ? { truncated: true } : {}),
         },
       };
     }
@@ -689,18 +683,16 @@ async function readBoundedResponseText(
       const reader = body.getReader();
       const chunks: Uint8Array[] = [];
       let total = 0;
-      let truncated = false;
-      while (total <= maxBytes) {
+      while (true) {
         const read =
           timeoutMs === null ? await reader.read() : await readStreamChunk(reader, timeoutMs);
         if ("timedOut" in read) {
-          truncated = true;
           try {
             await reader.cancel();
           } catch {
             // The app still owns the original response stream.
           }
-          break;
+          return { omitted: "streaming" };
         }
         const { done, value } = read;
         if (done) {
@@ -709,19 +701,13 @@ async function readBoundedResponseText(
         if (!value) {
           continue;
         }
-        const remaining = maxBytes - total;
-        if (value.byteLength > remaining) {
-          if (remaining > 0) {
-            chunks.push(value.slice(0, remaining));
-            total += remaining;
-          }
-          truncated = true;
+        if (total + value.byteLength > maxBytes) {
           try {
             await reader.cancel();
           } catch {
             // The app still owns the original response stream.
           }
-          break;
+          return { omitted: "too_large" };
         }
         chunks.push(value);
         total += value.byteLength;
@@ -740,7 +726,7 @@ async function readBoundedResponseText(
           .map((byte) => String.fromCharCode(byte))
           .join("");
       }
-      return { text, bytesRead: total, truncated };
+      return { text, bytesRead: total, truncated: false };
     } catch {
       return { omitted: "read_error" };
     }
@@ -752,11 +738,7 @@ async function readBoundedResponseText(
         const text = await textPromise;
         const size = stringByteLength(text);
         if (size > maxBytes) {
-          return {
-            text: truncateStringToBytes(text, maxBytes),
-            bytesRead: size,
-            truncated: true,
-          };
+          return { omitted: "too_large" };
         }
         return { text, bytesRead: size, truncated: false };
       }
@@ -777,11 +759,7 @@ async function readBoundedResponseText(
         }
         const size = stringByteLength(text);
         if (size > maxBytes) {
-          return {
-            text: truncateStringToBytes(text, maxBytes),
-            bytesRead: size,
-            truncated: true,
-          };
+          return { omitted: "too_large" };
         }
         return { text, bytesRead: size, truncated: false };
       } finally {
@@ -906,12 +884,16 @@ async function completeFetchForListeners(
           truncated,
         );
         const serialized = serializeBodyValue(parsed, redactor, config.maxResponseBodyBytes);
-        const isTruncated = truncated || serialized.truncated;
-        payload.responseBody = {
-          value: serialized.value,
-          ...(payload.responseSizeBytes !== undefined ? { bytes: payload.responseSizeBytes } : {}),
-          ...(isTruncated ? { truncated: true } : {}),
-        };
+        if (truncated || serialized.truncated) {
+          payload.responseBodyOmitted = "too_large";
+        } else {
+          payload.responseBody = {
+            value: serialized.value,
+            ...(payload.responseSizeBytes !== undefined
+              ? { bytes: payload.responseSizeBytes }
+              : {}),
+          };
+        }
       } else {
         payload.responseBodyOmitted = "read_error";
       }
@@ -1359,26 +1341,29 @@ function finishXhr(
             payload.responseBodyOmitted = "read_error";
           } else {
             const size = stringByteLength(text);
-            const truncated = size > config.maxResponseBodyBytes;
-            const bounded = truncated
-              ? truncateStringToBytes(text, config.maxResponseBodyBytes)
-              : text;
-            if (payload.responseSizeBytes === undefined && !truncated) {
-              payload.responseSizeBytes = size;
+            if (size > config.maxResponseBodyBytes) {
+              payload.responseBodyOmitted = "too_large";
+            } else {
+              if (payload.responseSizeBytes === undefined) {
+                payload.responseSizeBytes = size;
+              }
+              const parsed = parseJsonIfPossible(
+                text,
+                findHeader(responseHeaders, "content-type") ?? null,
+                false,
+              );
+              const serialized = serializeBodyValue(parsed, redactor, config.maxResponseBodyBytes);
+              if (serialized.truncated) {
+                payload.responseBodyOmitted = "too_large";
+              } else {
+                payload.responseBody = {
+                  value: serialized.value,
+                  ...(payload.responseSizeBytes !== undefined
+                    ? { bytes: payload.responseSizeBytes }
+                    : {}),
+                };
+              }
             }
-            const parsed = parseJsonIfPossible(
-              bounded,
-              findHeader(responseHeaders, "content-type") ?? null,
-              truncated,
-            );
-            const serialized = serializeBodyValue(parsed, redactor, config.maxResponseBodyBytes);
-            payload.responseBody = {
-              value: serialized.value,
-              ...(payload.responseSizeBytes !== undefined
-                ? { bytes: payload.responseSizeBytes }
-                : {}),
-              ...(truncated || serialized.truncated ? { truncated: true } : {}),
-            };
           }
         } else if (responseType === "json") {
           let value: unknown = null;
@@ -1391,11 +1376,14 @@ function finishXhr(
             payload.responseBodyOmitted = "empty";
           } else {
             const serialized = serializeBodyValue(value, redactor, config.maxResponseBodyBytes);
-            payload.responseBody = {
-              value: serialized.value,
-              bytes: payload.responseSizeBytes,
-              ...(serialized.truncated ? { truncated: true } : {}),
-            };
+            if (serialized.truncated) {
+              payload.responseBodyOmitted = "too_large";
+            } else {
+              payload.responseBody = {
+                value: serialized.value,
+                bytes: payload.responseSizeBytes,
+              };
+            }
           }
         } else {
           payload.responseBodyOmitted = "unsupported";

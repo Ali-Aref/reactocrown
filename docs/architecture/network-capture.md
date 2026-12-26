@@ -28,12 +28,12 @@ App uses global fetch / XMLHttpRequest (including Axios' XHR adapter)
 
 `common.schema.json` adds four event types inside `event.batch`. Every event
 still carries envelope `id`, `type`, `timestamp` and bounded `payload`, is
-validated by both languages and must serialize to at most 64 KiB.
+validated by both languages and must serialize to at most 32 MiB.
 
 - `network.start`: `requestId` (correlation ID matching protocol `id`),
-  `method` (`GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`), `url` (1–2048 chars,
+  `method` (`GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`), `url` (1–65,536 chars,
   already redacted), `transport` (`fetch|xhr`), optional `requestHeaders`
-  (≤64 entries, value ≤2048 chars, no CR/LF), optional `requestBody`
+  (≤512 entries, value ≤65,536 chars, no CR/LF), optional `requestBody`
   (`{value, bytes?, truncated?}`), optional `requestBodyOmitted`
   (`capture_disabled|empty|too_large|streaming|unsupported|read_error`),
   optional `requestSizeBytes`.
@@ -60,11 +60,14 @@ No Reactotron message, field or compatibility mode exists.
   `captureResponseBodies`, `maxRequestBodyBytes`, `maxResponseBodyBytes`,
   `maxUrlChars`, `maxHeaders`, `maxHeaderValueChars`.
 - Defaults: request and response body capture are on (explicitly disable with
-  `captureRequestBodies: false` / `captureResponseBodies: false`). Default/high
-  caps are 16 KiB request and 24 KiB response, URL 2048 chars, up to 32 headers
-  × 512 chars with an 8 KiB header budget, and events must fit the 64 KiB
-  protocol limit. Filtered values carry explicit `truncated` or omitted-reason
-  flags rather than silently disappearing.
+  `captureRequestBodies: false` / `captureResponseBodies: false`). Default and
+  ceiling limits are 16 MiB per request/response body, URL 65,536 chars, up to
+  512 headers × 65,536 chars with no shared header byte budget, and events must
+  fit the 32 MiB protocol limit. Default captures are not truncated: long bearer
+  tokens, large strings/arrays/objects and large response bodies are stored in
+  full. Values over an explicitly smaller configured cap or the default ceiling
+  are omitted with `too_large` rather than showing a partial value; explicit
+  `truncated` flags from older/limited captures remain readable.
 - Shared hook: one global wrapper set under
   `Symbol.for("reactocrown.networkHook.v1")`, reference-counted across clients
   and Fast Refresh. Install happens on `connect()` alongside opt-in console
@@ -81,19 +84,21 @@ No Reactotron message, field or compatibility mode exists.
   Fetch calls that create an XHR synchronously are flagged ignored while the
   fetch wrapper's call depth is active, preventing double capture. Axios is
   verified through its XHR adapter using the same prototype patch.
-- Request body capture: bounded strings/`URLSearchParams` are captured (JSON
-  content-type bodies parsed for display); `FormData`, `Blob`, `ArrayBuffer`,
-  typed arrays and streams are skipped with explicit omitted reasons because
-  reading arbitrary/streaming bodies in full is avoided.
+- Request body capture: full strings/`URLSearchParams` entries are captured
+  (JSON content-type bodies parsed for display) up to the configured cap;
+  `FormData`, `Blob`, `ArrayBuffer`, typed arrays and streams are skipped with
+  explicit omitted reasons because reading arbitrary/streaming bodies in full
+  is avoided. Bodies over the cap are omitted as `too_large`.
 - Response body capture: uses `Response.clone()` when body capture is enabled
-  (default). It skips reading if Content-Length exceeds the cap. When a cloned
-  body stream is available it reads at most the configured byte cap and cancels
-  the clone reader; unknown-length/EventSource streams use a 1.5 s read timeout
-  and flag the preview truncated rather than waiting forever. The original app
-  response stream is never consumed. Text is parsed as JSON when bounded and
+  (default). It skips reading if Content-Length exceeds the configured cap.
+  When a cloned body stream is available it reads the full body up to the cap
+  and cancels the clone reader on overflow; unknown-length/EventSource streams
+  use a 1.5 s read timeout and are omitted as `streaming` when they do not
+  finish rather than showing a partial preview. The original app response
+  stream is never consumed. Text is parsed as JSON when within the cap and
   safe, otherwise kept as raw text. XHR text/JSON responses already loaded by
-  the app are bounded and flagged when truncated; binary/blob/document response
-  types are marked unsupported.
+  the app are stored in full up to the cap; responses over the cap are omitted
+  as `too_large`; binary/blob/document response types are marked unsupported.
 - Fetch/XHR rejections map to `network.failure` (timeout flag only when actually
   timeout-like), abort-like rejections and XHR `abort` map to `network.cancel`.
   Errors are sanitized and bounded. Duration is measured from call/send to
@@ -162,9 +167,10 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   global overflow evict oldest rows and update session counts. `clear_session_network`
   deletes only that session’s requests/details and leaves logs/other sessions
   intact.
-- Second-pass sanitization bounds before write: URL capped 2048; headers values
-  capped and max 64; body values bounded to 32 KiB with truncation flag;
-  status/error/cancel text bounded. When **Show sensitive values** is off,
+- Second-pass sanitization bounds before write: URL capped 65,536 chars;
+  headers max 512 entries with values up to 65,536 chars; body JSON bounded to
+  64 MiB (the SDK sends at most 16 MiB body values) with no 32 KiB
+  truncation; status/error/cancel text bounded. When **Show sensitive values** is off,
   built-in and desktop-configured rules also redact URL query/secret patterns,
   sensitive header values, body keys recursively and text; when on (default)
   raw bounded values are stored. Pairing-credential literal masking and
@@ -216,8 +222,8 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   refresh the latest page and merge/sort loaded rows with a cap.
 - Detail inspector: dock right/bottom, resizable, close/Escape, loading/error/
   retry/not-found states. Overview, Headers (redacted badges + explanation),
-  Payload (query parameters + bounded request body/omitted states), Response
-  (bounded response body, omitted/truncated explanations, error callout),
+  Payload (query parameters + full request body/omitted states), Response
+  (full response body, omitted/legacy-truncated explanations, error callout),
   Timing (reported phases only + honest explanation). Request and response
   bodies show the full captured JSON or raw text with JSON/raw toggles, Copy
   request/response payload buttons, and an in-payload search that highlights
@@ -238,9 +244,10 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   retention, clear isolation, disconnect/reopen interruption, v1->v2 migration.
 - Core/manager: network ingestion + pairing-secret redaction + preservation
   toggle; Tauri manager query/detail/export/clear/preservation commands.
-- SDK: `packages/core/test/network.test.ts` (fetch defaults with bounded
-  redacted bodies, promise/response preservation, body redaction/too_large,
-  abort/failure, disconnect teardown, disabled inert) and
+- SDK: `packages/core/test/network.test.ts` (fetch defaults with full redacted
+  bodies, full bearer tokens/large bodies/arrays without truncation,
+  promise/response preservation, body redaction/too_large, abort/failure,
+  disconnect teardown, disabled inert) and
   `packages/react-native/test/network.test.ts` (XHR success/abort/timeout,
   fetch-over-XHR single capture, real Axios XHR adapter exactly once).
 - Integration: real TS SDK network lifecycle batch over loopback WebSocket to
@@ -253,8 +260,9 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 Known limits: only JavaScript fetch/XHR traffic is visible; native modules,
 streams, binary bodies and custom transports are not captured; detailed timing
 phases are not available from fetch/XHR instrumentation; responses with unknown
-length and no stream reader are skipped for body capture; large bodies are
-captured up to the configured cap and flagged truncated; retention/limits are engine defaults until
-Settings in Sprint 12; physical Android verification of the Sprint 04 Network
-lab and native window screenshots must be completed manually by the owner in
-the test environment.
+length and no stream reader are skipped for body capture; bodies over the
+configured/default 16 MiB cap are omitted as `too_large` rather than
+truncated; protocol events are capped at 32 MiB and stored body JSON at 64 MiB;
+retention/limits are engine defaults until Settings in Sprint 12; physical
+Android verification of the Sprint 04 Network lab and native window
+screenshots must be completed manually by the owner in the test environment.

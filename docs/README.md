@@ -111,6 +111,9 @@ playground or work on the project.
   docs/tests.
 - [Sprint 15](sprints/sprint-15.md) — request/response body capture enabled by
   default within bounded limits, playground toggle default and desktop copy.
+- [Sprint 16](sprints/sprint-16.md) — full network capture without truncation:
+  large bearer headers/bodies/URLs/arrays retained with raised protocol and
+  storage safety ceilings and `too_large` omission above caps.
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

@@ -120,9 +120,11 @@ pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
   with historical raw reads masked at the IPC boundary while off). Exports and
   imports remain redacted in both modes. Captured data is shown with explicit
   storage error, loss, redaction and truncation indicators. Network body
-  capture is on by default within bounded limits and can be disabled by desktop
-  policy or SDK config; the Preserve switch controls whether new live requests
-  are persisted (existing rows are never deleted by turning it off). Storage
+  capture is on by default and stores full values up to the 16 MiB body
+  ceiling (over-limit bodies are omitted as `too_large`, not partially
+  truncated) and can be disabled by desktop policy or SDK config; the Preserve
+  switch controls whether new live requests are persisted (existing rows are
+  never deleted by turning it off). Storage
   mutations are off by default, limited to a provider's explicit
   allowlist/type/capability set and require live confirmation; historical/demo
   storage is read-only.

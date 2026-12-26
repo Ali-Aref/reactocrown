@@ -1,0 +1,37 @@
+# Sprint 16 — Full network capture without truncation
+
+**Date:** 2026-12-26  
+**Status:** Implemented; automated checks run on Linux
+
+## Implemented
+
+- **SDK defaults:** network capture now keeps full request/response data within
+  generous safety ceilings: 16 MiB request/response bodies, 65,536-char URLs,
+  header values up to 65,536 chars, up to 512 headers and no shared header byte
+  budget. JSON body serialization keeps long strings, large arrays and large
+  objects instead of truncating at 2048 chars/50 items. Bodies over the
+  configured/default cap are omitted as `too_large` rather than shown as a
+  partial truncated value; unknown-length streams are omitted as `streaming` on
+  timeout instead of storing a partial preview. Redaction and pairing-credential
+  masking are unchanged.
+- **Protocol and transport ceilings raised:** event limit 64 KiB -> 32 MiB,
+  batch limit 192 KiB -> 40 MiB, frame limit 256 KiB -> 48 MiB; network URL,
+  header count, header value, body string and body item limits raised in the
+  JSON Schemas and both TS/Rust validators. Capture policy `maxPayloadBytes`
+  validation follows the new event ceiling; network body caps are controlled by
+  SDK config and no longer clamped by desktop `maxPayloadBytes`.
+- **Storage:** second-pass network sanitization keeps URLs up to 65,536 chars,
+  up to 512 headers of 65,536 chars and body JSON up to 64 MiB without the old
+  32 KiB truncation.
+- **Desktop inspector:** detail views already render full values; legacy
+  `truncated` flags from previously stored partial rows remain readable.
+- **Tests/docs:** added SDK coverage for 5,000-char bearer tokens, long URLs,
+  60 KiB bodies and 120-item arrays stored without truncation; added Rust
+  storage persistence coverage for the same; updated protocol fixture size
+  checks and network/protocol/settings/state/SDK docs.
+
+## Verification
+
+- `pnpm check` — pass.
+- `pnpm test` — pass (desktop UI, SDK, Rust workspace).
+- `pnpm build:web` — pass.

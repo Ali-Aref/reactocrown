@@ -350,6 +350,60 @@ describe("@reactocrown/core network capture", () => {
     client.disconnect();
   });
 
+  it("captures full bearer tokens, headers and large bodies without truncation by default", async () => {
+    const token = `Bearer ${"t".repeat(5000)}`;
+    const responseBody = {
+      token: "s".repeat(5000),
+      bigText: "x".repeat(60 * 1024),
+      values: Array.from({ length: 120 }, (_, index) => index),
+    };
+    const rawResponse = JSON.stringify(responseBody);
+    const requestBody = JSON.stringify({
+      token: "q".repeat(5000),
+      values: Array.from({ length: 120 }, (_, index) => index),
+    });
+    const longQuery = "u".repeat(3000);
+    const fakeFetch = vi.fn(
+      async () =>
+        new Response(rawResponse, {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(rawResponse.length),
+          },
+        }),
+    );
+    globalThis.fetch = fakeFetch as unknown as typeof fetch;
+
+    const { client, transport } = await connectClient(
+      baseConfig({ redaction: { builtInDefaults: false } }),
+    );
+    const response = await globalThis.fetch(`http://127.0.0.1:7070/v1/tasks?note=${longQuery}`, {
+      method: "POST",
+      headers: { Authorization: token, "Content-Type": "application/json" },
+      body: requestBody,
+    });
+    expect(await response.json()).toEqual(responseBody);
+    await flushMicrotasks();
+    await client.flush();
+
+    const starts = networkEvents(transport.sent, "network.start");
+    const completes = networkEvents(transport.sent, "network.complete");
+    expect(starts).toHaveLength(1);
+    expect(completes).toHaveLength(1);
+    const startPayload = starts[0]!.payload as Record<string, unknown>;
+    expect(startPayload.url).toContain(longQuery);
+    expect((startPayload.requestHeaders as Record<string, string>)?.Authorization).toBe(token);
+    expect(startPayload.requestBody).toMatchObject({ value: JSON.parse(requestBody) });
+    expect((startPayload.requestBody as Record<string, unknown>).truncated).toBeUndefined();
+
+    const completePayload = completes[0]!.payload as Record<string, unknown>;
+    expect(completePayload.responseBodyOmitted).toBeUndefined();
+    expect(completePayload.responseBody).toMatchObject({ value: responseBody });
+    expect((completePayload.responseBody as Record<string, unknown>).truncated).toBeUndefined();
+    client.disconnect();
+  });
+
   it("maps fetch failures and aborts to correlated failure/cancel events", async () => {
     const abortError = Object.assign(new Error("The operation was aborted"), {
       name: "AbortError",

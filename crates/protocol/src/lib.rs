@@ -15,11 +15,11 @@ use thiserror::Error;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Maximum serialized text frame accepted in either direction (bytes).
-pub const MAX_FRAME_BYTES: usize = 256 * 1024;
+pub const MAX_FRAME_BYTES: usize = 48 * 1024 * 1024;
 /// Maximum serialized bytes of all events in a single batch.
-pub const MAX_BATCH_BYTES: usize = 192 * 1024;
+pub const MAX_BATCH_BYTES: usize = 40 * 1024 * 1024;
 /// Maximum serialized bytes of one event.
-pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+pub const MAX_EVENT_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum events in a single batch.
 pub const MAX_EVENTS_PER_BATCH: usize = 100;
 /// Maximum characters for a log message or stack trace.
@@ -37,17 +37,17 @@ pub const MAX_SOURCE_CHARS: usize = 128;
 /// Maximum characters for a rejection message.
 pub const MAX_REJECTION_MESSAGE_CHARS: usize = 512;
 /// Maximum characters for a network request URL after redaction.
-pub const MAX_NETWORK_URL_CHARS: usize = 2048;
+pub const MAX_NETWORK_URL_CHARS: usize = 65_536;
 /// Maximum headers captured per request/response.
-pub const MAX_NETWORK_HEADERS: usize = 64;
+pub const MAX_NETWORK_HEADERS: usize = 512;
 /// Maximum header name characters.
-pub const MAX_NETWORK_HEADER_KEY_CHARS: usize = 128;
+pub const MAX_NETWORK_HEADER_KEY_CHARS: usize = 256;
 /// Maximum header value characters.
-pub const MAX_NETWORK_HEADER_VALUE_CHARS: usize = 2048;
+pub const MAX_NETWORK_HEADER_VALUE_CHARS: usize = 65_536;
 /// Maximum characters in a captured request/response body string.
-pub const MAX_NETWORK_BODY_STRING_CHARS: usize = 32768;
+pub const MAX_NETWORK_BODY_STRING_CHARS: usize = 16 * 1024 * 1024;
 /// Maximum items/properties in a captured body.
-pub const MAX_NETWORK_BODY_ITEMS: usize = 50;
+pub const MAX_NETWORK_BODY_ITEMS: usize = 1_000_000;
 /// Maximum duration or timing phase accepted in milliseconds (1 hour).
 pub const MAX_NETWORK_TIMING_MS: u64 = 3_600_000;
 /// Server heartbeat configuration defaults.
@@ -3504,7 +3504,7 @@ fn validate_welcome(payload: &WelcomePayload) -> Result<(), ProtocolError> {
         || !check_chars(&payload.server.version, 1, 32)
         || !(1000..=120_000).contains(&payload.heartbeat_interval_ms)
         || !(2000..=300_000).contains(&payload.heartbeat_timeout_ms)
-        || !(1024..=1_048_576).contains(&payload.max_frame_bytes)
+        || !(1024..=MAX_FRAME_BYTES as u64).contains(&payload.max_frame_bytes)
         || !(1..=200).contains(&payload.max_batch_events)
         || !(1..=10_000).contains(&payload.max_queue_events)
         || payload.capabilities.len() > 8

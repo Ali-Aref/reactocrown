@@ -99,7 +99,7 @@ strict v1 SDK builds must be rebuilt because exact-key validators reject the
 new field.
 
 Validation bounds: `maxMessageChars` 256–8192, `maxQueueEvents` 1–20000,
-`maxPayloadBytes` 1024–65536, lists ≤32 unique single-line entries (64 chars for
+`maxPayloadBytes` 1024–33554432, lists ≤32 unique single-line entries (64 chars for
 redaction keys, 256 for endpoints). Schemas, shared valid/invalid fixtures and
 both Rust/TS validators cover the message.
 
@@ -117,10 +117,10 @@ both Rust/TS validators cover the message.
 - Log message/stack limits and structured argument serialization use
   `min(clientLimit, serverLimit)`. The queue uses
   `min(clientMaxEvents, serverMaxQueueEvents)` and trims overflow immediately.
-- Network capture clamps body sizes to `min(clientLimit, maxPayloadBytes)`,
-  forces request/response body capture off when `allowNetworkBodies` is false
-  (when true the SDK's configured body capture, on by default, applies), and
-  merges excluded endpoints into the active capture config.
+- Network capture forces request/response body capture off when
+  `allowNetworkBodies` is false (when true the SDK's configured body capture,
+  on by default, applies, with SDK body caps independent of `maxPayloadBytes`)
+  and merges excluded endpoints into the active capture config.
 - Remote policy can never widen capture or re-enable disabled capture.
 
 ## Connection hardening and authorization
@@ -139,7 +139,7 @@ revoked. Re-authorize it in ReactoCrown." }` until
   after restore.
 - **Limits** — loopback `127.0.0.1` bind only, 5 s handshake timeout, 8 failed
   handshakes per 10 s per address, 16 concurrent connections, 300 messages/s per
-  connection, 256 KiB frames and heartbeat timeouts.
+  connection, 48 MiB frames and heartbeat timeouts.
 - **LAN mode** — not implemented. No insecure LAN fallback exists and LAN
   controls are not shown. Physical devices use ADB reverse to loopback.
 - **Local data deletion** — `clear_all_local_data` refuses while devices are

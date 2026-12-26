@@ -316,7 +316,7 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
 
   const queue: QueueConfig = {
     maxEvents: clampNumber(config.queue?.maxEvents, 500, 1, 20_000),
-    maxBytes: clampNumber(config.queue?.maxBytes, 512 * 1024, 1024, 16 * 1024 * 1024),
+    maxBytes: clampNumber(config.queue?.maxBytes, 32 * 1024 * 1024, 1024, 256 * 1024 * 1024),
     maxAgeMs: clampNumber(config.queue?.maxAgeMs, 60_000, 1000, 24 * 60 * 60 * 1000),
   };
 
@@ -490,14 +490,6 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       resolved.baseNetworkCapture.captureRequestBodies && policy.allowNetworkBodies;
     configRef.captureResponseBodies =
       resolved.baseNetworkCapture.captureResponseBodies && policy.allowNetworkBodies;
-    configRef.maxRequestBodyBytes = Math.min(
-      resolved.baseNetworkCapture.maxRequestBodyBytes,
-      policy.maxPayloadBytes,
-    );
-    configRef.maxResponseBodyBytes = Math.min(
-      resolved.baseNetworkCapture.maxResponseBodyBytes,
-      policy.maxPayloadBytes,
-    );
     configRef.excludedEndpoints = Array.from(
       new Set([...resolved.baseNetworkCapture.excludedEndpoints, ...policy.excludedEndpoints]),
     ).slice(0, 32);

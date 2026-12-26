@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  MAX_FRAME_BYTES,
   ProtocolValidationError,
   parseClientMessage,
   parseServerMessage,
@@ -71,7 +72,7 @@ describe("@reactocrown/protocol shared fixtures", () => {
       expect((error as ProtocolValidationError).code).toBe("unsupported_protocol");
     }
 
-    const oversized = `${'{"v":1,"type":"control.ping","id":"p1","timestamp":1,"payload":{"nonce":"'}${"a".repeat(300_000)}"}}`;
+    const oversized = `${'{"v":1,"type":"control.ping","id":"p1","timestamp":1,"payload":{"nonce":"'}${"a".repeat(MAX_FRAME_BYTES)}"}}`;
     try {
       parseClientMessage(oversized);
       throw new Error("expected frame size error");
