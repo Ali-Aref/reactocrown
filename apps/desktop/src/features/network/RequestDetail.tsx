@@ -7,7 +7,7 @@ import {
   Search,
   Terminal,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { FieldList } from "@/components/FieldList";
 import { JsonView } from "@/components/JsonView";
 import { Input } from "@/components/ui/input";
@@ -257,9 +257,43 @@ function PayloadViewer({
 }) {
   const [view, setView] = useState<"json" | "raw">("json");
   const [search, setSearch] = useState("");
+  const [activeMatch, setActiveMatch] = useState({ index: -1, nonce: 0 });
+  const viewerRef = useRef<HTMLDivElement>(null);
   const bodyText = body ? rawBodyText(body.value) : "";
   const query = search.trim();
   const matchCount = query.length > 0 ? countTextMatches(bodyText, query) : 0;
+
+  useEffect(() => {
+    const root = viewerRef.current;
+    if (!root) {
+      return;
+    }
+    root.querySelectorAll<HTMLElement>("mark[data-highlight-match]").forEach((mark, index) => {
+      if (index === activeMatch.index) {
+        mark.dataset.active = "true";
+        mark.scrollIntoView({ block: "center" });
+      } else {
+        delete mark.dataset.active;
+      }
+    });
+  }, [activeMatch, query, view, bodyText]);
+
+  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter") {
+      return;
+    }
+    const total = viewerRef.current?.querySelectorAll("mark[data-highlight-match]").length ?? 0;
+    if (total === 0) {
+      return;
+    }
+    event.preventDefault();
+    const delta = event.shiftKey ? -1 : 1;
+    setActiveMatch((current) => ({
+      index:
+        current.index < 0 ? (delta > 0 ? 0 : total - 1) : (current.index + delta + total) % total,
+      nonce: current.nonce + 1,
+    }));
+  }
 
   return (
     <section className="flex flex-col gap-1.5">
@@ -280,7 +314,11 @@ function PayloadViewer({
               />
               <Input
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setActiveMatch({ index: -1, nonce: 0 });
+                }}
+                onKeyDown={handleSearchKeyDown}
                 placeholder="Search payload…"
                 aria-label={searchLabel}
                 className="h-[26px] pl-7 font-mono text-[11px]"
@@ -318,7 +356,10 @@ function PayloadViewer({
                   key={mode}
                   type="button"
                   aria-pressed={view === mode}
-                  onClick={() => setView(mode)}
+                  onClick={() => {
+                    setView(mode);
+                    setActiveMatch({ index: -1, nonce: 0 });
+                  }}
                   className={cn(
                     "h-[22px] rounded-[3px] px-2 font-mono text-[10px] uppercase leading-4 transition-colors duration-150",
                     view === mode
@@ -335,13 +376,15 @@ function PayloadViewer({
       </div>
       {body ? (
         <>
-          {view === "json" ? (
-            <JsonView value={body.value} highlight={query} />
-          ) : (
-            <pre className="overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-border bg-background p-2.5 font-mono text-[11px] leading-[18px] text-secondary">
-              {highlightText(bodyText, query, "raw-payload")}
-            </pre>
-          )}
+          <div ref={viewerRef}>
+            {view === "json" ? (
+              <JsonView value={body.value} highlight={query} />
+            ) : (
+              <pre className="overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-border bg-background p-2.5 font-mono text-[11px] leading-[18px] text-secondary">
+                {highlightText(bodyText, query, "raw-payload")}
+              </pre>
+            )}
+          </div>
           {body.truncated ? (
             <p className="rounded-[4px] border border-border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
               {truncatedMessage}

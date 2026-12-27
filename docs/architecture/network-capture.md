@@ -227,7 +227,9 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   Timing (reported phases only + honest explanation). Request and response
   bodies show the full captured JSON or raw text with JSON/raw toggles, Copy
   request/response payload buttons, and an in-payload search that highlights
-  matches with a match count without hiding non-matching content. Footer Copy
+  matches with a match count without hiding non-matching content. Pressing
+  Enter/Shift+Enter in the search steps through matches (wrapping) and scrolls
+  the active match into view. Footer Copy
   URL, Copy cURL (captured request headers including authentication unless
   masked as `[redacted]`, body truncated note) and Export selected request. No
   replay action.

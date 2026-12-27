@@ -51,3 +51,6 @@
   header limits (65,536 chars, no truncation) and the updated client version.
   Requests captured with npm `0.1.0` were truncated at 512 chars and must be
   recaptured after installing `0.1.1` (or the rebuilt local tarball).
+- **In-payload search navigation:** Enter/Shift+Enter now moves through payload
+  and response matches (wrapping) and scrolls the active match into view with a
+  distinct highlight; `NetworkPage.test.tsx` covers match stepping.

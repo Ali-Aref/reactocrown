@@ -183,6 +183,22 @@ describe("NetworkPage demo fixture", () => {
     await user.type(requestSearch, "cartId");
     expect(screen.getByText("1 match")).toBeInTheDocument();
     expect(screen.getByTestId("json-view").querySelector("mark")).toHaveTextContent("cartId");
+
+    await user.clear(requestSearch);
+    await user.type(requestSearch, "cart");
+    expect(screen.getByText("2 matches")).toBeInTheDocument();
+    const requestMarks = screen.getByTestId("json-view").querySelectorAll("mark");
+    expect(requestMarks).toHaveLength(2);
+    expect(requestMarks[0]).not.toHaveAttribute("data-active");
+    await user.keyboard("{Enter}");
+    expect(requestMarks[0]).toHaveAttribute("data-active", "true");
+    expect(requestMarks[1]).not.toHaveAttribute("data-active");
+    await user.keyboard("{Enter}");
+    expect(requestMarks[1]).toHaveAttribute("data-active", "true");
+    expect(requestMarks[0]).not.toHaveAttribute("data-active");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(requestMarks[0]).toHaveAttribute("data-active", "true");
+
     await user.clear(requestSearch);
     await user.type(requestSearch, "not-present");
     expect(screen.getByText("No matches")).toBeInTheDocument();

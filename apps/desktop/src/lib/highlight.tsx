@@ -21,6 +21,7 @@ export function highlightText(text: string, query: string, keyPrefix: string): R
     nodes.push(
       <mark
         key={`${keyPrefix}-highlight-${index}`}
+        data-highlight-match=""
         className="rounded-[2px] bg-warning/30 text-foreground"
       >
         {match[0]}
