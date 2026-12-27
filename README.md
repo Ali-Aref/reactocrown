@@ -5,6 +5,24 @@ app to inspect logs, network requests, Zustand state, MMKV and AsyncStorage,
 TanStack Query, and Expo Router or React Navigation. Captured sessions stay on
 your machine.
 
+<p align="center">
+  <img src="docs/screenshots/readme/network-requests.png" alt="ReactoCrown Network Requests screen showing request statuses, timings and the selected request's formatted JSON response" width="100%" />
+</p>
+
+## Screenshots
+
+Screenshots show the built-in demo workspace with fictional data.
+
+| **Overview** — session metrics, activity and status breakdown                                                                                                                                    | **Logs** — filters, stack traces and structured data                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [![ReactoCrown Overview showing session metrics, request activity, error distribution and HTTP status distribution](docs/screenshots/readme/overview.png)](docs/screenshots/readme/overview.png) | [![ReactoCrown Logs showing filters, a selected error log with stack trace and structured data](docs/screenshots/readme/logs.png)](docs/screenshots/readme/logs.png)                                    |
+| **State** — expandable Zustand tree, changed paths and value diff                                                                                                                                | **Storage** — MMKV and AsyncStorage keys with masked and truncated flags                                                                                                                                |
+| [![ReactoCrown State inspector showing an expanded Zustand store with changed paths and a selected value](docs/screenshots/readme/state.png)](docs/screenshots/readme/state.png)                 | [![ReactoCrown Storage inspector showing MMKV keys, redacted and truncated flags, and a selected key's formatted JSON value](docs/screenshots/readme/storage.png)](docs/screenshots/readme/storage.png) |
+| **Queries** — TanStack Query cache states and cached data                                                                                                                                        | **Navigation** — Expo Router hierarchy, current route and parameters                                                                                                                                    |
+| [![ReactoCrown Queries inspector showing query states, fetch status and cached data for the selected query](docs/screenshots/readme/queries.png)](docs/screenshots/readme/queries.png)           | [![ReactoCrown Navigation inspector showing the route hierarchy, current route and redacted route parameters](docs/screenshots/readme/navigation.png)](docs/screenshots/readme/navigation.png)          |
+| **Commands** — registered custom commands and typed parameters                                                                                                                                   | **Settings** — appearance, density and inspector preferences                                                                                                                                            |
+| [![ReactoCrown Commands screen showing registered commands and typed parameters for the selected command](docs/screenshots/readme/commands.png)](docs/screenshots/readme/commands.png)           | [![ReactoCrown Settings screen showing theme, typography, density and panel preferences](docs/screenshots/readme/settings.png)](docs/screenshots/readme/settings.png)                                   |
+
 ## Use ReactoCrown with your app
 
 ### 1. Open ReactoCrown and install the SDK
