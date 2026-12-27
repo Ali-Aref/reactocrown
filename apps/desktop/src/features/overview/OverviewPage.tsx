@@ -79,7 +79,7 @@ function liveOverviewSummary(
     clientVersion: liveDevice.clientVersion,
     startedAtMs: liveDevice.connectedAtMs,
     endedAtMs: liveDevice.disconnectedAtMs,
-    logCount: Math.max(storedEntry?.logCount ?? 0, liveDevice.eventsReceived),
+    logCount: storedEntry?.logCount ?? 0,
     networkCount: storedEntry?.networkCount ?? 0,
     droppedReported: liveDevice.droppedReported,
     lastLogAtMs: storedEntry?.lastLogAtMs ?? liveDevice.lastActivityAtMs,

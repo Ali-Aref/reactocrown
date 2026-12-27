@@ -142,7 +142,7 @@ export function LogsPage() {
         clientVersion: liveDevice.clientVersion,
         startedAtMs: liveDevice.connectedAtMs,
         endedAtMs: liveDevice.disconnectedAtMs,
-        logCount: Math.max(liveSessionEntry?.logCount ?? 0, liveDevice.eventsReceived),
+        logCount: liveSessionEntry?.logCount ?? 0,
         networkCount: liveSessionEntry?.networkCount ?? 0,
         droppedReported: liveDevice.droppedReported,
         lastLogAtMs: liveDevice.lastActivityAtMs,

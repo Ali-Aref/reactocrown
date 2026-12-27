@@ -22,6 +22,10 @@ import type {
   StorageHealth,
 } from "@/features/connection/connection-types";
 import { LogsPage } from "@/features/logs/LogsPage";
+import {
+  resetLogsSelectionForTests,
+  useLogsSelectionStore,
+} from "@/features/logs/logs-selection-store";
 import type {
   LogDetail,
   LogPage,
@@ -205,6 +209,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetConnectionStoreForTests();
   resetActiveDeviceStoreForTests();
+  resetLogsSelectionForTests();
   useWorkspaceTargetStore.setState({ logTarget: null, networkTarget: null });
   useToastStore.setState({ toasts: [] });
   seedHydratedPreferences({ workspace: "welcome" });
@@ -435,6 +440,29 @@ describe("LogsPage persisted storage", () => {
 
     await user.click(rowFor("Live row 1"));
     expect(await screen.findByText(/Full persisted message 1/)).toBeInTheDocument();
+  });
+
+  it("shows stored log count rather than all received device events for a live session", async () => {
+    const liveDevice = makeDevice({ eventsReceived: 23 });
+    seedConnectionForTests({
+      mode: "desktop",
+      status: makeStatus({
+        devices: [liveDevice],
+        connectedDevices: 1,
+        totalEvents: 23,
+      }),
+    });
+    mocks.fetchLogSessions.mockResolvedValue([
+      makeSession({ sessionId: "sess_live", logCount: 1 }),
+    ]);
+    mocks.fetchLogPage.mockResolvedValue(
+      makePage([makeRow(1, { sessionId: "sess_live" })], { sessionId: "sess_live" }),
+    );
+    renderLogsPage();
+    expect(await screen.findByText("Persisted message 1")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(useLogsSelectionStore.getState().context?.logCount).toBe(1);
+    });
   });
 
   it("shows connected-empty, storage-error and no-session states honestly", async () => {
