@@ -270,7 +270,7 @@ export function WelcomePage() {
     {
       question: "The pairing credential was rejected or expired",
       answer:
-        "Credentials are generated per server run, expire after 30 minutes and never appear in URLs. Reveal or copy the current credential above, or regenerate it, then paste it into the playground again.",
+        "Credentials are generated per server run, expire after 8 hours by default and never appear in URLs. Reveal or copy the current credential above, or regenerate it, then paste it into the playground again.",
     },
   ];
 

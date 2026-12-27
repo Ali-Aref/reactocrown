@@ -51,7 +51,8 @@ is the contract for the first-party Rust server and TypeScript SDK packages.
   credential, formatted `rc_` plus a UUIDv4 simple hex string. It is kept in
   process memory only for that server run and is never written to preferences,
   SQLite, logs, exported sessions or URLs.
-- The credential expires after 30 minutes. Regenerating it validates the new
+- The credential expires after 8 hours by default (configurable 5–1440
+  minutes in desktop preferences). Regenerating it validates the new
   value and invalidates the old one for future handshakes; already connected
   sessions stay connected until disconnected. Restarting the server process
   generates a new credential. `control.hello` carries it in `payload.pairingToken`.

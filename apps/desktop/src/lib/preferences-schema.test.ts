@@ -17,7 +17,7 @@ import {
 describe("preferences schema", () => {
   it("uses Figma-matched stable defaults", () => {
     expect(DEFAULT_PREFERENCES).toEqual({
-      schemaVersion: 3,
+      schemaVersion: 4,
       theme: "dark",
       density: "comfortable",
       fontSize: "medium",
@@ -33,7 +33,7 @@ describe("preferences schema", () => {
       autoStartServer: true,
       reopenPreviousSession: false,
       rememberedSessionId: null,
-      pairingTtlMinutes: 30,
+      pairingTtlMinutes: 480,
       maxLogsPerSession: 100_000,
       maxRequestsPerSession: 50_000,
       retentionDays: 14,
@@ -108,7 +108,7 @@ describe("preferences schema", () => {
   });
 
   it("discards fields from unsupported future schema versions", () => {
-    expect(normalizePreferences({ schemaVersion: 4, theme: "light", workspace: "demo" })).toEqual(
+    expect(normalizePreferences({ schemaVersion: 5, theme: "light", workspace: "demo" })).toEqual(
       DEFAULT_PREFERENCES,
     );
   });
@@ -120,13 +120,14 @@ describe("preferences schema", () => {
       sidebarCollapsed: true,
       port: 9150,
     });
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
     expect(migrated.theme).toBe("light");
     expect(migrated.sidebarCollapsed).toBe(true);
     expect(migrated.port).toBe(9150);
     expect(migrated.autoStartServer).toBe(true);
     expect(migrated.maxSessions).toBe(200);
     expect(migrated.revealSensitiveValues).toBe(true);
+    expect(migrated.pairingTtlMinutes).toBe(480);
   });
 
   it("migrates schema v2 preferences to reveal sensitive values by default", () => {
@@ -135,13 +136,23 @@ describe("preferences schema", () => {
       theme: "light",
       allowNetworkBodyCapture: false,
     });
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
     expect(migrated.theme).toBe("light");
     expect(migrated.allowNetworkBodyCapture).toBe(false);
     expect(migrated.revealSensitiveValues).toBe(true);
 
-    const explicit = normalizePreferences({ schemaVersion: 3, revealSensitiveValues: false });
+    const explicit = normalizePreferences({ schemaVersion: 4, revealSensitiveValues: false });
     expect(explicit.revealSensitiveValues).toBe(false);
+  });
+
+  it("migrates the legacy 30-minute pairing default to 8 hours", () => {
+    expect(
+      normalizePreferences({ schemaVersion: 3, pairingTtlMinutes: 30 }).pairingTtlMinutes,
+    ).toBe(480);
+    expect(
+      normalizePreferences({ schemaVersion: 4, pairingTtlMinutes: 30 }).pairingTtlMinutes,
+    ).toBe(30);
+    expect(normalizePreferences({ pairingTtlMinutes: 99999 }).pairingTtlMinutes).toBe(1440);
   });
 
   it("normalizes capture, privacy and shortcut preferences", () => {

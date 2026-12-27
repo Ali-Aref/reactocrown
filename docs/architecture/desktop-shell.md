@@ -87,15 +87,17 @@ and security contract is in [protocol.md](protocol.md).
   remains authoritative in the desktop app. A localStorage mirror is also kept
   for instant no-flash theme paint on the next launch.
 
-## Preferences schema (`schemaVersion: 3`)
+## Preferences schema (`schemaVersion: 4`)
 
-Schema v3 extends Sprint 01/Sprint 12 fields with `revealSensitiveValues`
+Schema v4 extends Sprint 01/Sprint 12 fields with `revealSensitiveValues`
 (default `true`, "Show sensitive values"), plus appearance density/font
 size/locked teal accent, startup workspace/auto-start/reopen previous session,
-pairing TTL, capture/retention quotas, custom redaction fields/headers/query
-params, excluded endpoints, SDK queue/body policy and customizable
-palette/sidebar/search keys. Schema v1/v2 documents migrate in place with safe
-defaults (new reveal profiles default on); future versions are rejected. See
+pairing TTL (`5–1440` minutes, default 8 hours), capture/retention quotas,
+custom redaction fields/headers/query params, excluded endpoints, SDK
+queue/body policy and customizable palette/sidebar/search keys. Schema
+v1–v3 documents migrate in place with safe defaults (new reveal profiles
+default on; the legacy 30-minute pairing default becomes 8 hours); future
+versions are rejected. See
 [settings-and-privacy.md](settings-and-privacy.md) for the full field table,
 runtime application path, read-boundary masking and `control.capture_policy`
 contract.

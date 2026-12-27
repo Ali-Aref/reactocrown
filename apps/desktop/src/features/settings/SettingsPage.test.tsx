@@ -162,7 +162,7 @@ describe("SettingsPage", () => {
     expect(screen.getByText("ws://127.0.0.1:9244", { selector: "code" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("combobox", { name: "Credential lifetime" }));
-    await user.click(await screen.findByRole("option", { name: "60 minutes" }));
+    await user.click(await screen.findByRole("option", { name: "1 hour" }));
     expect(usePreferencesStore.getState().preferences.pairingTtlMinutes).toBe(60);
     expect(screen.getByText("Unavailable")).toBeInTheDocument();
   });

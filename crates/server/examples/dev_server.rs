@@ -35,7 +35,10 @@ fn parse_args() -> (u16, Option<String>, bool) {
 async fn main() {
     let (port, fixed_token, reveal_sensitive_values) = parse_args();
     let core = Arc::new(match fixed_token {
-        Some(token) => Core::with_pairing_token(token, Duration::from_secs(30 * 60)),
+        Some(token) => Core::with_pairing_token(
+            token,
+            Duration::from_millis(reactocrown_core::DEFAULT_PAIRING_TTL_MS),
+        ),
         None => Core::new(),
     });
     if reveal_sensitive_values {

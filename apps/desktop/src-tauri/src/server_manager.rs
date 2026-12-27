@@ -42,7 +42,7 @@ use tokio::sync::{broadcast, Mutex};
 use crate::preferences::AppPreferences;
 use crate::privacy::{Presentable, RedactionContext};
 
-const PAIRING_TTL_MS: u64 = 30 * 60 * 1000;
+const PAIRING_TTL_MS: u64 = 8 * 60 * 60 * 1000;
 const DEFAULT_SERVER_PORT: u16 = 9090;
 const LIVE_FLUSH_INTERVAL_MS: u64 = 50;
 const LIVE_LOG_BATCH_LIMIT: usize = 100;

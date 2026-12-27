@@ -1,26 +1,28 @@
 # Settings, privacy, secure connections and SDK capture policy (Sprint 12 + reveal update)
 
-Status: implemented in Sprint 12; post-MVP update adds the default-on **Show
-sensitive values** preference (`schemaVersion: 3`, `revealSensitiveValues`).
+Status: implemented in Sprint 12; post-MVP updates add the default-on **Show
+sensitive values** preference (`schemaVersion: 3`, `revealSensitiveValues`)
+and the 8-hour default pairing credential lifetime (`schemaVersion: 4`).
 Covers the versioned desktop preferences schema, the Tauri/Rust runtime
 application path, the `control.capture_policy` server message, engine
 redaction/exclusion rules, read-boundary masking, device authorization
 revocation, pairing lifetime, and the complete Settings UI.
 
-## Preferences schema (`schemaVersion: 3`)
+## Preferences schema (`schemaVersion: 4`)
 
 `apps/desktop/src/lib/preferences-schema.ts` and
 `apps/desktop/src-tauri/src/preferences.rs` mirror the same typed schema. A
-`schemaVersion: 1` or `2` document migrates in place by filling new fields with
-safe defaults (including `revealSensitiveValues: true` for the reveal update);
-future versions are rejected and replaced safely. The file stays bounded to
+`schemaVersion: 1`–`3` document migrates in place by filling new fields with
+safe defaults (including `revealSensitiveValues: true` for the reveal update,
+and the old 30-minute default `pairingTtlMinutes` to 480); future versions are
+rejected and replaced safely. The file stays bounded to
 64 KiB, atomically written and `0600` on Unix.
 
 | Category           | Fields                                                                                                                                                                                                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Appearance         | `theme`, `density` (`compact`/`comfortable`), `fontSize` (`small`/`medium`/`large`), `accent` (`teal` only), `sidebarCollapsed`, `inspectorPosition`, `inspectorWidth`, `inspectorHeight`                                                                    |
 | General            | `workspace`, `startupWorkspace` (`previous`/`welcome`/`demo`), `autoStartServer`, `reopenPreviousSession`, `rememberedSessionId`                                                                                                                             |
-| Connection         | `port` (1024–65535), `pairingTtlMinutes` (5–120), `preserveNetworkRequests`                                                                                                                                                                                  |
+| Connection         | `port` (1024–65535), `pairingTtlMinutes` (5–1440, default 480), `preserveNetworkRequests`                                                                                                                                                                    |
 | Capture / storage  | `maxLogsPerSession`, `maxRequestsPerSession`, `retentionDays`, `autoCleanup`, `maxSessions`, `maxTotalSessionMb`, `maxImportMb`, `maxMessageChars`, `maxPayloadKb`, `sdkMaxQueueEvents`, `allowNetworkBodyCapture`, `revealSensitiveValues` (default `true`) |
 | Privacy            | `redactionFields`, `redactionHeaders`, `redactionQueryParams` (≤32 entries, 64 chars each), `excludedEndpoints` (≤32 entries, 256 chars each)                                                                                                                |
 | Keyboard shortcuts | `shortcutsEnabled`, `shortcutPalette` (`k`/`p`), `shortcutSidebar` (`b`/`s`), `shortcutSearch` (`f`/`g`)                                                                                                                                                     |
@@ -126,7 +128,7 @@ both Rust/TS validators cover the message.
 ## Connection hardening and authorization
 
 - **Pairing credential** — generated per server run in memory only, expiring
-  (default 30 minutes, configurable 5–120), presented in `control.hello`,
+  (default 8 hours, configurable 5–1440 minutes), presented in `control.hello`,
   constant-time compared, never in URLs/logs/exports/preferences. Regenerating
   invalidates future handshakes while existing connections stay open.
 - **Device authorization revocation** — `revoke_device_identity(identityKey)`

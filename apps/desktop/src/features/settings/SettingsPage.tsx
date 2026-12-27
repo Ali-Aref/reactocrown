@@ -102,9 +102,17 @@ const STARTUP_WORKSPACE_OPTIONS = [
   { value: "demo", label: "Demo workspace (fictional)" },
 ] as const;
 
-const PAIRING_TTL_OPTIONS = [5, 15, 30, 60, 120].map((minutes) => ({
+function formatPairingTtl(minutes: number): string {
+  if (minutes < 60) {
+    return `${minutes} minutes`;
+  }
+  const hours = minutes / 60;
+  return `${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
+const PAIRING_TTL_OPTIONS = [5, 15, 30, 60, 120, 480, 1440].map((minutes) => ({
   value: String(minutes),
-  label: `${minutes} minutes`,
+  label: formatPairingTtl(minutes),
 }));
 
 const LICENSE_ITEMS = [
@@ -781,7 +789,7 @@ function ConnectionSettings() {
         >
           <SettingRow
             title="Credential lifetime"
-            description={`${MIN_PAIRING_TTL_MINUTES}–${MAX_PAIRING_TTL_MINUTES} minutes. New credentials use this value; a shorter lifetime clamps the current credential immediately.`}
+            description={`${formatPairingTtl(MIN_PAIRING_TTL_MINUTES)} to ${formatPairingTtl(MAX_PAIRING_TTL_MINUTES)}. New credentials use this value; a shorter lifetime clamps the current credential immediately.`}
             control={
               <Select
                 ariaLabel="Credential lifetime"

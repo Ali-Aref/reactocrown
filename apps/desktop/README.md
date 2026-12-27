@@ -109,8 +109,8 @@ pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
   re-redacted and always become read-only historical sessions.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never
-  persisted, logged, put in URLs or exported), expires after 30 minutes and
-  can be regenerated. Failed handshakes are rate-limited.
+  persisted, logged, put in URLs or exported), expires after 8 hours by default
+  (configurable 5–1440 minutes) and can be regenerated. Failed handshakes are rate-limited.
 - Demo fixtures remain fictional, clearly labeled and isolated from real
   sessions; they cannot be exported or cleared. Captured logs, network
   metadata/details, storage provider metadata/listed previews/lazily fetched

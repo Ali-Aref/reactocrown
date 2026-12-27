@@ -35,3 +35,11 @@
 - `pnpm check` — pass.
 - `pnpm test` — pass (desktop UI, SDK, Rust workspace).
 - `pnpm build:web` — pass.
+
+## Post-sprint update
+
+- **Pairing credential lifetime:** default raised from 30 minutes to 8 hours
+  (480 minutes), configurable range 5–1440 minutes. Preferences schema bumped
+  to v4; saved v1–v3 documents still at the old 30-minute default migrate to
+  8 hours. Settings select and welcome copy updated; `docs/architecture`
+  (settings/privacy, protocol, desktop-shell) and desktop README updated.

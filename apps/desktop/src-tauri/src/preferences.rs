@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
-pub const PREFERENCES_SCHEMA_VERSION: u32 = 3;
+pub const PREFERENCES_SCHEMA_VERSION: u32 = 4;
 pub const PREFERENCES_FILE_NAME: &str = "preferences.json";
 pub const MAX_PREFERENCES_BYTES: u64 = 64 * 1024;
 pub const DEFAULT_PORT: u16 = 9090;
@@ -19,9 +19,9 @@ pub const DEFAULT_INSPECTOR_WIDTH: u32 = 380;
 pub const MIN_INSPECTOR_HEIGHT: u32 = 200;
 pub const MAX_INSPECTOR_HEIGHT: u32 = 560;
 pub const DEFAULT_INSPECTOR_HEIGHT: u32 = 300;
-pub const DEFAULT_PAIRING_TTL_MINUTES: u32 = 30;
+pub const DEFAULT_PAIRING_TTL_MINUTES: u32 = 480;
 pub const MIN_PAIRING_TTL_MINUTES: u32 = 5;
-pub const MAX_PAIRING_TTL_MINUTES: u32 = 120;
+pub const MAX_PAIRING_TTL_MINUTES: u32 = 1440;
 pub const DEFAULT_MAX_LOGS_PER_SESSION: usize = 100_000;
 pub const DEFAULT_MAX_REQUESTS_PER_SESSION: usize = 50_000;
 pub const DEFAULT_RETENTION_DAYS: u32 = 14;
@@ -295,6 +295,10 @@ fn parse_preferences(raw: &str) -> Result<AppPreferences, PreferencesError> {
         return Err(PreferencesError::UnsupportedVersion);
     }
 
+    if parsed.schema_version < 4 && parsed.pairing_ttl_minutes == 30 {
+        parsed.pairing_ttl_minutes = DEFAULT_PAIRING_TTL_MINUTES;
+    }
+
     parsed.schema_version = PREFERENCES_SCHEMA_VERSION;
     Ok(parsed.normalized())
 }
@@ -403,7 +407,7 @@ mod tests {
     #[test]
     fn defaults_are_stable() {
         let preferences = AppPreferences::default();
-        assert_eq!(preferences.schema_version, 3);
+        assert_eq!(preferences.schema_version, 4);
         assert_eq!(preferences.theme, ThemePreference::Dark);
         assert!(!preferences.sidebar_collapsed);
         assert_eq!(preferences.inspector_position, InspectorPosition::Right);
@@ -420,7 +424,7 @@ mod tests {
             StartupWorkspacePreference::Previous
         );
         assert!(preferences.auto_start_server);
-        assert_eq!(preferences.pairing_ttl_minutes, 30);
+        assert_eq!(preferences.pairing_ttl_minutes, 480);
         assert_eq!(preferences.max_logs_per_session, 100_000);
         assert_eq!(preferences.retention_days, 14);
         assert_eq!(preferences.max_payload_kb, 32);
@@ -464,7 +468,7 @@ mod tests {
         let loaded = load_from_path(&path).expect("load preferences");
         assert_eq!(loaded, preferences.normalized());
         let raw = fs::read_to_string(&path).expect("read saved file");
-        assert!(raw.contains("\"schemaVersion\": 3"));
+        assert!(raw.contains("\"schemaVersion\": 4"));
         assert!(raw.contains("\"workspace\": \"demo\""));
         assert!(raw.contains("\"density\": \"compact\""));
         let _ = fs::remove_dir_all(path.parent().unwrap());
@@ -481,24 +485,25 @@ mod tests {
             }"#,
         )
         .expect("migrate v1 preferences");
-        assert_eq!(parsed.schema_version, 3);
+        assert_eq!(parsed.schema_version, 4);
         assert_eq!(parsed.theme, ThemePreference::Light);
         assert!(parsed.sidebar_collapsed);
         assert_eq!(parsed.port, 9150);
         assert!(parsed.auto_start_server);
         assert_eq!(parsed.max_sessions, DEFAULT_MAX_SESSIONS);
         assert!(parsed.reveal_sensitive_values);
+        assert_eq!(parsed.pairing_ttl_minutes, 480);
     }
 
     #[test]
     fn migrates_v2_preferences_to_reveal_and_preserves_explicit_false() {
         let defaulted = parse_preferences(r#"{"schemaVersion": 2, "theme": "light"}"#)
             .expect("migrate v2 preferences");
-        assert_eq!(defaulted.schema_version, 3);
+        assert_eq!(defaulted.schema_version, 4);
         assert_eq!(defaulted.theme, ThemePreference::Light);
         assert!(defaulted.reveal_sensitive_values);
 
-        let explicit = parse_preferences(r#"{"schemaVersion": 3, "revealSensitiveValues": false}"#)
+        let explicit = parse_preferences(r#"{"schemaVersion": 4, "revealSensitiveValues": false}"#)
             .expect("explicit false");
         assert!(!explicit.reveal_sensitive_values);
     }
@@ -580,8 +585,23 @@ mod tests {
     }
 
     #[test]
+    fn migrates_legacy_30_minute_pairing_default_to_8_hours() {
+        let migrated = parse_preferences(r#"{"schemaVersion": 3, "pairingTtlMinutes": 30}"#)
+            .expect("migrate pairing ttl");
+        assert_eq!(migrated.pairing_ttl_minutes, 480);
+
+        let explicit = parse_preferences(r#"{"schemaVersion": 4, "pairingTtlMinutes": 30}"#)
+            .expect("keep v4 pairing ttl");
+        assert_eq!(explicit.pairing_ttl_minutes, 30);
+
+        let capped = parse_preferences(r#"{"schemaVersion": 4, "pairingTtlMinutes": 99999}"#)
+            .expect("cap pairing ttl");
+        assert_eq!(capped.pairing_ttl_minutes, MAX_PAIRING_TTL_MINUTES);
+    }
+
+    #[test]
     fn rejects_unknown_schema_version() {
-        let error = parse_preferences(r#"{"schemaVersion": 4}"#).unwrap_err();
+        let error = parse_preferences(r#"{"schemaVersion": 5}"#).unwrap_err();
         assert_eq!(error, PreferencesError::UnsupportedVersion);
     }
 

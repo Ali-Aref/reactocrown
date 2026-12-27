@@ -46,7 +46,7 @@ pub const MAX_REVOKED_IDENTITIES: usize = 128;
 /// Maximum remembered event IDs per session for duplicate detection.
 pub const MAX_SEEN_EVENT_IDS: usize = 2048;
 /// Default pairing credential lifetime.
-pub const DEFAULT_PAIRING_TTL_MS: u64 = 30 * 60 * 1000;
+pub const DEFAULT_PAIRING_TTL_MS: u64 = 8 * 60 * 60 * 1000;
 /// Broadcast channel capacity for live updates.
 pub const EVENT_CHANNEL_CAPACITY: usize = 256;
 

@@ -11,7 +11,7 @@ export type SidebarShortcutKey = "b" | "s";
 export type SearchShortcutKey = "f" | "g";
 
 export interface AppPreferences {
-  schemaVersion: 3;
+  schemaVersion: 4;
   theme: ThemePreference;
   density: DensityPreference;
   fontSize: FontSizePreference;
@@ -50,7 +50,7 @@ export interface AppPreferences {
   shortcutSearch: SearchShortcutKey;
 }
 
-export const PREFERENCES_SCHEMA_VERSION = 3 as const;
+export const PREFERENCES_SCHEMA_VERSION = 4 as const;
 export const DEFAULT_PORT = 9090;
 export const MIN_PORT = 1024;
 export const MAX_PORT = 65535;
@@ -60,9 +60,9 @@ export const DEFAULT_INSPECTOR_WIDTH = 380;
 export const MIN_INSPECTOR_HEIGHT = 200;
 export const MAX_INSPECTOR_HEIGHT = 560;
 export const DEFAULT_INSPECTOR_HEIGHT = 300;
-export const DEFAULT_PAIRING_TTL_MINUTES = 30;
+export const DEFAULT_PAIRING_TTL_MINUTES = 480;
 export const MIN_PAIRING_TTL_MINUTES = 5;
-export const MAX_PAIRING_TTL_MINUTES = 120;
+export const MAX_PAIRING_TTL_MINUTES = 1440;
 export const DEFAULT_MAX_LOGS_PER_SESSION = 100_000;
 export const DEFAULT_MAX_REQUESTS_PER_SESSION = 50_000;
 export const DEFAULT_RETENTION_DAYS = 14;
@@ -246,6 +246,7 @@ export function normalizePreferences(input: unknown): AppPreferences {
 
   const port =
     typeof input.port === "number" && isValidPort(input.port) ? input.port : DEFAULT_PORT;
+  const isLegacySchema = typeof input.schemaVersion !== "number" || input.schemaVersion < 4;
 
   return {
     schemaVersion: PREFERENCES_SCHEMA_VERSION,
@@ -281,7 +282,9 @@ export function normalizePreferences(input: unknown): AppPreferences {
     ),
     rememberedSessionId: parseRememberedSessionId(input.rememberedSessionId),
     pairingTtlMinutes: clampInteger(
-      input.pairingTtlMinutes,
+      isLegacySchema && input.pairingTtlMinutes === 30
+        ? DEFAULT_PAIRING_TTL_MINUTES
+        : input.pairingTtlMinutes,
       MIN_PAIRING_TTL_MINUTES,
       MAX_PAIRING_TTL_MINUTES,
       DEFAULT_PAIRING_TTL_MINUTES,
