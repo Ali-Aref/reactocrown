@@ -230,9 +230,9 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   matches with a match count without hiding non-matching content. Pressing
   Enter/Shift+Enter in the search steps through matches (wrapping) and scrolls
   the active match into view. Footer Copy
-  URL, Copy cURL (captured request headers including authentication unless
-  masked as `[redacted]`, body truncated note) and Export selected request. No
-  replay action.
+  URL, Copy Response (captured response body), Copy cURL (captured request
+  headers including authentication unless masked as `[redacted]`, body
+  truncated note) and Export selected request. No replay action.
 - Honest states: no connected session, connected with no requests, no stored
   requests, no filter matches, storage unavailable, historical read-only,
   demo fixture (labeled, not exportable/clearable/preservable), preservation

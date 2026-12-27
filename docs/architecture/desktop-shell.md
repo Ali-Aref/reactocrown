@@ -423,7 +423,8 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   route: summary strip, filters/search, live pause/resume catch-up from SQLite,
   confirmed clear, persisted preserve switch, column resize/visibility menu,
   virtualized sortable table with 5,000-row cap, lazy detail tabs, Copy cURL,
-  sanitized request/session exports and honest empty/error/demo/history states.
+  Copy Response, sanitized request/session exports and honest
+  empty/error/demo/history states.
 - `tools/fixture-api/server.mjs` (`pnpm dev:fixtures`) provides deterministic
   loopback `127.0.0.1:7070` endpoints and fictional data for manual/playground
   testing. The playground adds a body-capture toggle (on by default) and a

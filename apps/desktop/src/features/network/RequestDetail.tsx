@@ -764,6 +764,7 @@ export function RequestDetailFooter({
   exportDisabledReason?: string;
 }) {
   const disabled = detail === null;
+  const responseBody = detail?.responseBody ?? null;
   return (
     <>
       <Button
@@ -778,6 +779,24 @@ export function RequestDetailFooter({
       >
         <Copy aria-hidden="true" className="size-3" />
         Copy URL
+      </Button>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={disabled || !responseBody}
+        title={
+          responseBody
+            ? "Copy the captured response body"
+            : "No response body was captured for this request"
+        }
+        onClick={() => {
+          if (responseBody) {
+            void copyText(rawBodyText(responseBody.value), "Response");
+          }
+        }}
+      >
+        <Copy aria-hidden="true" className="size-3" />
+        Copy Response
       </Button>
       <Button
         variant="outline"

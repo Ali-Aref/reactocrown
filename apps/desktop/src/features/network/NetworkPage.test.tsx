@@ -52,6 +52,7 @@ describe("NetworkPage demo fixture", () => {
     ).toBeInTheDocument();
     expect(within(inspector).getByRole("button", { name: "Copy URL" })).toBeEnabled();
     expect(within(inspector).getByRole("button", { name: "Copy cURL" })).toBeEnabled();
+    expect(within(inspector).getByRole("button", { name: "Copy Response" })).toBeEnabled();
     expect(within(inspector).getByRole("button", { name: "Export" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Clear network requests" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: "Preserve captured requests" })).toBeDisabled();
@@ -160,6 +161,7 @@ describe("NetworkPage demo fixture", () => {
     await user.click(screen.getByText("/v1/recommendations?limit=4").closest("[data-request-id]")!);
     inspector = screen.getByRole("complementary", { name: "Request detail" });
     expect(within(inspector).getAllByText("Pending").length).toBeGreaterThan(0);
+    expect(within(inspector).getByRole("button", { name: "Copy Response" })).toBeDisabled();
     expect(within(inspector).getByText(/still pending in the demo fixture/)).toBeInTheDocument();
 
     await user.click(screen.getByText("/v1/cart/items/17").closest("[data-request-id]")!);
@@ -239,6 +241,12 @@ describe("NetworkPage demo fixture", () => {
     expect(curl).toContain('"paymentToken":"[redacted]"');
     expect(curl).not.toContain("Bearer ");
     expect(curl).not.toContain("authorization");
+
+    await user.click(screen.getByRole("button", { name: "Copy Response" }));
+    const response = await navigator.clipboard.readText();
+    expect(response).toContain('"code": "DEMO_FIXTURE_FAILURE"');
+    expect(response).toContain('"message": "Synthetic upstream failure for inspector preview."');
+    expect(screen.getByText("Response copied")).toBeInTheDocument();
 
     // Sort by duration toggles between descending and ascending.
     await user.click(screen.getByRole("button", { name: /Sort by Duration/ }));
