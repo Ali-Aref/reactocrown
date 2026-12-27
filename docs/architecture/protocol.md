@@ -231,7 +231,7 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   in Rust storage, and never include remote navigation actions or fabricated
   stack metadata. See [navigation-inspector.md](navigation-inspector.md).
 
-Network bodies are `{ "value": <JSON/text up to 16 MiB strings, 1,000,000
+Network bodies are `{ "value": <JSON/text within the 32 MiB event, 1,000,000
 items/properties>, "bytes"?: integer, "truncated"?: boolean }`; omitted reasons
 are `capture_disabled`, `empty`, `too_large`, `streaming`, `unsupported` or
 `read_error`. Network event

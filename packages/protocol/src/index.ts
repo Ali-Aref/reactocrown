@@ -57,7 +57,7 @@ export const MAX_NETWORK_URL_CHARS = 65_536;
 export const MAX_NETWORK_HEADER_COUNT = 512;
 export const MAX_NETWORK_HEADER_KEY_CHARS = 256;
 export const MAX_NETWORK_HEADER_VALUE_CHARS = 65_536;
-export const MAX_NETWORK_BODY_STRING_CHARS = 16 * 1024 * 1024;
+export const MAX_NETWORK_BODY_STRING_CHARS = MAX_EVENT_BYTES;
 export const MAX_NETWORK_BODY_ITEMS = 1_000_000;
 export const MAX_NETWORK_TIMING_MS = 3_600_000;
 export const MAX_STATE_NAME_CHARS = 64;
@@ -1147,7 +1147,7 @@ function validateNetworkBody(value: unknown, context: string): void {
   const record = requireRecord(value, context);
   assertExactKeys(record, ["value"], ["bytes", "truncated"], context);
   if (typeof record.value === "string") {
-    if (charLength(record.value) > MAX_NETWORK_BODY_STRING_CHARS) {
+    if (record.value.length > MAX_NETWORK_BODY_STRING_CHARS) {
       malformed(`${context} text is too long.`);
     }
   } else if (typeof record.value === "number") {

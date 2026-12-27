@@ -354,6 +354,7 @@ fn redact_json_strings(value: &mut JsonValue, secrets: &[&str], reveal_sensitive
 
 fn sanitize_body(
     body: Option<NetworkBody>,
+    omitted: &mut Option<NetworkBodyOmittedReason>,
     config: &StorageConfig,
     secrets: &[&str],
 ) -> Option<NetworkBody> {
@@ -369,10 +370,8 @@ fn sanitize_body(
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
     if encoded_len > MAX_NETWORK_BODY_JSON_BYTES {
-        body.value = JsonValue::String(format!(
-            "[Body truncated at storage limit: exceeded {MAX_NETWORK_BODY_JSON_BYTES} bytes]"
-        ));
-        body.truncated = Some(true);
+        *omitted = Some(NetworkBodyOmittedReason::TooLarge);
+        return None;
     }
     Some(body)
 }
@@ -393,7 +392,12 @@ pub fn sanitize_captured_network_start(
     );
     start.url = url;
     start.request_headers = sanitize_headers(start.request_headers.take(), secrets, reveal);
-    start.request_body = sanitize_body(start.request_body.take(), config, secrets);
+    start.request_body = sanitize_body(
+        start.request_body.take(),
+        &mut start.request_body_omitted,
+        config,
+        secrets,
+    );
     if let Some(size) = start.request_size_bytes.as_mut() {
         *size = (*size).min(1_000_000_000);
     }
@@ -414,7 +418,12 @@ pub fn sanitize_captured_network_complete(
     }
     complete.duration_ms = bounded_timing(complete.duration_ms);
     complete.response_headers = sanitize_headers(complete.response_headers.take(), secrets, reveal);
-    complete.response_body = sanitize_body(complete.response_body.take(), config, secrets);
+    complete.response_body = sanitize_body(
+        complete.response_body.take(),
+        &mut complete.response_body_omitted,
+        config,
+        secrets,
+    );
     if let Some(size) = complete.request_size_bytes.as_mut() {
         *size = (*size).min(1_000_000_000);
     }
@@ -1624,8 +1633,20 @@ pub(crate) fn redact_detail(detail: &mut NetworkDetail, secrets: &[&str]) {
     }
     detail.request_headers = sanitize_headers(detail.request_headers.take(), secrets, false);
     detail.response_headers = sanitize_headers(detail.response_headers.take(), secrets, false);
-    detail.request_body = sanitize_body(detail.request_body.take(), &redacting, secrets);
-    detail.response_body = sanitize_body(detail.response_body.take(), &redacting, secrets);
+    detail.request_body = sanitize_body(
+        detail.request_body.take(),
+        &mut detail.request.request_body_omitted,
+        &redacting,
+        secrets,
+    );
+    detail.response_body = sanitize_body(
+        detail.response_body.take(),
+        &mut detail.request.response_body_omitted,
+        &redacting,
+        secrets,
+    );
+    detail.request.has_request_body = detail.request_body.is_some();
+    detail.request.has_response_body = detail.response_body.is_some();
 }
 
 pub(crate) fn export_network_request(

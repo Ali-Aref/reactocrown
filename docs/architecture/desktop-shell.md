@@ -400,8 +400,9 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   instrumentation (`networkCapture`) under a shared `globalThis` symbol hook,
   preserving original promises/responses/errors/aborts/XHR behavior. Fetch
   implementations built on XHR are not double-captured; Axios works through the
-  XHR adapter. Request/response bodies are captured by default (bounded, redacted
-  per policy, explicitly disableable in SDK config) and skipped/flagged for
+  XHR adapter. Request/response bodies are captured by default (redacted per
+  policy and explicitly disableable in SDK config). Responses use the protocol
+  event budget by default and are omitted rather than truncated for
   streams/oversized/unsupported payloads. Hook installs on connect and is restored on disconnect/terminal
   states.
 - Protocol v1 adds `network.start`, `network.complete`, `network.failure` and

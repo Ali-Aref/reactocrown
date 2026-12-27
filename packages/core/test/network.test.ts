@@ -237,7 +237,7 @@ describe("@reactocrown/core network capture", () => {
     expect(networkEvents(transport.sent).length).toBe(before);
   });
 
-  it("captures bounded bodies by default without affecting the app response", async () => {
+  it("honors an explicit response body cap without affecting the app response", async () => {
     const smallBody = JSON.stringify({ ok: true, token: "response-secret", note: "visible" });
     const largeBody = "x".repeat(400);
     const fakeFetch = vi
@@ -316,6 +316,37 @@ describe("@reactocrown/core network capture", () => {
     const encoded = JSON.stringify(transport.sent);
     expect(encoded).not.toContain("request-secret");
     expect(encoded).not.toContain("response-secret");
+    client.disconnect();
+  });
+
+  it("captures a complete response over 16 MiB and preserves metadata when it cannot fit on the wire", async () => {
+    const fullBody = `${"x".repeat(17 * 1024 * 1024)}tail`;
+    const oversizedEncodedBody = "\0".repeat(6 * 1024 * 1024);
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(fullBody))
+      .mockResolvedValueOnce(new Response(oversizedEncodedBody, { status: 201 }));
+    const { client, transport } = await connectClient(
+      baseConfig({ redaction: { builtInDefaults: false } }),
+    );
+
+    const first = await fetch("http://127.0.0.1:7070/v1/full");
+    expect((await first.text()) === fullBody).toBe(true);
+    const second = await fetch("http://127.0.0.1:7070/v1/oversized");
+    expect((await second.text()) === oversizedEncodedBody).toBe(true);
+    await flushMicrotasks();
+    await client.flush();
+
+    const [full, oversized] = networkEvents(transport.sent, "network.complete");
+    const fullPayload = full?.payload as { responseBody?: { value: unknown; truncated?: boolean } };
+    expect(fullPayload?.responseBody?.value === fullBody).toBe(true);
+    expect(fullPayload.responseBody?.truncated).toBeUndefined();
+    expect(oversized?.payload).toMatchObject({
+      status: 201,
+      responseSizeBytes: oversizedEncodedBody.length,
+      responseBodyOmitted: "too_large",
+    });
+    expect(oversized?.payload).not.toHaveProperty("responseBody");
     client.disconnect();
   });
 

@@ -251,8 +251,8 @@ function PayloadViewer({
   body: NetworkBody | null;
   omittedMessage: string;
   truncatedMessage: string;
-  copyLabel: string;
-  copyName: string;
+  copyLabel?: string;
+  copyName?: string;
   searchLabel: string;
 }) {
   const [view, setView] = useState<"json" | "raw">("json");
@@ -301,7 +301,7 @@ function PayloadViewer({
         <h3 className={SECTION_LABEL}>{title}</h3>
         {body?.truncated ? (
           <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
-            truncated at capture limit
+            partial capture
           </span>
         ) : null}
         <span className="min-w-0 flex-1" />
@@ -337,15 +337,17 @@ function PayloadViewer({
                   : "No matches"}
               </span>
             ) : null}
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => void copyText(bodyText, copyName)}
-              className="gap-1"
-            >
-              <Copy aria-hidden="true" className="size-3" />
-              {copyLabel}
-            </Button>
+            {copyLabel && copyName ? (
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => void copyText(bodyText, copyName)}
+                className="gap-1"
+              >
+                <Copy aria-hidden="true" className="size-3" />
+                {copyLabel}
+              </Button>
+            ) : null}
             <div
               role="group"
               aria-label={`${title} view mode`}
@@ -654,9 +656,7 @@ export function RequestDetail({
                   ? "The request is still pending; no response has been received."
                   : "No response body was captured.")
               }
-              truncatedMessage="Response body exceeded the capture limit and was truncated for inspection. The app received its full original response."
-              copyLabel="Copy response payload"
-              copyName="Response payload"
+              truncatedMessage="This capture contains only part of the response body. Send the request again with the updated SDK to capture it again."
               searchLabel="Search response payload"
             />
             {detail.responseNote ? (

@@ -60,14 +60,13 @@ No Reactotron message, field or compatibility mode exists.
   `captureResponseBodies`, `maxRequestBodyBytes`, `maxResponseBodyBytes`,
   `maxUrlChars`, `maxHeaders`, `maxHeaderValueChars`.
 - Defaults: request and response body capture are on (explicitly disable with
-  `captureRequestBodies: false` / `captureResponseBodies: false`). Default and
-  ceiling limits are 16 MiB per request/response body, URL 65,536 chars, up to
-  512 headers × 65,536 chars with no shared header byte budget, and events must
-  fit the 32 MiB protocol limit. Default captures are not truncated: long bearer
-  tokens, large strings/arrays/objects and large response bodies are stored in
-  full. Values over an explicitly smaller configured cap or the default ceiling
-  are omitted with `too_large` rather than showing a partial value; explicit
-  `truncated` flags from older/limited captures remain readable.
+  `captureRequestBodies: false` / `captureResponseBodies: false`). Requests
+  default to a 16 MiB body cap. Responses have no separate default body cap:
+  they must fit in a 32 MiB protocol event including headers and JSON encoding.
+  URL and header limits are 65,536 chars and 512 headers × 65,536 chars. Bodies
+  that exceed protocol limits or an explicitly smaller SDK cap are omitted
+  with `too_large`; response metadata is kept when it fits. Previously
+  truncated rows remain partial and must be recaptured.
 - Shared hook: one global wrapper set under
   `Symbol.for("reactocrown.networkHook.v1")`, reference-counted across clients
   and Fast Refresh. Install happens on `connect()` alongside opt-in console
@@ -90,8 +89,8 @@ No Reactotron message, field or compatibility mode exists.
   explicit omitted reasons because reading arbitrary/streaming bodies in full
   is avoided. Bodies over the cap are omitted as `too_large`.
 - Response body capture: uses `Response.clone()` when body capture is enabled
-  (default). It skips reading if Content-Length exceeds the configured cap.
-  When a cloned body stream is available it reads the full body up to the cap
+  (default). It skips reading if Content-Length exceeds the wire budget or a
+  smaller configured cap. When a cloned body stream is available it reads up to that budget
   and cancels the clone reader on overflow; unknown-length/EventSource streams
   use a 1.5 s read timeout and are omitted as `streaming` when they do not
   finish rather than showing a partial preview. The original app response
@@ -168,9 +167,8 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   deletes only that session’s requests/details and leaves logs/other sessions
   intact.
 - Second-pass sanitization bounds before write: URL capped 65,536 chars;
-  headers max 512 entries with values up to 65,536 chars; body JSON bounded to
-  64 MiB (the SDK sends at most 16 MiB body values) with no 32 KiB
-  truncation; status/error/cancel text bounded. When **Show sensitive values** is off,
+  headers max 512 entries with values up to 65,536 chars; body JSON above 64 MiB
+  after redaction is omitted; status/error/cancel text bounded. When **Show sensitive values** is off,
   built-in and desktop-configured rules also redact URL query/secret patterns,
   sensitive header values, body keys recursively and text; when on (default)
   raw bounded values are stored. Pairing-credential literal masking and
@@ -264,9 +262,9 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 Known limits: only JavaScript fetch/XHR traffic is visible; native modules,
 streams, binary bodies and custom transports are not captured; detailed timing
 phases are not available from fetch/XHR instrumentation; responses with unknown
-length and no stream reader are skipped for body capture; bodies over the
-configured/default 16 MiB cap are omitted as `too_large` rather than
-truncated; protocol events are capped at 32 MiB and stored body JSON at 64 MiB;
+length and no stream reader may time out; bodies over protocol limits or
+an explicit SDK cap are omitted as `too_large` rather than truncated;
+protocol events are capped at 32 MiB and stored body JSON at 64 MiB;
 retention/limits are engine defaults until Settings in Sprint 12; physical
 Android verification of the Sprint 04 Network lab and native window
 screenshots must be completed manually by the owner in the test environment.

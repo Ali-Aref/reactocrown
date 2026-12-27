@@ -110,6 +110,7 @@ export interface NetworkCaptureConfig {
   /** Response body capture. On by default; bounded and redacted. */
   captureResponseBodies?: boolean;
   maxRequestBodyBytes?: number;
+  /** Optional smaller response body limit. By default only protocol limits apply. */
   maxResponseBodyBytes?: number;
   maxUrlChars?: number;
   maxHeaders?: number;

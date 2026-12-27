@@ -7385,7 +7385,7 @@ mod tests {
         let bearer = format!("Bearer {}", "t".repeat(5000));
         let request_token = "q".repeat(5000);
         let response_token = "s".repeat(5000);
-        let large_text = "x".repeat(60 * 1024);
+        let large_text = "x".repeat(17 * 1024 * 1024);
         let request_body = json!({
             "token": request_token,
             "values": (0..120).collect::<Vec<u32>>(),

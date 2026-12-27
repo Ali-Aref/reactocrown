@@ -35,9 +35,9 @@ Packages are published on npm under the `@reactocrown` scope:
 
 For local development against a ReactoCrown checkout, `pnpm build:sdk` compiles
 all eight packages to ESM + declarations, rewrites workspace dependencies to
-exact `0.1.1` versions, packs tarballs into `dist/sdk-packages/`, and runs an
+exact `0.1.2` versions, packs tarballs into `dist/sdk-packages/`, and runs an
 independent smoke test under `dist/sdk/smoke/`. Install a local tarball with
-`pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.1.tgz`;
+`pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.2.tgz`;
 the generated smoke project shows overrides for all packages.
 
 ## 2. Connect the app
@@ -70,8 +70,7 @@ const crown = __DEV__
         enabled: true,
         fetch: true,
         xhr: true,
-        // Bodies are captured in full by default (16 MiB cap); set these
-        // fields to false to opt out.
+        // Set captureRequestBodies or captureResponseBodies to false to opt out.
       },
       redaction: {
         fields: ["customerEmail"],
@@ -133,8 +132,11 @@ const disposeState = crown.use(
   `revealSensitiveValues`.
 - Manual SDK capture toggles: `consoleCapture` default off; `networkCapture`
   default off; once network capture is enabled, request/response bodies are
-  captured in full by default (16 MiB body cap, 32 MiB event cap) unless
-  explicitly turned off or given a smaller cap.
+  captured by default. Requests default to a 16 MiB body cap; responses have
+  no separate default cap and must fit in the 32 MiB protocol event with headers
+  and JSON encoding. `maxResponseBodyBytes` can set a smaller limit. Oversized
+  bodies are omitted, and older partial captures must be made again using the
+  updated SDK and desktop.
 - `unauthorized`: credential wrong/expired or device identity revoked. Copy the
   current credential from ReactoCrown and restore device authorization in
   Settings if revoked.

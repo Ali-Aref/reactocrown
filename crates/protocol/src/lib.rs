@@ -51,7 +51,7 @@ pub const MAX_NETWORK_HEADER_KEY_CHARS: usize = 256;
 /// Maximum header value characters.
 pub const MAX_NETWORK_HEADER_VALUE_CHARS: usize = 65_536;
 /// Maximum characters in a captured request/response body string.
-pub const MAX_NETWORK_BODY_STRING_CHARS: usize = 16 * 1024 * 1024;
+pub const MAX_NETWORK_BODY_STRING_CHARS: usize = MAX_EVENT_BYTES;
 /// Maximum items/properties in a captured body.
 pub const MAX_NETWORK_BODY_ITEMS: usize = 1_000_000;
 /// Maximum duration or timing phase accepted in milliseconds (1 hour).
@@ -2086,7 +2086,7 @@ fn validate_network_body(
         }
     }
     match &body.value {
-        Value::String(text) if text.chars().count() > MAX_NETWORK_BODY_STRING_CHARS => {
+        Value::String(text) if text.len() > MAX_NETWORK_BODY_STRING_CHARS => {
             return Err(ProtocolError::InvalidPayload(context));
         }
         Value::Array(items) if items.len() > MAX_NETWORK_BODY_ITEMS => {

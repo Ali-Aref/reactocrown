@@ -27,4 +27,13 @@ describe("JsonView", () => {
       "[Value could not be serialized for preview]",
     );
   });
+
+  it("renders large JSON in full without syntax tokenization", () => {
+    const value = { body: `${"x".repeat(128 * 1024)}tail` };
+    render(<JsonView value={value} highlight="tail" />);
+    const view = screen.getByTestId("json-view");
+    expect(view.textContent === JSON.stringify(value, null, 2)).toBe(true);
+    expect(view.querySelector(".text-syntax-string")).toBeNull();
+    expect(view.querySelector("mark")).toHaveTextContent("tail");
+  });
 });

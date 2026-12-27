@@ -123,7 +123,6 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
     queue: {
       // Bounded but large enough for the controlled 10,000-log burst test.
       maxEvents: 20_000,
-      maxBytes: 16 * 1024 * 1024,
       maxAgeMs: 60_000,
     },
     batching: {

@@ -95,21 +95,26 @@ export function JsonView({
   } catch {
     text = "[Value could not be serialized for preview]";
   }
+  // Large JSON strings can overflow the syntax regex's stack.
+  const showSyntax = text.length <= 64 * 1024;
 
   return (
     <pre
       data-testid="json-view"
       className={cn(
         "overflow-auto whitespace-pre rounded-[4px] border border-border bg-background p-2.5 font-mono text-[11px] leading-[18px]",
+        !showSyntax && "whitespace-pre-wrap break-words",
         className,
       )}
     >
       <code>
-        {text.split("\n").map((line, lineIndex) => (
-          <span key={lineIndex} className="block">
-            {line.length > 0 ? tokenizeLine(line, lineIndex, highlight) : "\u00A0"}
-          </span>
-        ))}
+        {showSyntax
+          ? text.split("\n").map((line, lineIndex) => (
+              <span key={lineIndex} className="block">
+                {line.length > 0 ? tokenizeLine(line, lineIndex, highlight) : "\u00A0"}
+              </span>
+            ))
+          : highlightText(text, highlight, "large-json")}
       </code>
     </pre>
   );

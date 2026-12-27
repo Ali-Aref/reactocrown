@@ -1,7 +1,11 @@
 import {
   MAX_EVENT_BYTES,
+  MAX_ID_CHARS,
+  MAX_JSON_DEPTH,
+  MAX_NETWORK_BODY_ITEMS,
   utf8ByteLength,
   type HttpMethod,
+  type JsonValue,
   type NetworkBody,
   type NetworkBodyOmittedReason,
   type NetworkCancelPayload,
@@ -25,13 +29,10 @@ const HTTP_METHOD_SET = new Set<HttpMethod>([
 ]);
 
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
-const DEFAULT_MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_REQUEST_BODY_BYTES_LIMIT = 16 * 1024 * 1024;
-const MAX_RESPONSE_BODY_BYTES_LIMIT = 16 * 1024 * 1024;
 const DEFAULT_MAX_URL_CHARS = 65_536;
 const DEFAULT_MAX_HEADERS = 512;
 const DEFAULT_MAX_HEADER_VALUE_CHARS = 65_536;
-const MAX_NETWORK_BODY_ITEMS = 1_000_000;
 const MAX_ERROR_CHARS = 512;
 const MAX_STATUS_TEXT_CHARS = 128;
 const MAX_TIMING_MS = 3_600_000;
@@ -106,7 +107,7 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
     captureRequestBodies: true,
     captureResponseBodies: true,
     maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
-    maxResponseBodyBytes: DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    maxResponseBodyBytes: MAX_EVENT_BYTES,
     maxUrlChars: DEFAULT_MAX_URL_CHARS,
     maxHeaders: DEFAULT_MAX_HEADERS,
     maxHeaderValueChars: DEFAULT_MAX_HEADER_VALUE_CHARS,
@@ -145,9 +146,9 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
       ),
       maxResponseBodyBytes: clampInteger(
         requested.maxResponseBodyBytes,
-        DEFAULT_MAX_RESPONSE_BODY_BYTES,
+        MAX_EVENT_BYTES,
         256,
-        MAX_RESPONSE_BODY_BYTES_LIMIT,
+        MAX_EVENT_BYTES,
       ),
       maxUrlChars: clampInteger(requested.maxUrlChars, DEFAULT_MAX_URL_CHARS, 128, 65_536),
       maxHeaders: clampInteger(requested.maxHeaders, DEFAULT_MAX_HEADERS, 1, 512),
@@ -397,14 +398,7 @@ function truncateStringToBytes(value: string, maxBytes: number): string {
   return result;
 }
 
-function parseJsonIfPossible(
-  text: string,
-  contentType: string | null,
-  isTruncated: boolean,
-): unknown {
-  if (isTruncated) {
-    return text;
-  }
+function parseJsonIfPossible(text: string, contentType: string | null): JsonValue {
   const trimmed = text.trim();
   const looksJson =
     contentType?.toLowerCase().includes("json") ||
@@ -414,7 +408,7 @@ function parseJsonIfPossible(
     return text;
   }
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(text) as JsonValue;
   } catch {
     return text;
   }
@@ -478,7 +472,7 @@ function captureRequestBody(call: CallInfo, listener: ActiveListener): CapturedB
       if (originalSize > config.maxRequestBodyBytes) {
         return { omitted: "too_large" };
       }
-      const parsed = parseJsonIfPossible(body, call.contentType, false);
+      const parsed = parseJsonIfPossible(body, call.contentType);
       const serialized = serializeBodyValue(parsed, redactor, config.maxRequestBodyBytes);
       if (serialized.truncated) {
         return { omitted: "too_large" };
@@ -621,7 +615,6 @@ function isNoBodyStatus(status: number): boolean {
 interface ResponseBodyRead {
   text?: string;
   bytesRead?: number;
-  truncated?: boolean;
   omitted?: NetworkBodyOmittedReason;
 }
 
@@ -687,11 +680,8 @@ async function readBoundedResponseText(
         const read =
           timeoutMs === null ? await reader.read() : await readStreamChunk(reader, timeoutMs);
         if ("timedOut" in read) {
-          try {
-            await reader.cancel();
-          } catch {
-            // The app still owns the original response stream.
-          }
+          // A cloned stream's cancellation may wait for the app's stream to close.
+          void reader.cancel().catch(() => {});
           return { omitted: "streaming" };
         }
         const { done, value } = read;
@@ -702,11 +692,7 @@ async function readBoundedResponseText(
           continue;
         }
         if (total + value.byteLength > maxBytes) {
-          try {
-            await reader.cancel();
-          } catch {
-            // The app still owns the original response stream.
-          }
+          void reader.cancel().catch(() => {});
           return { omitted: "too_large" };
         }
         chunks.push(value);
@@ -726,7 +712,7 @@ async function readBoundedResponseText(
           .map((byte) => String.fromCharCode(byte))
           .join("");
       }
-      return { text, bytesRead: total, truncated: false };
+      return { text, bytesRead: total };
     } catch {
       return { omitted: "read_error" };
     }
@@ -740,7 +726,7 @@ async function readBoundedResponseText(
         if (size > maxBytes) {
           return { omitted: "too_large" };
         }
-        return { text, bytesRead: size, truncated: false };
+        return { text, bytesRead: size };
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<null>((resolve) => {
@@ -750,18 +736,14 @@ async function readBoundedResponseText(
         const text = await Promise.race([textPromise, deadline]);
         if (text === null) {
           const cancelable = clone.body as { cancel?: () => Promise<void> } | null | undefined;
-          try {
-            await cancelable?.cancel?.();
-          } catch {
-            // The app still owns the original response stream.
-          }
+          void cancelable?.cancel?.().catch(() => {});
           return { omitted: "streaming" };
         }
         const size = stringByteLength(text);
         if (size > maxBytes) {
           return { omitted: "too_large" };
         }
-        return { text, bytesRead: size, truncated: false };
+        return { text, bytesRead: size };
       } finally {
         if (timer !== undefined) {
           clearTimeout(timer);
@@ -772,6 +754,58 @@ async function readBoundedResponseText(
     }
   }
   return { omitted: "streaming" };
+}
+
+function redactResponseValue(value: JsonValue, redactor: Redactor, depth = 0): JsonValue {
+  if (typeof value === "string") {
+    return redactor.redactString(value);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (depth >= MAX_JSON_DEPTH) {
+    throw new RangeError("Response body exceeds the protocol nesting limit.");
+  }
+  if (Array.isArray(value)) {
+    if (value.length > MAX_NETWORK_BODY_ITEMS) {
+      throw new RangeError("Response body has too many items.");
+    }
+    return value.map((item) => redactResponseValue(item, redactor, depth + 1));
+  }
+  const entries = Object.entries(value);
+  if (entries.length > MAX_NETWORK_BODY_ITEMS) {
+    throw new RangeError("Response body has too many properties.");
+  }
+  return Object.fromEntries(
+    entries.map(([key, item]) => [
+      redactor.redactString(key),
+      redactor.isSensitiveKey(key) ? REDACTED : redactResponseValue(item, redactor, depth + 1),
+    ]),
+  );
+}
+
+function captureResponseBody(
+  payload: NetworkCompletePayload,
+  listener: ActiveListener,
+  value: JsonValue,
+  bytesRead?: number,
+): void {
+  const { config, redactor } = listener;
+  const maxBytes = config.maxResponseBodyBytes;
+  if (bytesRead !== undefined && bytesRead > maxBytes) {
+    payload.responseBodyOmitted = "too_large";
+    return;
+  }
+  try {
+    const redacted = redactResponseValue(value, redactor);
+    if (maxBytes < MAX_EVENT_BYTES && utf8ByteLength(JSON.stringify(redacted)) > maxBytes) {
+      payload.responseBodyOmitted = "too_large";
+      return;
+    }
+    payload.responseBody = { value: redacted, bytes: payload.responseSizeBytes };
+  } catch {
+    payload.responseBodyOmitted = "too_large";
+  }
 }
 
 interface PendingRequestEntry {
@@ -871,33 +905,15 @@ async function completeFetchForListeners(
       } else if (bodyRead?.omitted) {
         payload.responseBodyOmitted = bodyRead.omitted;
       } else if (bodyRead?.text !== undefined) {
-        const truncated = bodyRead.truncated ?? false;
-        if (truncated && contentLength === null) {
-          payload.responseSizeBytes = Math.max(
-            payload.responseSizeBytes ?? 0,
-            bodyRead.bytesRead ?? 0,
-          );
-        }
         const parsed = parseJsonIfPossible(
           bodyRead.text,
           findHeader(responseHeaders, "content-type") ?? null,
-          truncated,
         );
-        const serialized = serializeBodyValue(parsed, redactor, config.maxResponseBodyBytes);
-        if (truncated || serialized.truncated) {
-          payload.responseBodyOmitted = "too_large";
-        } else {
-          payload.responseBody = {
-            value: serialized.value,
-            ...(payload.responseSizeBytes !== undefined
-              ? { bytes: payload.responseSizeBytes }
-              : {}),
-          };
-        }
+        captureResponseBody(payload, listener, parsed, bodyRead.bytesRead);
       } else {
         payload.responseBodyOmitted = "read_error";
       }
-      listener.sink.emitComplete(payload);
+      safeEmitComplete(listener, payload);
     } catch {
       // Instrumentation errors are isolated from the application request.
     }
@@ -1028,8 +1044,8 @@ function isListenerActive(listener: ActiveListener): boolean {
 function eventFitsLimit(payload: unknown): boolean {
   try {
     const encoded = JSON.stringify({
-      id: "size-check",
-      type: "network.event",
+      id: "x".repeat(MAX_ID_CHARS),
+      type: "network.complete",
       timestamp: nowMs(),
       payload,
     });
@@ -1048,6 +1064,12 @@ function safeEmitStart(listener: ActiveListener, payload: NetworkStartPayload): 
 function safeEmitComplete(listener: ActiveListener, payload: NetworkCompletePayload): void {
   if (eventFitsLimit(payload)) {
     listener.sink.emitComplete(payload);
+  } else if (payload.responseBody) {
+    delete payload.responseBody;
+    payload.responseBodyOmitted = "too_large";
+    if (eventFitsLimit(payload)) {
+      listener.sink.emitComplete(payload);
+    }
   }
 }
 
@@ -1341,49 +1363,28 @@ function finishXhr(
             payload.responseBodyOmitted = "read_error";
           } else {
             const size = stringByteLength(text);
+            payload.responseSizeBytes ??= size;
             if (size > config.maxResponseBodyBytes) {
               payload.responseBodyOmitted = "too_large";
             } else {
-              if (payload.responseSizeBytes === undefined) {
-                payload.responseSizeBytes = size;
-              }
               const parsed = parseJsonIfPossible(
                 text,
                 findHeader(responseHeaders, "content-type") ?? null,
-                false,
               );
-              const serialized = serializeBodyValue(parsed, redactor, config.maxResponseBodyBytes);
-              if (serialized.truncated) {
-                payload.responseBodyOmitted = "too_large";
-              } else {
-                payload.responseBody = {
-                  value: serialized.value,
-                  ...(payload.responseSizeBytes !== undefined
-                    ? { bytes: payload.responseSizeBytes }
-                    : {}),
-                };
-              }
+              captureResponseBody(payload, listener, parsed, size);
             }
           }
         } else if (responseType === "json") {
-          let value: unknown = null;
+          let value: JsonValue | undefined;
           try {
-            value = xhr.response;
+            value = xhr.response as JsonValue | undefined;
           } catch {
             value = null;
           }
           if (value === null || value === undefined) {
             payload.responseBodyOmitted = "empty";
           } else {
-            const serialized = serializeBodyValue(value, redactor, config.maxResponseBodyBytes);
-            if (serialized.truncated) {
-              payload.responseBodyOmitted = "too_large";
-            } else {
-              payload.responseBody = {
-                value: serialized.value,
-                bytes: payload.responseSizeBytes,
-              };
-            }
+            captureResponseBody(payload, listener, value);
           }
         } else {
           payload.responseBodyOmitted = "unsupported";

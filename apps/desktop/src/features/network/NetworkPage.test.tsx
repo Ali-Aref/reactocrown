@@ -218,11 +218,7 @@ describe("NetworkPage demo fixture", () => {
     expect(screen.getByTestId("json-view").querySelector("mark")).toHaveTextContent(
       "DEMO_FIXTURE_FAILURE",
     );
-    await user.click(screen.getByRole("button", { name: "Copy response payload" }));
-    const copied = await navigator.clipboard.readText();
-    expect(copied).toContain('"code": "DEMO_FIXTURE_FAILURE"');
-    expect(copied).toContain("Synthetic upstream failure for inspector preview.");
-    expect(screen.getByText("Response payload copied")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy response payload" })).not.toBeInTheDocument();
   });
 
   it("copies the URL and sanitized cURL, sorts, resizes and toggles columns", async () => {

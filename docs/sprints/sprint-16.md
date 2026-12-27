@@ -54,3 +54,12 @@
 - **In-payload search navigation:** Enter/Shift+Enter now moves through payload
   and response matches (wrapping) and scrolls the active match into view with a
   distinct highlight; `NetworkPage.test.tsx` covers match stepping.
+- **Response bodies:** removed the separate 16 MiB default response limit. The
+  SDK captures complete response bodies within the existing 32 MiB event
+  budget; oversized bodies are omitted without losing response metadata when
+  it fits. Explicit smaller SDK caps still apply. Old partial captures must
+  be repeated with the updated SDK and desktop. The JSON viewer skips syntax
+  coloring on large payloads so it can display the full content.
+- **SDK release:** all eight `@reactocrown` packages were published to npm as
+  `0.1.2`. The updated desktop build is still needed for the new response
+  capture behavior.
