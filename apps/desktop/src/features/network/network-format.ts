@@ -8,16 +8,6 @@ export const NETWORK_PAGE_SIZE = 250;
 export const NETWORK_NEWER_PAGE_SIZE = 500;
 export const MAX_LOADED_REQUESTS = 5_000;
 
-export const SENSITIVE_CURL_HEADER_NAMES = new Set([
-  "authorization",
-  "proxy-authorization",
-  "cookie",
-  "set-cookie",
-  "x-api-key",
-  "api-key",
-  "token",
-]);
-
 export function formatEndpoint(url: string): string {
   if (!url) {
     return "Unknown endpoint";
@@ -164,20 +154,11 @@ function escapeSingleQuote(value: string): string {
   return value.replace(/'/g, `'\\''`);
 }
 
-export function buildSanitizedCurl(detail: NetworkDetail): string {
+export function buildCurl(detail: NetworkDetail): string {
   const method = detail.method ?? "GET";
   const lines = [`curl -X ${method} '${escapeSingleQuote(detail.url)}'`];
   for (const [key, value] of Object.entries(detail.requestHeaders ?? {})) {
-    const lower = key.toLowerCase();
-    if (
-      SENSITIVE_CURL_HEADER_NAMES.has(lower) ||
-      value.includes("[redacted") ||
-      lower.includes("auth") ||
-      lower.includes("cookie") ||
-      lower.includes("secret") ||
-      lower.includes("token") ||
-      lower.includes("api-key")
-    ) {
+    if (value.includes("[redacted")) {
       continue;
     }
     lines.push(`  -H '${escapeSingleQuote(`${key}: ${value}`)}'`);

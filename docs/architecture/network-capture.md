@@ -228,8 +228,9 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   bodies show the full captured JSON or raw text with JSON/raw toggles, Copy
   request/response payload buttons, and an in-payload search that highlights
   matches with a match count without hiding non-matching content. Footer Copy
-  URL, sanitized Copy cURL (sensitive headers omitted, body truncated note) and
-  Export selected request. No replay action.
+  URL, Copy cURL (captured request headers including authentication unless
+  masked as `[redacted]`, body truncated note) and Export selected request. No
+  replay action.
 - Honest states: no connected session, connected with no requests, no stored
   requests, no filter matches, storage unavailable, historical read-only,
   demo fixture (labeled, not exportable/clearable/preservable), preservation
@@ -253,9 +254,10 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 - Integration: real TS SDK network lifecycle batch over loopback WebSocket to
   the Rust server harness.
 - UI: `NetworkPage.test.tsx` (demo summary/table/detail/tabs/filters/sort/
-  resize/visibility/cURL/dock/Escape) and `NetworkPage.storage.test.tsx`
-  (lazy detail, redacted cURL, exports, confirmed clear, filters/sort, live
-  newer pages, pause/resume, preservation switch, empty/error states).
+  resize/visibility/cURL/dock/Escape), `network-format.test.ts` (cURL header
+  inclusion/masking) and `NetworkPage.storage.test.tsx` (lazy detail, redacted
+  cURL, exports, confirmed clear, filters/sort, live newer pages, pause/resume,
+  preservation switch, empty/error states).
 
 Known limits: only JavaScript fetch/XHR traffic is visible; native modules,
 streams, binary bodies and custom transports are not captured; detailed timing

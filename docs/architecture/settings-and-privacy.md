@@ -72,8 +72,10 @@ rewritten, but every Tauri list/detail/search/overview IPC read and live log
 preview passes through the shared presentation redactor in
 `apps/desktop/src-tauri/src/privacy.rs` using the active desktop redaction lists
 and pairing credential. Turning the toggle off also clears inspector query
-caches. Exports, imports and sanitized cURL remain redacted in both modes.
-Turning reveal off masks views and new captures but does not scrub raw rows
+caches. Exports and imports remain redacted in both modes; Copy cURL includes
+captured request headers (including authentication) unless masked as
+`[redacted]`. Turning reveal off masks views and new captures but does not
+scrub raw rows
 already stored on disk; delete sessions or use local-data deletion to remove
 them (not a forensic-erasure guarantee).
 

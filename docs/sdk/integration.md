@@ -126,7 +126,8 @@ const disposeState = crown.use(
   and again in the desktop engine, and historical raw rows are masked at the
   desktop read boundary. Desktop settings can still narrow SDK capture
   (message/payload/queue limits, allowing body capture off, excluded endpoints).
-- Exports, imports and sanitized cURL remain redacted in both modes.
+- Exports and imports remain redacted in both modes. Copy cURL includes captured
+  request headers (including authentication) unless masked as `[redacted]`.
 - Older strict-v1 SDK builds must be rebuilt after upgrading the desktop /
   protocol packages because `control.capture_policy` now carries
   `revealSensitiveValues`.

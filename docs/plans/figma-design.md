@@ -607,7 +607,7 @@ Include the following tabs:
 
 - Copy URL.
 - Copy request details.
-- Copy redacted cURL command.
+- Copy cURL command (includes captured request headers including authentication unless masked as `[redacted]`).
 - Export selected request.
 - Expand inspector to full workspace.
 

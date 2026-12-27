@@ -1145,7 +1145,7 @@ function PrivacySettings() {
 
       <SettingsCard
         title="Sensitive values"
-        description="Controls captured application data only. Pairing credentials, exports and sanitized cURL stay redacted in both modes."
+        description="Controls captured application data only. Pairing credentials, exports and imports stay redacted in both modes; Copy cURL includes captured request headers unless they were masked."
       >
         <SettingRow
           title="Show sensitive values"

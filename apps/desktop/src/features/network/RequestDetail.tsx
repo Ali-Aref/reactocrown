@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   bodyOmittedMessage,
-  buildSanitizedCurl,
+  buildCurl,
   formatNetworkStatus,
   formatNetworkTimestamp,
   networkStateLabel,
@@ -740,10 +740,10 @@ export function RequestDetailFooter({
         variant="outline"
         size="xs"
         disabled={disabled}
-        title="Copy a sanitized cURL command (redacted and sensitive headers omitted)"
+        title="Copy a cURL command with the captured request headers (masked values are omitted)"
         onClick={() => {
           if (detail) {
-            void copyText(buildSanitizedCurl(detail), "cURL command");
+            void copyText(buildCurl(detail), "cURL command");
           }
         }}
       >

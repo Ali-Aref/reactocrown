@@ -28,6 +28,10 @@ transmitting or persisting") for captured application data. Loopback-only
 binding, authenticated clients, bounded capture, excluded endpoints and
 sanitized exports remain unchanged.
 
+**Post-MVP update:** Copy cURL now includes captured request headers (including
+authentication and cookies) unless masked as `[redacted]`; exports and imports
+remain redacted in both modes as described below.
+
 ## 2. Product behavior
 
 Add one preference: `revealSensitiveValues: boolean` (UI label **"Show sensitive

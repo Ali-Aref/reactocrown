@@ -301,7 +301,9 @@ in [network-capture.md](network-capture.md).
 - The pairing credential is always masked as a literal secret regardless of
   mode and is never shown in captured data, exports or preferences. Excluded
   endpoints are always dropped. Exports (`export_session_*`,
-  `export_network_request`), imports and sanitized cURL always redact.
+  `export_network_request`) and imports always redact. Copy cURL includes
+  captured request headers (including authentication) unless their values were
+  masked as `[redacted]`.
 - Explicit SDK `redaction` config (`fields`, `headers`, `queryParams`,
   `secrets`, `builtInDefaults: true`) is always honored, including when the
   desktop policy reveals sensitive values.

@@ -43,3 +43,7 @@
   to v4; saved v1–v3 documents still at the old 30-minute default migrate to
   8 hours. Settings select and welcome copy updated; `docs/architecture`
   (settings/privacy, protocol, desktop-shell) and desktop README updated.
+- **Copy cURL includes captured request headers:** Copy cURL now includes
+  captured authentication/cookie headers (and other request headers) unless
+  their values were masked as `[redacted]`; exports and imports remain
+  redacted. `network-format.test.ts` covers header inclusion/masking.
