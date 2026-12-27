@@ -35,9 +35,9 @@ Packages are published on npm under the `@reactocrown` scope:
 
 For local development against a ReactoCrown checkout, `pnpm build:sdk` compiles
 all eight packages to ESM + declarations, rewrites workspace dependencies to
-exact `0.1.0` versions, packs tarballs into `dist/sdk-packages/`, and runs an
+exact `0.1.1` versions, packs tarballs into `dist/sdk-packages/`, and runs an
 independent smoke test under `dist/sdk/smoke/`. Install a local tarball with
-`pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.0.tgz`;
+`pnpm add file:../reactocrown/dist/sdk-packages/reactocrown-react-native-0.1.1.tgz`;
 the generated smoke project shows overrides for all packages.
 
 ## 2. Connect the app

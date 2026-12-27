@@ -105,7 +105,7 @@ import {
   type Transport,
 } from "./types";
 
-const CORE_VERSION = "0.1.0";
+const CORE_VERSION = "0.1.1";
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5000;
 const MAX_MESSAGE_TEXT = 8192;
 const MAX_SOURCE_TEXT = 128;

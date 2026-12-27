@@ -1,7 +1,8 @@
 # ReactoCrown release and packaging guide (Sprint 13)
 
 Status: release candidate build/package documentation. The eight SDK packages
-are published to npm under `@reactocrown` at `0.1.0`. Desktop app release
+are published to npm under `@reactocrown` at `0.1.1` (including the
+full-capture and auth-header cURL fixes). Desktop app release
 distribution, GitHub releases and an auto-update channel are not configured.
 
 ## Supported versions and platform matrix
@@ -91,7 +92,7 @@ No Windows/macOS artifact was produced or runtime-tested in this environment.
 1. Type-checks/emits declarations and bundles ESM with esbuild for
    `@reactocrown/{protocol,core,react-native,zustand,mmkv,async-storage,react-query,navigation}`.
 2. Rewrites `.d.ts` relative imports for NodeNext consumers and replaces
-   `workspace:*` dependencies with `0.1.0`.
+   `workspace:*` dependencies with `0.1.1`.
 3. Packs tarballs under `dist/sdk-packages/` and writes checksums to
    `dist/sdk/build-report.json`.
 4. Creates an independent offline project under `dist/sdk/smoke/`, installs the
@@ -161,5 +162,5 @@ regression smoke with reduced workload; full runs are manual/release tasks.
   dominated), above the aspirational <100 MB target; no new native memory
   measurement was possible without a runnable desktop window. Storage/server
   benchmark RSS/PSS-to-RSS figures are recorded separately.
-- SDK packages are published to npm under `@reactocrown` at `0.1.0`; no GitHub
+- SDK packages are published to npm under `@reactocrown` at `0.1.1`; no GitHub
   release or auto-update channel has been published.

@@ -47,3 +47,7 @@
   captured authentication/cookie headers (and other request headers) unless
   their values were masked as `[redacted]`; exports and imports remain
   redacted. `network-format.test.ts` covers header inclusion/masking.
+- **SDK packages bumped to `0.1.1`:** rebuilt tarballs pick up full-capture
+  header limits (65,536 chars, no truncation) and the updated client version.
+  Requests captured with npm `0.1.0` were truncated at 512 chars and must be
+  recaptured after installing `0.1.1` (or the rebuilt local tarball).
