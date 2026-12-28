@@ -57,6 +57,10 @@ pub enum CoreError {
     TooManyConnections,
     #[error("Device revocation limit reached for this desktop run.")]
     RevocationLimitReached,
+    #[error("The saved session is still connected. Retry after it disconnects.")]
+    SessionAlreadyConnected,
+    #[error("Local storage could not open the saved session.")]
+    SessionStorageUnavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +258,7 @@ fn normalize_endpoint_list(values: Vec<String>, max_chars: usize) -> Vec<String>
 
 pub struct Core {
     inner: Mutex<State>,
+    session_lifecycle: tokio::sync::Mutex<()>,
     events: broadcast::Sender<CoreEvent>,
     storage: Option<Storage>,
     network_preservation: AtomicBool,
@@ -357,6 +362,7 @@ impl Core {
                 last_event_at_ms: None,
                 revoked_identities: HashSet::new(),
             }),
+            session_lifecycle: tokio::sync::Mutex::new(()),
             events,
             storage,
             network_preservation: AtomicBool::new(true),
@@ -644,11 +650,78 @@ impl Core {
         }
     }
 
+    pub async fn lock_session_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.session_lifecycle.lock().await
+    }
+
+    pub async fn register_connection(
+        &self,
+        metadata: ClientMetadata,
+        capabilities: Vec<Capability>,
+        resume_token: Option<String>,
+    ) -> Result<(String, bool, Option<String>), CoreError> {
+        use sha2::{Digest, Sha256};
+
+        let Some(token) = resume_token else {
+            let (id, _, _) = self.register_session(metadata, capabilities)?;
+            return Ok((id, false, None));
+        };
+        let storage = self
+            .storage
+            .as_ref()
+            .ok_or(CoreError::SessionStorageUnavailable)?;
+        let token_hash = Sha256::digest(token.as_bytes()).to_vec();
+        let saved_id = if token == "new" {
+            None
+        } else {
+            storage
+                .find_resumable_session(token_hash.clone())
+                .await
+                .map_err(|_| CoreError::SessionStorageUnavailable)?
+        };
+        let resumed = saved_id.is_some();
+        let (session_id, token, token_hash) = match saved_id {
+            Some(id) => (id, token, token_hash),
+            None => {
+                let token = format!("rs_{}", uuid::Uuid::new_v4().simple());
+                let hash = Sha256::digest(token.as_bytes()).to_vec();
+                (new_session_id(), token, hash)
+            }
+        };
+        let (device, _) = self.register_device(session_id.clone(), metadata, capabilities)?;
+        if storage
+            .save_resumable_session(device_session_metadata(&device), token_hash)
+            .await
+            .is_err()
+        {
+            self.disconnect_session(&session_id);
+            return Err(CoreError::SessionStorageUnavailable);
+        }
+        self.notify_registered(&device);
+        Ok((session_id, resumed, Some(token)))
+    }
+
     pub fn register_session(
         &self,
         metadata: ClientMetadata,
         capabilities: Vec<Capability>,
     ) -> Result<(String, DeviceSnapshot, u64), CoreError> {
+        let session_id = new_session_id();
+        let (device, started_at_ms) =
+            self.register_device(session_id.clone(), metadata, capabilities)?;
+        if let Some(storage) = &self.storage {
+            storage.upsert_session(device_session_metadata(&device));
+        }
+        self.notify_registered(&device);
+        Ok((session_id, device, started_at_ms))
+    }
+
+    fn register_device(
+        &self,
+        session_id: String,
+        metadata: ClientMetadata,
+        capabilities: Vec<Capability>,
+    ) -> Result<(DeviceSnapshot, u64), CoreError> {
         let mut state = self.inner.lock().expect("core state lock");
         let connected = state
             .devices
@@ -658,8 +731,17 @@ impl Core {
         if connected >= MAX_CONNECTIONS {
             return Err(CoreError::TooManyConnections);
         }
+        if let Some(index) = state
+            .devices
+            .iter()
+            .position(|device| device.session_id == session_id)
+        {
+            if state.devices[index].status == DeviceStatus::Connected {
+                return Err(CoreError::SessionAlreadyConnected);
+            }
+            state.devices.remove(index);
+        }
         let now = now_ms();
-        let session_id = new_session_id();
         let identity_key = device_identity_key(&metadata);
         let display_name = metadata
             .device_name
@@ -711,15 +793,12 @@ impl Core {
         );
         state.connecting = None;
         state.last_failure = None;
-        let started_at_ms = state.started_at_ms;
-        let metadata = device_session_metadata(&device);
-        drop(state);
-        if let Some(storage) = &self.storage {
-            storage.upsert_session(metadata);
-        }
+        Ok((device, state.started_at_ms))
+    }
+
+    fn notify_registered(&self, device: &DeviceSnapshot) {
         let _ = self.events.send(CoreEvent::DeviceUpdated(device.clone()));
         let _ = self.events.send(CoreEvent::StatusChanged);
-        Ok((session_id, device, started_at_ms))
     }
 
     pub fn is_session_connected(&self, session_id: &str) -> bool {
@@ -769,11 +848,13 @@ impl Core {
         } else {
             None
         };
-        drop(state);
-        if let Some(device) = updated {
+        if updated.is_some() {
             if let Some(storage) = &self.storage {
                 storage.end_session(session_id, disconnected_at_ms);
             }
+        }
+        drop(state);
+        if let Some(device) = updated {
             let _ = self.events.send(CoreEvent::DeviceUpdated(device.clone()));
             let _ = self.events.send(CoreEvent::StatusChanged);
             Some(device)
@@ -795,6 +876,14 @@ impl Core {
         for session_id in sessions {
             self.disconnect_session(&session_id);
         }
+    }
+
+    pub fn forget_disconnected_session(&self, session_id: &str) {
+        let mut state = self.inner.lock().expect("core state lock");
+        state.devices.retain(|device| {
+            device.session_id != session_id || device.status == DeviceStatus::Connected
+        });
+        state.recent_logs.retain(|log| log.session_id != session_id);
     }
 
     /// Removes disconnected device history while preserving any live sessions.

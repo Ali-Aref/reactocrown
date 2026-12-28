@@ -31,7 +31,7 @@ Tauri window (native OS WebView)
                   clear_session_logs / export_session_logs / get_storage_health
                     └── Rust backend (Tauri v2) + ServerManager
                           ├── crates/core: pairing, sessions, normalized capture
-                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–9)
+                          ├── crates/storage: dedicated SQLite WAL worker thread (migrations 1–10)
                           ├── crates/server: Tokio/Axum WebSocket loopback :9090
                           ├── crates/protocol: v1 wire types/validation
                           ├── reactocrown.sqlite3 (+ FTS5 indexes) + exports/ in app-data dir
@@ -514,11 +514,12 @@ parameters, permissions, shortcut?, handler })` returns an idempotent
   `network_requests_fts` virtual tables with sync triggers and rebuild for
   existing rows. Sessions are `live`, `completed`, `interrupted` or `imported`;
   open-time recovery marks unclean live sessions (and pending network requests)
-  `interrupted`; reconnect still creates a new session scope under the same
-  identity while the previous one becomes historical `completed`. Existing
+  `interrupted`. Clients with secure session storage can resume the same session
+  using a server-issued token; other reconnects still create a new session.
+  Existing
   age/per-session/global log & request retention is joined by `max_sessions`
   (default 200) and `max_total_session_bytes` (default 512 MiB), pruning oldest
-  non-live sessions; per-session estimated payload bytes and real SQLite+WAL/SHM
+  non-live, non-resumable sessions; per-session estimated payload bytes and real SQLite+WAL/SHM
   database bytes are exposed. No raw SQL/file/fs commands are exposed.
 - **IPC/UI:** typed Tauri commands `list_session_library`, `rename_session`,
   `delete_session`, `get_session_storage_usage`, `search_session_data`,

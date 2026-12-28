@@ -10,6 +10,7 @@ import {
   MAX_STATE_PATH_CHARS,
   MAX_STATE_STRING_CHARS,
   PROTOCOL_VERSION,
+  isResumeToken,
   parseServerMessage,
   serializeClientMessage,
   utf8ByteLength,
@@ -504,6 +505,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   let queueBytes = 0;
   let droppedTotal = 0;
   let pendingDropped = 0;
+  const sessionStorage = config.sessionStorage;
+  let sessionToken: string | undefined;
+  let savedSessionToken: string | undefined;
 
   const extensions = new Map<string, ExtensionRecord>();
   const commands = new Map<string, CommandRecord>();
@@ -1210,38 +1214,76 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       case "control.welcome": {
         handshakeTimer = clearTimer(handshakeTimer);
         const payload = message.payload;
-        seq = 0;
-        attempt = 0;
-        reconnecting = false;
-        const negotiation: ServerNegotiation = {
-          name: payload.server.name,
-          version: payload.server.version,
-          heartbeatIntervalMs: payload.heartbeatIntervalMs,
-          heartbeatTimeoutMs: payload.heartbeatTimeoutMs,
-          maxFrameBytes: payload.maxFrameBytes,
-          maxBatchEvents: payload.maxBatchEvents,
-          maxQueueEvents: payload.maxQueueEvents,
-          capabilities: [...payload.capabilities],
+        const replaceSession =
+          isResumeToken(sessionToken) && !payload.resume && payload.resumeToken !== sessionToken;
+        const accept = () => {
+          seq = 0;
+          attempt = 0;
+          reconnecting = false;
+          if (replaceSession) {
+            queue = [];
+            queueBytes = 0;
+            pendingDropped = 0;
+          }
+          const negotiation: ServerNegotiation = {
+            name: payload.server.name,
+            version: payload.server.version,
+            heartbeatIntervalMs: payload.heartbeatIntervalMs,
+            heartbeatTimeoutMs: payload.heartbeatTimeoutMs,
+            maxFrameBytes: payload.maxFrameBytes,
+            maxBatchEvents: payload.maxBatchEvents,
+            maxQueueEvents: payload.maxQueueEvents,
+            capabilities: [...payload.capabilities],
+          };
+          lastServerMessageAt = now();
+          commandResponses.clear();
+          commandInFlight.clear();
+          updateStatus({
+            state: "connected",
+            sessionId: payload.sessionId,
+            attempt: 0,
+            lastError: null,
+            lastRejectionCode: null,
+            reconnectDelayMs: null,
+            server: negotiation,
+            queueSize: queue.length,
+            queueBytes,
+          });
+          notifyExtensionsConnected();
+          if (commands.size > 0 || currentCapabilities().includes("commands")) {
+            publishCommandRegistry();
+          }
+          resolvePendingConnect();
+          flushAvailableBatches();
+          scheduleHeartbeat();
         };
-        lastServerMessageAt = now();
-        commandResponses.clear();
-        commandInFlight.clear();
-        updateStatus({
-          state: "connected",
-          sessionId: payload.sessionId,
-          attempt: 0,
-          lastError: null,
-          lastRejectionCode: null,
-          reconnectDelayMs: null,
-          server: negotiation,
-        });
-        notifyExtensionsConnected();
-        if (commands.size > 0 || currentCapabilities().includes("commands")) {
-          publishCommandRegistry();
+        const token = payload.resumeToken;
+        if (sessionStorage && token && token !== savedSessionToken) {
+          sessionToken = token;
+          const welcomeGeneration = generation;
+          void Promise.resolve()
+            .then(() => sessionStorage.write(token))
+            .then(
+              () => {
+                if (generation === welcomeGeneration) {
+                  savedSessionToken = token;
+                  accept();
+                }
+              },
+              () => {
+                if (generation === welcomeGeneration) {
+                  failTerminal(
+                    "Could not save the debugging session on this device.",
+                    null,
+                    "error",
+                    false,
+                  );
+                }
+              },
+            );
+        } else {
+          accept();
         }
-        resolvePendingConnect();
-        flushAvailableBatches();
-        scheduleHeartbeat();
         break;
       }
       case "control.ack":
@@ -1267,6 +1309,10 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         break;
       case "control.rejected": {
         const payload = message.payload;
+        if (sessionStorage && payload.code === "server_busy" && resolved.reconnect.enabled) {
+          handleConnectionLost(payload.message);
+          break;
+        }
         failTerminal(payload.message, payload.code, "rejected", true);
         break;
       }
@@ -1340,6 +1386,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           client: { ...resolved.clientInfo },
           capabilities: currentCapabilities(),
           pairingToken: resolved.token,
+          ...(sessionStorage ? { resumeToken: sessionToken ?? "new" } : {}),
         },
       };
       try {
@@ -1482,7 +1529,32 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     pendingConnect = pending;
     clearTimer(reconnectTimer);
     reconnectTimer = null;
-    startAttempt();
+    if (sessionStorage && sessionToken === undefined) {
+      const connectGeneration = generation;
+      void Promise.resolve()
+        .then(() => sessionStorage.read())
+        .then(
+          (token) => {
+            if (generation === connectGeneration) {
+              savedSessionToken = isResumeToken(token) ? token : undefined;
+              sessionToken = savedSessionToken ?? "new";
+              startAttempt();
+            }
+          },
+          () => {
+            if (generation === connectGeneration) {
+              failTerminal(
+                "Could not read the saved debugging session on this device.",
+                null,
+                "error",
+                false,
+              );
+            }
+          },
+        );
+    } else {
+      startAttempt();
+    }
     return pending.promise;
   }
 

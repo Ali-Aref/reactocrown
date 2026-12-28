@@ -511,7 +511,6 @@ export function SessionsPage() {
               const secondaryName = sessionSecondaryName(entry);
               const secondaryDevice =
                 entry.deviceName && entry.deviceAlias ? entry.deviceName : null;
-              const isLiveRow = lifecycle === "live";
               return (
                 <tr
                   key={entry.sessionId}
@@ -599,7 +598,7 @@ export function SessionsPage() {
                         icon={Trash2}
                         size="icon-sm"
                         className="hover:border-error/40 hover:text-error"
-                        disabled={!isDesktop || isLiveRow || deleting}
+                        disabled={!isDesktop || deleting}
                         onClick={() => openDeleteDialog(entry)}
                       />
                     </div>
@@ -895,8 +894,9 @@ export function SessionsPage() {
                 : ""}
             </p>
             <p className="mt-2 text-[12px] leading-relaxed text-muted">
-              Deleting removes rows from the local SQLite database only. It is not a guarantee of
-              forensic erasure of freed disk blocks or backups.
+              A connected app will be disconnected. Its next successful connection starts a new
+              session. Deleting is not a guarantee of forensic erasure of freed disk blocks or
+              backups.
             </p>
             {deleteError ? (
               <p role="alert" className="mt-2 text-[12px] leading-4 text-error">

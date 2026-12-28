@@ -107,6 +107,34 @@ const disposeState = crown.use(
   or explicit React Navigation container ref; navigation-only history, no
   remote navigation actions.
 
+## Keep your session across reloads
+
+Use the updated SDK and desktop together. Set `sessionStorage` to a secure
+storage adapter in your development-only client config. For Expo apps using
+`expo-secure-store`:
+
+```ts
+import * as SecureStore from "expo-secure-store";
+
+const sessionKey = "reactocrown.session.9090";
+const crown = createReactoCrown({
+  url: "ws://127.0.0.1:9090",
+  token: pairingCredential,
+  sessionStorage: {
+    read: () => SecureStore.getItemAsync(sessionKey),
+    write: (token) => SecureStore.setItemAsync(sessionKey, token),
+  },
+});
+```
+
+Use a separate key per debugger endpoint and independently running app profile.
+Keep the same key when the pairing credential changes. This stores only the
+session token; pairing still happens on every connection. Metro `r` and app and
+debugger restarts keep the same session. **Sessions → Delete** removes the
+captured session and makes the next successful connection start fresh. Clearing
+the app's secure storage also makes it start fresh. Existing integrations
+without an adapter continue to create a session per connection.
+
 ## 4. Limits, privacy and troubleshooting
 
 - SDK queues/batches are bounded; overflow is reported as dropped events.

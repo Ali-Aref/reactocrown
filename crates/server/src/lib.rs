@@ -1304,21 +1304,27 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         return;
     }
 
-    let (session_id, _device, _) = match state
+    let lifecycle = tokio::select! {
+        _ = state.cancel.cancelled() => return,
+        lifecycle = state.core.lock_session_lifecycle() => lifecycle,
+    };
+    let (session_id, resumed, resume_token) = match state
         .core
-        .register_session(hello.client, hello.capabilities)
+        .register_connection(hello.client, hello.capabilities, hello.resume_token)
+        .await
     {
         Ok(registered) => registered,
-        Err(_) => {
-            let message = "Server has reached the maximum number of connected devices.";
+        Err(error) => {
+            drop(lifecycle);
+            let message = error.to_string();
             state
                 .core
-                .reject_handshake(RejectionCode::ServerBusy, message);
+                .reject_handshake(RejectionCode::ServerBusy, &message);
             let _ = send_rejection(
                 &mut sender,
                 timeout,
                 RejectionCode::ServerBusy,
-                message,
+                &message,
                 None,
             )
             .await;
@@ -1337,6 +1343,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         .registry
         .insert(session_id.clone(), connection_cancel.clone(), outbound_tx);
     guard.session_id = Some(session_id.clone());
+    drop(lifecycle);
 
     let welcome = ServerMessage::welcome(
         new_message_id("welcome"),
@@ -1358,7 +1365,8 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
             max_frame_bytes: MAX_WELCOME_FRAME_BYTES as u64,
             max_batch_events: MAX_EVENTS_PER_BATCH as u64,
             max_queue_events: DEFAULT_MAX_QUEUE_EVENTS as u64,
-            resume: false,
+            resume: resumed,
+            resume_token,
             capabilities: vec![Capability::Logs],
         },
     );

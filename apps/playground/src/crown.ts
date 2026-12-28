@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 import * as Device from "expo-device";
+import * as SecureStore from "expo-secure-store";
 import {
   createReactoCrown as createNativeReactoCrown,
   type ReactoCrownClient,
@@ -93,9 +94,18 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
   const info = getDeviceInfo();
   const profile = config.deviceProfile ?? "a";
   const profileLabel = profile === "b" ? "B" : "A";
+  const url = config.url.trim();
+  const endpointKey = Array.from(url, (character) =>
+    character.charCodeAt(0).toString(16).padStart(4, "0"),
+  ).join("");
+  const sessionKey = `reactocrown.session.${profile}.${endpointKey}`;
   const sdkConfig: ReactoCrownConfig = {
-    url: config.url.trim(),
+    url,
     token: config.token.trim(),
+    sessionStorage: {
+      read: () => SecureStore.getItemAsync(sessionKey),
+      write: (token) => SecureStore.setItemAsync(sessionKey, token),
+    },
     enabled: true,
     client: {
       appName: info.appName,

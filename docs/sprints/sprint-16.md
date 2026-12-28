@@ -68,3 +68,15 @@
   always stored and displayed as emitted within configured bounds. Updated
   SDK, protocol fixtures, desktop UI, playground, documentation and tests;
   SQLite databases keep the unused legacy column without affecting queries.
+- **Persistent debugging sessions:** clients with a secure `sessionStorage`
+  adapter keep the same session across reconnects, app reloads and desktop
+  restarts. SQLite migration 10 stores only the resume token digest. Deleting
+  a session disconnects it if live, removes its capture and invalidates the
+  token. Legacy clients keep per-connection sessions. The Expo playground uses
+  SecureStore; rebuild its native app with `pnpm playground:android` before
+  testing a Metro `r` reload. The WebSocket heartbeat settings are unchanged.
+  `pnpm check`, `pnpm test`, and `pnpm build:web` passed before this rebase;
+  the rebased tree is rechecked before pushing. Automated tests cover saving
+  and replacing a token in the SDK, reopening SQLite, rejecting a duplicate
+  live connection, and starting fresh after deletion. A physical device
+  reload was not verified.

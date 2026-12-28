@@ -511,7 +511,7 @@ fn oldest_deletable_session(
 ) -> Result<Option<String>, rusqlite::Error> {
     let mut statement = connection.prepare(
         "SELECT id FROM sessions
-         WHERE status != 'live' AND (?1 IS NULL OR id != ?1)
+         WHERE status != 'live' AND resume_token_hash IS NULL AND (?1 IS NULL OR id != ?1)
          ORDER BY COALESCE(ended_at_ms, last_network_at_ms, last_log_at_ms, started_at_ms) ASC,
                   started_at_ms ASC, id ASC
          LIMIT 1",

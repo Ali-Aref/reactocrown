@@ -47,6 +47,9 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128
+                },
+                "resumeToken": {
+                  "oneOf": [{ "const": "new" }, { "$ref": "common.schema.json#/$defs/resumeToken" }]
                 }
               }
             }

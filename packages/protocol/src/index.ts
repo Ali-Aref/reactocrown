@@ -227,6 +227,7 @@ export interface HelloPayload {
   client: ClientMetadata;
   capabilities: Capability[];
   pairingToken: string;
+  resumeToken?: string;
 }
 
 export interface LogEntryPayload {
@@ -767,7 +768,8 @@ export interface WelcomePayload {
   maxFrameBytes: number;
   maxBatchEvents: number;
   maxQueueEvents: number;
-  resume: false;
+  resume: boolean;
+  resumeToken?: string;
   capabilities: Capability[];
 }
 
@@ -2976,6 +2978,10 @@ function validateEnvelope(raw: string): UnknownRecord {
   return record;
 }
 
+export function isResumeToken(value: unknown): value is string {
+  return typeof value === "string" && /^rs_[0-9a-f]{32}$/.test(value) && value.length === 35;
+}
+
 export function parseClientMessage(raw: string): ClientMessage {
   const envelope = validateEnvelope(raw);
   const payload = envelope.payload;
@@ -2984,7 +2990,7 @@ export function parseClientMessage(raw: string): ClientMessage {
     assertExactKeys(
       hello,
       ["protocolVersion", "client", "capabilities", "pairingToken"],
-      [],
+      ["resumeToken"],
       "control.hello payload",
     );
     if (hello.protocolVersion !== PROTOCOL_VERSION) {
@@ -2999,6 +3005,10 @@ export function parseClientMessage(raw: string): ClientMessage {
     if (!isBoundedString(hello.pairingToken, 1, MAX_PAIRING_TOKEN_CHARS)) {
       malformed("Pairing credential is missing or too long.");
     }
+    const resumeToken = hello.resumeToken;
+    if (resumeToken !== undefined && resumeToken !== "new" && !isResumeToken(resumeToken)) {
+      malformed("Session resume token is invalid.");
+    }
     return {
       v: PROTOCOL_VERSION,
       type: "control.hello",
@@ -3009,6 +3019,7 @@ export function parseClientMessage(raw: string): ClientMessage {
         client: hello.client,
         capabilities: hello.capabilities,
         pairingToken: hello.pairingToken,
+        ...(resumeToken !== undefined ? { resumeToken } : {}),
       },
     };
   }
@@ -3108,7 +3119,7 @@ export function parseServerMessage(raw: string): ServerMessage {
         "resume",
         "capabilities",
       ],
-      [],
+      ["resumeToken"],
       "control.welcome payload",
     );
     if (welcome.protocolVersion !== PROTOCOL_VERSION) {
@@ -3131,9 +3142,13 @@ export function parseServerMessage(raw: string): ServerMessage {
       !isIntegerInRange(welcome.maxFrameBytes, 1024, MAX_WELCOME_FRAME_BYTES) ||
       !isIntegerInRange(welcome.maxBatchEvents, 1, 200) ||
       !isIntegerInRange(welcome.maxQueueEvents, 1, 10_000) ||
-      welcome.resume !== false
+      typeof welcome.resume !== "boolean"
     ) {
       malformed("Welcome limits are invalid.");
+    }
+    const resumeToken = welcome.resumeToken;
+    if ((welcome.resume || resumeToken !== undefined) && !isResumeToken(resumeToken)) {
+      malformed("Session resume token is invalid.");
     }
     validateCapabilityList(welcome.capabilities);
     return {
@@ -3148,7 +3163,8 @@ export function parseServerMessage(raw: string): ServerMessage {
         maxFrameBytes: welcome.maxFrameBytes,
         maxBatchEvents: welcome.maxBatchEvents,
         maxQueueEvents: welcome.maxQueueEvents,
-        resume: false,
+        resume: welcome.resume,
+        ...(typeof resumeToken === "string" ? { resumeToken } : {}),
         capabilities: welcome.capabilities,
       },
     };

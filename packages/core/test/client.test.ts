@@ -145,6 +145,43 @@ async function connectWithFake(
   return fake;
 }
 
+it("saves the resume token, reloads it in a new SDK client, and replaces it after deletion", async () => {
+  const { factory, transports } = createFakeFactory();
+  const firstToken = `rs_${"a".repeat(32)}`;
+  const replacement = `rs_${"b".repeat(32)}`;
+  let saved: string | null = null;
+  const config = baseConfig({
+    transportFactory: factory,
+    sessionStorage: {
+      read: async () => saved,
+      write: async (token) => {
+        saved = token;
+      },
+    },
+  });
+
+  for (const [presented, issued] of [
+    ["new", firstToken],
+    [firstToken, firstToken],
+    [firstToken, replacement],
+  ]) {
+    const client = createReactoCrown(config);
+    const connecting = client.connect();
+    await vi.waitFor(() => expect(transports.at(-1)?.closed).toBe(false));
+    const socket = transports.at(-1)!;
+    socket.open();
+    const hello = parseClientMessage(socket.sent[0]!);
+    expect(hello.type).toBe("control.hello");
+    if (hello.type === "control.hello") {
+      expect(hello.payload.resumeToken).toBe(presented);
+    }
+    socket.receive(welcome({ resume: presented === issued, resumeToken: issued }));
+    await connecting;
+    expect(saved).toBe(issued);
+    client.disconnect();
+  }
+});
+
 describe("safe serialization", () => {
   it("handles circular references, deep nesting, errors, large values and throwing getters", () => {
     const circular: Record<string, unknown> = { name: "root" };

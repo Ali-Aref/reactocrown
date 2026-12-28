@@ -207,7 +207,7 @@ describe("SessionsPage", () => {
     expect(screen.getByText("Showing 1–2 of 2")).toBeInTheDocument();
     expect(screen.getByText("14 days")).toBeInTheDocument();
     expect(screen.getByText("1.00 MB")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Delete QA live session" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete QA live session" })).toBeEnabled();
 
     // Search debounces into a backend query.
     await user.type(screen.getByRole("textbox", { name: "Search sessions" }), "checkout");

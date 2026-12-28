@@ -18,9 +18,10 @@ Status: implemented in Sprint 11. Covers the SQLite session library metadata in
   `LogSessionSummary` now includes optional `name`, `status` and `imported`
   fields alongside the existing app/device/platform, start/end, log/network
   counts and capability metadata.
-- **Reconnect:** each newly accepted handshake is still a distinct session scope
-  under the same stable device identity. The old session is ended as
-  `completed` and remains historical/read-only; the new session is `live`.
+- **Reconnect:** SDKs using secure session storage resume the same session
+  across socket disconnects, Metro reloads and desktop restarts after successful
+  pairing. A disconnected session is read-only until its SDK resumes it.
+  SDKs without session storage still use distinct per-connection sessions.
 - **Crash recovery:** on database open, any session still marked `live` is
   marked `interrupted` with `ended_at_ms = max(started_at_ms,
 last_log_at_ms, last_network_at_ms)` and pending network requests are marked
@@ -44,13 +45,14 @@ last_log_at_ms, last_network_at_ms)` and pending network requests are marked
   `max_sessions` (default 200, clamp 1–5000) and `max_total_session_bytes`
   (default 512 MiB, clamp 1 KiB–8 GiB). On open, session upsert, disconnect and
   import, the oldest non-live sessions are deleted first until both limits are
-  met; a currently live session is never auto-deleted by these limits.
+  met. Live and resumable session rows are excluded from automatic session
+  deletion; their captured logs and network requests still follow capture
+  retention and row limits.
 - **Deletion:** `delete_session` removes only that session (foreign-key cascade
-  across all feature tables) and updates worker counters. Live connected
-  sessions are rejected by the desktop manager with an explicit message asking
-  the developer to disconnect first. Imported and historical sessions are
-  deletable. The UI explains that deleting local SQLite rows is not a guarantee
-  of forensic erasure.
+  across all feature tables), invalidates its resume token and updates worker
+  counters. If the session is live, the desktop disconnects it before deleting
+  it. The next successful connection starts fresh. The UI explains that
+  deleting local SQLite rows is not a guarantee of forensic erasure.
 
 ## Session library IPC and UI
 

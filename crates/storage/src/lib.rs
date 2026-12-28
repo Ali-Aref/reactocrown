@@ -528,6 +528,15 @@ pub struct LogExportDocument {
 #[derive(Debug)]
 enum Command {
     UpsertSession(SessionMetadata),
+    FindResumableSession {
+        token_hash: Vec<u8>,
+        reply: oneshot::Sender<Result<Option<String>, StorageError>>,
+    },
+    SaveResumableSession {
+        metadata: SessionMetadata,
+        token_hash: Vec<u8>,
+        reply: oneshot::Sender<Result<(), StorageError>>,
+    },
     EndSession {
         session_id: String,
         ended_at_ms: u64,
@@ -1360,6 +1369,19 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 10 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN resume_token_hash BLOB;
+             CREATE UNIQUE INDEX sessions_resume_token
+                 ON sessions(resume_token_hash) WHERE resume_token_hash IS NOT NULL;",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![10_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1393,7 +1415,7 @@ fn run_retention_cleanup(
         params![cutoff],
     )?;
     connection.execute(
-        "DELETE FROM sessions WHERE MAX(
+        "DELETE FROM sessions WHERE resume_token_hash IS NULL AND MAX(
             COALESCE(ended_at_ms, started_at_ms),
             COALESCE(last_log_at_ms, 0),
             COALESCE(last_network_at_ms, 0)
@@ -1560,6 +1582,27 @@ impl Storage {
 
     pub fn upsert_session(&self, metadata: SessionMetadata) {
         self.enqueue(Command::UpsertSession(metadata), 0);
+    }
+
+    pub async fn find_resumable_session(
+        &self,
+        token_hash: Vec<u8>,
+    ) -> Result<Option<String>, StorageError> {
+        self.request(|reply| Command::FindResumableSession { token_hash, reply })
+            .await
+    }
+
+    pub async fn save_resumable_session(
+        &self,
+        metadata: SessionMetadata,
+        token_hash: Vec<u8>,
+    ) -> Result<(), StorageError> {
+        self.request(|reply| Command::SaveResumableSession {
+            metadata,
+            token_hash,
+            reply,
+        })
+        .await
     }
 
     pub fn end_session(&self, session_id: &str, ended_at_ms: u64) {
@@ -2227,7 +2270,7 @@ fn worker_loop(
         };
         match next {
             Command::UpsertSession(metadata) => {
-                if let Err(error) = upsert_session(&mut connection, &metadata) {
+                if let Err(error) = upsert_session(&mut connection, &metadata, None) {
                     let _ = error;
                     record_worker_error(
                         &health,
@@ -2239,6 +2282,30 @@ fn worker_loop(
                     let _ =
                         enforce_session_limits(&connection, &config, Some(&metadata.session_id));
                 }
+            }
+            Command::FindResumableSession { token_hash, reply } => {
+                let result = connection
+                    .query_row(
+                        "SELECT id FROM sessions WHERE resume_token_hash = ?1",
+                        params![token_hash],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| StorageError::ReadFailed);
+                let _ = reply.send(result);
+            }
+            Command::SaveResumableSession {
+                metadata,
+                token_hash,
+                reply,
+            } => {
+                let result = upsert_session(&mut connection, &metadata, Some(&token_hash))
+                    .map_err(|_| StorageError::WriteFailed);
+                if result.is_ok() {
+                    let _ =
+                        enforce_session_limits(&connection, &config, Some(&metadata.session_id));
+                }
+                let _ = reply.send(result);
             }
             Command::EndSession {
                 session_id,
@@ -3168,6 +3235,7 @@ fn prune_existing_capture_limits(
 fn upsert_session(
     connection: &mut Connection,
     metadata: &SessionMetadata,
+    resume_token_hash: Option<&[u8]>,
 ) -> Result<(), rusqlite::Error> {
     let transaction = connection.transaction()?;
 
@@ -3244,9 +3312,9 @@ fn upsert_session(
             id, application_ref_id, device_ref_id, client_name, client_version, capabilities_json,
             app_name, app_version, platform, device_name, device_id, os_version, runtime_version,
             started_at_ms, ended_at_ms, event_count, dropped_reported, last_log_at_ms, created_at_ms,
-            status, imported
+            status, imported, resume_token_hash
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, 0, 0, NULL, ?15,
-            'live', 0)
+            'live', 0, ?16)
          ON CONFLICT(id) DO UPDATE SET
             application_ref_id = COALESCE(excluded.application_ref_id, sessions.application_ref_id),
             device_ref_id = COALESCE(excluded.device_ref_id, sessions.device_ref_id),
@@ -3259,7 +3327,9 @@ fn upsert_session(
             device_name = COALESCE(excluded.device_name, sessions.device_name),
             device_id = COALESCE(excluded.device_id, sessions.device_id),
             os_version = COALESCE(excluded.os_version, sessions.os_version),
-            runtime_version = COALESCE(excluded.runtime_version, sessions.runtime_version)",
+            runtime_version = COALESCE(excluded.runtime_version, sessions.runtime_version),
+            ended_at_ms = CASE WHEN excluded.resume_token_hash IS NOT NULL THEN NULL ELSE sessions.ended_at_ms END,
+            status = CASE WHEN excluded.resume_token_hash IS NOT NULL THEN 'live' ELSE sessions.status END",
         params![
             metadata.session_id,
             application_id,
@@ -3276,6 +3346,7 @@ fn upsert_session(
             metadata.runtime_version,
             metadata.started_at_ms as i64,
             now_ms() as i64,
+            resume_token_hash,
         ],
     )?;
     transaction.commit()
@@ -5957,7 +6028,7 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         for expected in [
             "device_aliases",
             "state_stores",

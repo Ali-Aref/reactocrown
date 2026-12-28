@@ -4,6 +4,12 @@
   "title": "ReactoCrown protocol v1 common definitions",
   "description": "Canonical wire types shared by the Rust server and TypeScript SDK packages. Version 1. JSON text frames over loopback WebSocket only.",
   "$defs": {
+    "resumeToken": {
+      "type": "string",
+      "minLength": 35,
+      "maxLength": 35,
+      "pattern": "^rs_[0-9a-f]{32}$"
+    },
     "id": {
       "type": "string",
       "minLength": 1,

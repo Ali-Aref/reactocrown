@@ -66,6 +66,7 @@ fn hello_message(token: &str) -> ClientMessage {
             },
             capabilities: vec![Capability::Logs],
             pairing_token: token.to_string(),
+            resume_token: None,
         }),
     }
 }
@@ -181,6 +182,122 @@ async fn handshake(port: u16, token: &str) -> (Client, String) {
         }
         other => panic!("expected welcome, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn resumes_a_saved_session_after_server_restart_until_deleted() {
+    use reactocrown_storage::{Storage, StorageConfig};
+
+    let path = std::env::temp_dir().join(format!(
+        "reactocrown-resume-{}.sqlite3",
+        uuid::Uuid::new_v4()
+    ));
+    let storage = Storage::open(&path, StorageConfig::default()).expect("storage opens");
+    let core = Arc::new(Core::with_storage(storage.clone()));
+    let server = start_with(fast_config(0), core.clone()).await;
+    let port = server.local_addr.port();
+    let mut hello = hello_message(&core.pairing_info().token);
+    let ClientMessage::Hello { payload, .. } = &mut hello else {
+        unreachable!();
+    };
+    payload.resume_token = Some("new".to_string());
+    let mut first = connect(port).await;
+    send_json(&mut first, &hello).await;
+    let ServerMessage::Welcome { payload, .. } = recv_server(&mut first).await else {
+        panic!("expected initial welcome");
+    };
+    assert!(!payload.resume);
+    let session_id = payload.session_id;
+    let resume_token = payload.resume_token.expect("server issues a resume token");
+    send_json(
+        &mut first,
+        &batch_message(
+            "batch-first",
+            1,
+            vec![log_event("evt-first", "before reload")],
+            0,
+        ),
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut first).await,
+        ServerMessage::Ack { .. }
+    ));
+    drop(first);
+    wait_for(|| !core.is_session_connected(&session_id)).await;
+    server.shutdown().await;
+    drop(core);
+    drop(storage);
+
+    let storage = Storage::open(&path, StorageConfig::default()).expect("storage reopens");
+    // A new core has no previous in-memory devices or pairing credential.
+    let core = Arc::new(Core::with_storage(storage.clone()));
+    let server = start_with(fast_config(0), core.clone()).await;
+    let port = server.local_addr.port();
+    let mut hello = hello_message(&core.pairing_info().token);
+    let ClientMessage::Hello { payload, .. } = &mut hello else {
+        unreachable!();
+    };
+    payload.resume_token = Some(resume_token.clone());
+    let mut second = connect(port).await;
+    send_json(&mut second, &hello).await;
+    let ServerMessage::Welcome { payload, .. } = recv_server(&mut second).await else {
+        panic!("expected resumed welcome");
+    };
+    assert!(payload.resume);
+    assert_eq!(payload.session_id, session_id);
+    assert_eq!(payload.resume_token.as_deref(), Some(resume_token.as_str()));
+    let mut duplicate = connect(port).await;
+    send_json(&mut duplicate, &hello).await;
+    assert!(matches!(
+        recv_server(&mut duplicate).await,
+        ServerMessage::Rejected { payload, .. } if payload.code == RejectionCode::ServerBusy
+    ));
+    send_json(
+        &mut second,
+        &batch_message(
+            "batch-second",
+            1,
+            vec![log_event("evt-second", "after reload")],
+            0,
+        ),
+    )
+    .await;
+    assert!(matches!(
+        recv_server(&mut second).await,
+        ServerMessage::Ack { .. }
+    ));
+    let sessions = storage
+        .list_sessions(10)
+        .await
+        .expect("list stored sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].log_count, 2);
+
+    drop(second);
+    wait_for(|| !core.is_session_connected(&session_id)).await;
+    storage
+        .delete_session(&session_id)
+        .await
+        .expect("delete captured session");
+    let mut third = connect(port).await;
+    send_json(&mut third, &hello).await;
+    let ServerMessage::Welcome { payload, .. } = recv_server(&mut third).await else {
+        panic!("expected fresh welcome after delete");
+    };
+    assert!(!payload.resume);
+    assert_ne!(payload.session_id, session_id);
+    assert_ne!(payload.resume_token.as_deref(), Some(resume_token.as_str()));
+    let sessions = storage
+        .list_sessions(10)
+        .await
+        .expect("list stored sessions");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].log_count, 0);
+    server.shutdown().await;
+    drop(core);
+    drop(storage);
+    std::fs::remove_file(&path).expect("remove test database");
 }
 
 #[tokio::test]

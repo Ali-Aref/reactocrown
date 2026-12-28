@@ -90,7 +90,10 @@
                   "maximum": 10000
                 },
                 "resume": {
-                  "const": false
+                  "type": "boolean"
+                },
+                "resumeToken": {
+                  "$ref": "common.schema.json#/$defs/resumeToken"
                 },
                 "capabilities": {
                   "type": "array",
@@ -100,7 +103,9 @@
                     "$ref": "common.schema.json#/$defs/capability"
                   }
                 }
-              }
+              },
+              "if": { "properties": { "resume": { "const": true } } },
+              "then": { "required": ["resumeToken"] }
             }
           }
         },

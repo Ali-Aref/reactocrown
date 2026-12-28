@@ -753,16 +753,26 @@ impl ServerManager {
 
     pub async fn delete_session(&self, session_id: &str) -> Result<DeletedSession, String> {
         validate_session_id(session_id)?;
-        if self.core.is_session_connected(session_id) {
-            return Err(
-                "Disconnect the live device before deleting its active session.".to_string(),
-            );
-        }
+        let _lifecycle = self.core.lock_session_lifecycle().await;
         let storage = self.require_storage()?;
+        if self.core.is_session_connected(session_id) {
+            let mut events = self.core.subscribe();
+            self.disconnect_device(session_id).await?;
+            tokio::time::timeout(Duration::from_secs(6), async {
+                while self.core.is_session_connected(session_id) {
+                    let _ = events.recv().await;
+                }
+            })
+            .await
+            .map_err(|_| {
+                "The live device did not disconnect. Try deleting the session again.".to_string()
+            })?;
+        }
         let deleted = storage
             .delete_session(session_id)
             .await
             .map_err(|error| error.to_string())?;
+        self.core.forget_disconnected_session(session_id);
         self.notify_status();
         Ok(deleted)
     }
@@ -917,9 +927,6 @@ impl ServerManager {
             }
         }
         drop(runtime);
-        for session_id in sessions {
-            self.core.disconnect_session(&session_id);
-        }
         self.notify_status();
         Ok(self.status().await)
     }
@@ -938,6 +945,7 @@ impl ServerManager {
     }
 
     pub async fn clear_all_local_data(&self) -> Result<ClearAllDataResult, String> {
+        let _lifecycle = self.core.lock_session_lifecycle().await;
         if self.core.snapshot().connected_devices > 0 {
             return Err(
                 "Disconnect live devices before deleting all local captured data.".to_string(),
@@ -1896,7 +1904,6 @@ impl ServerManager {
             .ok_or_else(|| "The local server is not running.".to_string())?;
         control.disconnect_device(session_id);
         drop(runtime);
-        self.core.disconnect_session(session_id);
         self.notify_status();
         Ok(self.status().await)
     }

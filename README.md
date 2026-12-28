@@ -82,7 +82,7 @@ export async function connectReactoCrown(pairingCredential: string) {
 Open **Logs** in ReactoCrown to see the message. Keep the returned client for
 logging during the session and call `disconnect()` when you're done. See the
 [SDK guide](docs/sdk/integration.md) for console and network capture, optional
-inspectors, and connection troubleshooting.
+inspectors, and [keeping one session across Metro reloads](docs/sdk/integration.md#keep-your-session-across-reloads).
 
 ## Privacy
 

@@ -244,13 +244,18 @@ in [network-capture.md](network-capture.md).
   validated by clients as monotonic from 1; the server echoes it in `control.ack`.
 - Event IDs are de-duplicated per session with a bounded window of the most
   recent 2048 IDs. A repeated ID in the same session is counted in
-  `duplicates`, not accepted again and acknowledged normally. Deduplication
-  does not cross sessions: reconnecting creates a new session ID and a fresh
-  window, so clients must not reuse event IDs across reconnects.
-- There is no exactly-once delivery promise and no resume stream in v1
-  (`resume: false`). A reconnect starts a new session; events captured while
-  disconnected stay in the SDK's bounded offline queue and are flushed after
-  the new welcome.
+  `duplicates`, not accepted again and acknowledged normally. The in-memory
+  window is reset on reconnect. Clients generate fresh event IDs; stored event
+  IDs are also scoped to the session.
+- There is no exactly-once delivery promise or replay stream. Clients using
+  session storage send `hello.resumeToken`: `"new"` to request a token, or the
+  saved token to resume. After pairing, the server returns `welcome.resume`
+  indicating whether it reopened a saved session, and `welcome.resumeToken`
+  for the SDK to save. Clients omitting the field retain the per-connection
+  behavior. The batch sequence restarts on each socket; bounded offline events
+  are flushed after the new welcome. If a saved token is replaced instead of
+  resumed, its queued events are discarded so deleted capture cannot reappear
+  in the new session. Stored rows keep their existing event IDs.
 - Loss accounting is explicit:
   - SDK queue overflow (defaults: 500 events, 512 KiB, 60 s max age) drops the
     oldest events and increments `droppedEvents`.
@@ -358,11 +363,13 @@ Protocol v1 wire schemas are unchanged. The server derives a bounded
 `deviceName|platform`, else `client.name|platform`) and exposes it in desktop
 status only; it is metadata, never authorization.
 
-- Every successful handshake receives a fresh server-authoritative `sessionId`.
-  A reconnect under the same `identityKey` therefore creates a new session
-  scope; the previous session remains a disconnected historical record and
-  event/request data is not merged across session IDs. `welcome.resume` stays
-  `false`.
+- The server assigns `sessionId`. A valid resume token plus a successful pairing
+  reopens the same session; public device metadata alone cannot resume it. The
+  desktop stores only the token digest in SQLite, tied to the session row. A
+  token cannot open a second socket for a live session. There is no idle expiry:
+  deleting the session removes the digest, and the next connection with the old
+  token gets a fresh session and replacement token. Resume tokens are never
+  included in exports or used as pairing credentials.
 - Event-ID deduplication, SQLite session scope, preview logs and network
   request correlation are all per session. Reusing an event ID in a new
   session is allowed; duplicates within one session are rejected from storage.

@@ -389,6 +389,8 @@ pub struct HelloPayload {
     pub client: ClientMetadata,
     pub capabilities: Vec<Capability>,
     pub pairing_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
 }
 
 impl fmt::Debug for HelloPayload {
@@ -1650,7 +1652,7 @@ pub struct ServerInfo {
     pub version: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WelcomePayload {
     pub session_id: String,
@@ -1662,7 +1664,19 @@ pub struct WelcomePayload {
     pub max_batch_events: u64,
     pub max_queue_events: u64,
     pub resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_token: Option<String>,
     pub capabilities: Vec<Capability>,
+}
+
+impl fmt::Debug for WelcomePayload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WelcomePayload")
+            .field("session_id", &self.session_id)
+            .field("resume", &self.resume)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3338,6 +3352,13 @@ fn validate_hello(payload: &HelloPayload) -> Result<(), ProtocolError> {
     if !check_chars(&payload.pairing_token, 1, MAX_PAIRING_TOKEN_CHARS) {
         return Err(ProtocolError::InvalidPayload("pairing credential"));
     }
+    if payload
+        .resume_token
+        .as_deref()
+        .is_some_and(|token| token != "new" && !is_resume_token(token))
+    {
+        return Err(ProtocolError::InvalidPayload("control.hello"));
+    }
     Ok(())
 }
 
@@ -3481,11 +3502,26 @@ pub fn parse_client_message(raw: &str) -> Result<ClientMessage, ProtocolError> {
     }
 }
 
+fn is_resume_token(value: &str) -> bool {
+    value.strip_prefix("rs_").is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn validate_welcome(payload: &WelcomePayload) -> Result<(), ProtocolError> {
     if payload.protocol_version != PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedProtocol(payload.protocol_version));
     }
-    if !check_chars(&payload.session_id, 1, MAX_ID_CHARS) || payload.resume {
+    if !check_chars(&payload.session_id, 1, MAX_ID_CHARS)
+        || payload.resume && payload.resume_token.is_none()
+        || payload
+            .resume_token
+            .as_deref()
+            .is_some_and(|token| !is_resume_token(token))
+    {
         return Err(ProtocolError::InvalidPayload("control.welcome"));
     }
     if !check_chars(&payload.server.name, 1, 64)
