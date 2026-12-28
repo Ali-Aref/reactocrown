@@ -16,8 +16,9 @@ playground or work on the project.
 - [Log storage and Logs inspector](architecture/log-storage.md) — SQLite
   worker, schema, bounds, cursors, retention, export, console hook and Logs UI.
 - [Network capture and Network Requests inspector](architecture/network-capture.md) —
-  network wire events, opt-in fetch/XHR/Axios instrumentation, bounded SQLite
-  network storage, loopback fixture API and the Network Requests UI.
+  network wire events, opt-in fetch/XHR/Axios and WebSocket lifecycle
+  instrumentation, bounded SQLite network storage, loopback fixture API and
+  the Network Requests UI.
 - [Multi-device lifecycle and Overview](architecture/devices-overview.md) —
   device identity/reconnect rules, local aliases, active-device switching,
   Overview aggregates/charts and synthetic client tooling.
@@ -110,6 +111,10 @@ playground or work on the project.
 - [Sprint 16](sprints/sprint-16.md) — full network capture without truncation:
   large bearer headers/bodies/URLs/arrays retained with raised protocol and
   storage safety ceilings and `too_large` omission above caps.
+- [WebSocket connections in Network Requests](sprints/websocket-connections.md) —
+  opt-in SDK WebSocket lifecycle capture, additive protocol events, storage
+  migration 11, desktop filter/detail/live rows, fixture `WS /v1/ws` endpoint
+  and playground controls (desktop server `0.2.0`).
 - [Sprint 01 visual captures](screenshots/sprint-01/) — application and
   reference screenshots.
 - [Sprint 02 Figma references](screenshots/sprint-02/) — approved connection

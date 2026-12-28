@@ -89,6 +89,7 @@ const TYPE_OPTIONS: SelectOption[] = [
   { value: "all", label: "All types" },
   { value: "fetch", label: "Fetch" },
   { value: "xhr", label: "XHR" },
+  { value: "websocket", label: "WebSocket" },
 ];
 
 function isMethodFilter(value: string): value is RequestMethodFilter {
@@ -109,7 +110,7 @@ function isStatusFilter(value: string): value is RequestStatusFilter {
 }
 
 function isTypeFilter(value: string): value is RequestTypeFilter {
-  return value === "all" || value === "fetch" || value === "xhr";
+  return value === "all" || value === "fetch" || value === "xhr" || value === "websocket";
 }
 
 function sortFieldToRowKey(sortBy: NetworkSortField): Parameters<typeof sortNetworkRows>[1] {
@@ -456,7 +457,7 @@ export function NetworkWorkspace({
 
       const refreshPendingRows = async (rows: NetworkRow[]): Promise<NetworkRow[]> => {
         const pendingRequestIds = rows
-          .filter((row) => row.state === "pending")
+          .filter((row) => row.state === "pending" || row.state === "open")
           .map((row) => row.requestId);
         if (pendingRequestIds.length === 0) {
           return rows;
@@ -855,7 +856,7 @@ export function NetworkWorkspace({
         <EmptyState
           icon={SearchX}
           title="No requests captured yet"
-          description={`${liveDevice ? effectiveDeviceName(liveDevice) : sessionDeviceLabel(session) === "Device not reported" ? "The device" : sessionDeviceLabel(session)} is connected. Requests appear here after the SDK instruments fetch or XMLHttpRequest.${
+          description={`${liveDevice ? effectiveDeviceName(liveDevice) : sessionDeviceLabel(session) === "Device not reported" ? "The device" : sessionDeviceLabel(session)} is connected. Requests and WebSocket connections appear here after the SDK instruments them.${
             preserveRequests ? "" : " Request preservation is currently turned off."
           }`}
         />

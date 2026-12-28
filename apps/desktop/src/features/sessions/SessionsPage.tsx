@@ -558,6 +558,11 @@ export function SessionsPage() {
                   </td>
                   <td className="px-3 py-1.5 text-right font-mono text-[11px] text-foreground">
                     {formatSessionNumber(entry.networkCount)}
+                    {entry.websocketCount && entry.websocketCount > 0 ? (
+                      <div className="font-mono text-[10px] leading-3 text-muted">
+                        {formatSessionNumber(entry.websocketCount)} WebSocket
+                      </div>
+                    ) : null}
                   </td>
                   <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono text-[11px] text-secondary">
                     {formatBytes(entry.diskBytes)}

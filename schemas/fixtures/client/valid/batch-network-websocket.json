@@ -1,0 +1,57 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-ws-001",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "dropped": 0,
+    "events": [
+      {
+        "id": "evt-ws-001",
+        "type": "network.websocket.start",
+        "timestamp": 1766544000000,
+        "payload": {
+          "requestId": "ws-001",
+          "url": "ws://127.0.0.1:7070/v1/ws"
+        }
+      },
+      {
+        "id": "evt-ws-002",
+        "type": "network.websocket.open",
+        "timestamp": 1766544000040,
+        "payload": {
+          "requestId": "ws-001"
+        }
+      },
+      {
+        "id": "evt-ws-003",
+        "type": "network.websocket.end",
+        "timestamp": 1766544001200,
+        "payload": {
+          "requestId": "ws-001",
+          "outcome": "closed",
+          "closeCode": 1000
+        }
+      },
+      {
+        "id": "evt-ws-004",
+        "type": "network.websocket.start",
+        "timestamp": 1766544002000,
+        "payload": {
+          "requestId": "ws-002",
+          "url": "wss://example.invalid/socket"
+        }
+      },
+      {
+        "id": "evt-ws-005",
+        "type": "network.websocket.end",
+        "timestamp": 1766544002020,
+        "payload": {
+          "requestId": "ws-002",
+          "outcome": "failed"
+        }
+      }
+    ]
+  }
+}

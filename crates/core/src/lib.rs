@@ -20,15 +20,16 @@ use reactocrown_storage::{
     sanitize_captured_command_registry, sanitize_captured_log, sanitize_captured_navigation_event,
     sanitize_captured_network_cancel, sanitize_captured_network_complete,
     sanitize_captured_network_failure, sanitize_captured_network_start,
-    sanitize_captured_query_event, sanitize_captured_state_event,
-    sanitize_captured_storage_provider, sanitize_command_execution, CapturedCommandRegistry,
-    CapturedLog, CapturedMutationMetadata, CapturedNavigationAction, CapturedNavigationEvent,
-    CapturedNavigationIntegration, CapturedNavigationNode, CapturedNavigationState,
-    CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent, CapturedNetworkFailure,
-    CapturedNetworkStart, CapturedQueryEvent, CapturedQueryIntegration, CapturedQueryMetadata,
-    CapturedQueryRemoved, CapturedStateChange, CapturedStateEvent, CapturedStateSnapshot,
-    CapturedStateUpdate, CapturedStorageProvider, CommandExecutionRecord, SessionMetadata, Storage,
-    StorageConfig, StorageHealth,
+    sanitize_captured_network_websocket_start, sanitize_captured_query_event,
+    sanitize_captured_state_event, sanitize_captured_storage_provider, sanitize_command_execution,
+    CapturedCommandRegistry, CapturedLog, CapturedMutationMetadata, CapturedNavigationAction,
+    CapturedNavigationEvent, CapturedNavigationIntegration, CapturedNavigationNode,
+    CapturedNavigationState, CapturedNetworkCancel, CapturedNetworkComplete, CapturedNetworkEvent,
+    CapturedNetworkFailure, CapturedNetworkStart, CapturedNetworkWebSocketEnd,
+    CapturedNetworkWebSocketOpen, CapturedNetworkWebSocketStart, CapturedQueryEvent,
+    CapturedQueryIntegration, CapturedQueryMetadata, CapturedQueryRemoved, CapturedStateChange,
+    CapturedStateEvent, CapturedStateSnapshot, CapturedStateUpdate, CapturedStorageProvider,
+    CommandExecutionRecord, SessionMetadata, Storage, StorageConfig, StorageHealth,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -502,9 +503,17 @@ impl Core {
     }
 
     /// Controls whether newly received network events are persisted. Existing
-    /// captured requests are not deleted when preservation is turned off.
+    /// captured requests are not deleted when preservation is turned off;
+    /// active WebSocket rows are marked interrupted because their transitions
+    /// are no longer accepted.
     pub fn set_network_preservation(&self, enabled: bool) {
-        self.network_preservation.store(enabled, Ordering::SeqCst);
+        let was_enabled = self.network_preservation.swap(enabled, Ordering::SeqCst);
+        if was_enabled && !enabled {
+            if let Some(storage) = &self.storage {
+                storage.interrupt_live_websockets(now_ms());
+                let _ = self.events.send(CoreEvent::Network);
+            }
+        }
     }
 
     pub fn network_preservation_enabled(&self) -> bool {
@@ -981,6 +990,7 @@ impl Core {
                 device.session_id == session_id && device.status == DeviceStatus::Connected
             })
             .ok_or(CoreError::UnknownSession)?;
+        let pairing_token = state.pairing.token.clone();
 
         let mut accepted = 0usize;
         let mut rejected = 0usize;
@@ -1203,6 +1213,102 @@ impl Core {
                     };
                     sanitize_captured_network_cancel(&mut captured);
                     captured_network.push(CapturedNetworkEvent::Cancel(captured));
+                }
+                Event::NetworkWebSocketStart {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network {
+                        rejected += 1;
+                        continue;
+                    }
+                    if matches_excluded_endpoint(&payload.url, &excluded_endpoints) {
+                        mark_excluded_request(
+                            state
+                                .sessions
+                                .get_mut(session_id)
+                                .ok_or(CoreError::UnknownSession)?,
+                            &payload.request_id,
+                        );
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let mut captured = CapturedNetworkWebSocketStart {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                        url: payload.url,
+                    };
+                    sanitize_captured_network_websocket_start(&mut captured);
+                    if !pairing_token.is_empty() {
+                        captured.url = captured.url.replace(&pairing_token, "[redacted]");
+                    }
+                    captured_network.push(CapturedNetworkEvent::WebSocketStart(captured));
+                }
+                Event::NetworkWebSocketOpen {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network
+                        || state.sessions.get(session_id).is_some_and(|session| {
+                            session.excluded_request_set.contains(&payload.request_id)
+                        })
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let captured = CapturedNetworkWebSocketOpen {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                    };
+                    captured_network.push(CapturedNetworkEvent::WebSocketOpen(captured));
+                }
+                Event::NetworkWebSocketEnd {
+                    id,
+                    timestamp,
+                    payload,
+                } => {
+                    if !preserve_network
+                        || take_excluded_request(
+                            state
+                                .sessions
+                                .get_mut(session_id)
+                                .ok_or(CoreError::UnknownSession)?,
+                            &payload.request_id,
+                        )
+                    {
+                        rejected += 1;
+                        continue;
+                    }
+                    accepted += 1;
+                    let device = &mut state.devices[device_index];
+                    device.events_received = device.events_received.saturating_add(1);
+                    device.last_activity_at_ms = now;
+                    let captured = CapturedNetworkWebSocketEnd {
+                        event_id: id,
+                        session_id: session_id.to_string(),
+                        timestamp_ms: timestamp,
+                        received_at_ms: now,
+                        request_id: payload.request_id,
+                        outcome: payload.outcome,
+                        close_code: payload.close_code,
+                    };
+                    captured_network.push(CapturedNetworkEvent::WebSocketEnd(captured));
                 }
                 Event::StateSnapshot {
                     id,
@@ -2389,6 +2495,154 @@ mod tests {
             .expect("still page");
         assert_eq!(still.rows.len(), 2);
     }
+    #[tokio::test]
+    async fn persists_websocket_lifecycle_redacts_credentials_and_honors_exclusions() {
+        use reactocrown_protocol::{
+            Event, NetworkWebSocketEndPayload, NetworkWebSocketOpenPayload,
+            NetworkWebSocketOutcome, NetworkWebSocketStartPayload,
+        };
+        use reactocrown_storage::{NetworkQuery, NetworkRequestState, StorageConfig};
+
+        let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
+        let core = Core::with_storage_and_ttl(Some(storage.clone()), Duration::from_secs(60));
+        core.set_excluded_endpoints(vec!["excluded.invalid".to_string()]);
+        let (session_id, _, _) = core
+            .register_session(metadata(), vec![Capability::Logs, Capability::Network])
+            .unwrap();
+        let token = core.pairing_info().token;
+
+        let outcome = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 1,
+                    dropped: 0,
+                    events: vec![
+                        Event::NetworkWebSocketStart {
+                            id: "evt-ws-start-1".to_string(),
+                            timestamp: 1_700_000_000_100,
+                            payload: NetworkWebSocketStartPayload {
+                                request_id: "ws-core-1".to_string(),
+                                url: format!(
+                                    "wss://user:pass@example.test/socket/{token}?token=secret-query#frag"
+                                ),
+                            },
+                        },
+                        Event::NetworkWebSocketOpen {
+                            id: "evt-ws-open-1".to_string(),
+                            timestamp: 1_700_000_000_140,
+                            payload: NetworkWebSocketOpenPayload {
+                                request_id: "ws-core-1".to_string(),
+                            },
+                        },
+                        Event::NetworkWebSocketEnd {
+                            id: "evt-ws-end-1".to_string(),
+                            timestamp: 1_700_000_000_400,
+                            payload: NetworkWebSocketEndPayload {
+                                request_id: "ws-core-1".to_string(),
+                                outcome: NetworkWebSocketOutcome::Closed,
+                                close_code: Some(1000),
+                            },
+                        },
+                        Event::NetworkWebSocketStart {
+                            id: "evt-ws-start-excluded".to_string(),
+                            timestamp: 1_700_000_000_500,
+                            payload: NetworkWebSocketStartPayload {
+                                request_id: "ws-excluded".to_string(),
+                                url: "wss://excluded.invalid/socket?token=hidden".to_string(),
+                            },
+                        },
+                        Event::NetworkWebSocketEnd {
+                            id: "evt-ws-end-excluded".to_string(),
+                            timestamp: 1_700_000_000_520,
+                            payload: NetworkWebSocketEndPayload {
+                                request_id: "ws-excluded".to_string(),
+                                outcome: NetworkWebSocketOutcome::Failed,
+                                close_code: None,
+                            },
+                        },
+                        Event::NetworkWebSocketStart {
+                            id: "evt-ws-start-2".to_string(),
+                            timestamp: 1_700_000_000_600,
+                            payload: NetworkWebSocketStartPayload {
+                                request_id: "ws-core-2".to_string(),
+                                url: "ws://127.0.0.1:7070/v1/ws".to_string(),
+                            },
+                        },
+                        Event::NetworkWebSocketOpen {
+                            id: "evt-ws-open-2".to_string(),
+                            timestamp: 1_700_000_000_620,
+                            payload: NetworkWebSocketOpenPayload {
+                                request_id: "ws-core-2".to_string(),
+                            },
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome.accepted, 5);
+        assert_eq!(outcome.rejected, 2);
+        storage.flush().await.expect("flush");
+
+        let page = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: session_id.clone(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("websocket page");
+        assert_eq!(page.rows.len(), 2);
+        let first = page
+            .rows
+            .iter()
+            .find(|row| row.request_id == "ws-core-1")
+            .expect("first websocket row");
+        assert_eq!(first.state, NetworkRequestState::Success);
+        assert_eq!(first.close_code, Some(1000));
+        let encoded = serde_json::to_string(&page).expect("serialize page");
+        assert!(!encoded.contains(&token));
+        assert!(!encoded.contains("secret-query"));
+        assert!(!encoded.contains("user:pass"));
+        assert!(encoded.contains("[redacted]"));
+        assert!(!page.rows.iter().any(|row| row.request_id == "ws-excluded"));
+
+        core.set_network_preservation(false);
+        storage.flush().await.expect("flush preservation");
+        let second = storage
+            .get_network_detail(&session_id, "ws-core-2")
+            .await
+            .expect("detail")
+            .expect("second websocket row");
+        assert_eq!(second.request.state, NetworkRequestState::Interrupted);
+        let skipped = core
+            .handle_batch(
+                &session_id,
+                EventBatchPayload {
+                    seq: 2,
+                    dropped: 0,
+                    events: vec![Event::NetworkWebSocketStart {
+                        id: "evt-ws-skipped".to_string(),
+                        timestamp: 1_700_000_000_700,
+                        payload: NetworkWebSocketStartPayload {
+                            request_id: "ws-skipped".to_string(),
+                            url: "ws://127.0.0.1:7070/v1/ws".to_string(),
+                        },
+                    }],
+                },
+            )
+            .unwrap();
+        assert_eq!(skipped.accepted, 0);
+        assert_eq!(skipped.rejected, 1);
+    }
+
     #[test]
     fn reconnect_keeps_identity_but_creates_a_new_session_scope() {
         let core = Core::new();

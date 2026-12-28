@@ -179,7 +179,7 @@ function makePage(rows: NetworkRow[], overrides: Partial<NetworkPageData> = {}):
     if (row.state === "failed" || (row.statusCode !== null && row.statusCode >= 400)) {
       failed += 1;
     }
-    if (row.state === "pending") {
+    if (row.state === "pending" || row.state === "open") {
       pending += 1;
     }
     if (row.durationMs !== null) {
@@ -587,6 +587,121 @@ describe("NetworkPage persisted capture", () => {
     });
     expect(screen.getByText(/0 pending/)).toBeInTheDocument();
     expect(within(rowsInTable()[0]!).getByText("200")).toBeInTheDocument();
+  });
+
+  it("shows WebSocket connections with lifecycle states, filters, detail and live updates", async () => {
+    const user = userEvent.setup();
+    const liveDevice = makeDevice();
+    const startedAt = Date.now() - 1500;
+    const openRow = makeRow(10, {
+      sessionId: "sess_live",
+      requestId: "ws-live-1",
+      transport: "websocket",
+      method: null,
+      url: "ws://127.0.0.1:7070/v1/ws",
+      state: "open",
+      statusCode: null,
+      statusText: null,
+      durationMs: null,
+      startedAtMs: startedAt,
+      completedAtMs: null,
+      requestSizeBytes: null,
+      responseSizeBytes: null,
+      hasRequestBody: false,
+      hasResponseBody: false,
+      openedAtMs: startedAt + 40,
+      closeCode: null,
+    });
+    const closedRow: NetworkRow = {
+      ...openRow,
+      state: "success",
+      durationMs: 320,
+      completedAtMs: startedAt + 320,
+      closeCode: 1000,
+    };
+    seedConnectionForTests({
+      mode: "desktop",
+      status: makeStatus({
+        devices: [liveDevice],
+        connectedDevices: 1,
+        totalEvents: 2,
+      }),
+    });
+    mocks.fetchLogSessions.mockResolvedValue([
+      makeSession({
+        sessionId: "sess_live",
+        networkCount: 0,
+        websocketCount: 1,
+        endedAtMs: null,
+        lastNetworkAtMs: Date.now(),
+      }),
+    ]);
+    let closed = false;
+    mocks.fetchNetworkPage.mockImplementation(async (query: NetworkQuery) => {
+      if (query.direction === "newer") {
+        return { ...makePage([], { sessionId: "sess_live" }), rows: [] };
+      }
+      if (query.transport === "websocket") {
+        return makePage([closed ? closedRow : openRow], { sessionId: "sess_live" });
+      }
+      return makePage([closed ? closedRow : openRow], { sessionId: "sess_live" });
+    });
+    mocks.fetchNetworkRows.mockImplementation(async () => (closed ? [closedRow] : [openRow]));
+    mocks.fetchNetworkDetail.mockImplementation(async () => ({
+      ...makeDetail(closed ? closedRow : openRow),
+      requestHeaders: null,
+      responseHeaders: null,
+      requestBody: null,
+      responseBody: null,
+    }));
+
+    renderNetworkPage();
+    expect(await screen.findByText("/v1/ws")).toBeInTheDocument();
+    expect(screen.getByText("Open")).toBeInTheDocument();
+    expect(screen.getByText("WebSocket")).toBeInTheDocument();
+    expect(screen.getByText(/Showing 1 of 1 request/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("combobox", { name: "Filter by request type" }));
+    await user.click(await screen.findByRole("option", { name: "WebSocket" }));
+    await waitFor(() => {
+      expect(mocks.fetchNetworkPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ transport: "websocket" }),
+      );
+    });
+
+    await user.click(screen.getByText("/v1/ws").closest("[data-request-id]")!);
+    const inspector = screen.getByRole("complementary", { name: "Request detail" });
+    await waitFor(() => {
+      expect(within(inspector).queryByText(/Loading request details/)).not.toBeInTheDocument();
+    });
+    expect(within(inspector).getAllByText("Connection URL").length).toBeGreaterThan(0);
+    expect(within(inspector).getAllByText("Time to open").length).toBeGreaterThan(0);
+    expect(within(inspector).getByText("40 ms")).toBeInTheDocument();
+    expect(within(inspector).queryByRole("tab", { name: "Headers" })).not.toBeInTheDocument();
+    expect(within(inspector).queryByRole("tab", { name: "Payload" })).not.toBeInTheDocument();
+    expect(within(inspector).queryByRole("tab", { name: "Response" })).not.toBeInTheDocument();
+    expect(within(inspector).getByRole("tab", { name: "Overview" })).toBeInTheDocument();
+    expect(within(inspector).getByRole("tab", { name: "Timing" })).toBeInTheDocument();
+    expect(within(inspector).queryByRole("button", { name: "Copy cURL" })).not.toBeInTheDocument();
+    expect(
+      within(inspector).queryByRole("button", { name: "Copy Response" }),
+    ).not.toBeInTheDocument();
+    expect(within(inspector).getByRole("button", { name: "Copy URL" })).toBeEnabled();
+    expect(within(inspector).getByRole("button", { name: "Export" })).toBeEnabled();
+
+    closed = true;
+    act(() => {
+      useConnectionStore.setState((state) => ({
+        liveNetworkRevision: state.liveNetworkRevision + 1,
+      }));
+    });
+    await waitFor(() => {
+      expect(mocks.fetchNetworkRows).toHaveBeenCalledWith("sess_live", ["ws-live-1"]);
+    });
+    await waitFor(() => {
+      expect(within(inspector).getAllByText("Closed").length).toBeGreaterThan(0);
+    });
+    expect(within(inspector).getByText("1000")).toBeInTheDocument();
   });
 
   it("shows honest empty, connected-empty and storage error states", async () => {

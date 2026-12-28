@@ -1,7 +1,8 @@
 # ReactoCrown protocol v1 and connection security
 
 Status: implemented in Sprint 02, extended additively for network lifecycle
-events in Sprint 04, Zustand state snapshots/diffs plus correlated state
+events in Sprint 04, WebSocket connection lifecycle events (server `0.2.0`),
+Zustand state snapshots/diffs plus correlated state
 edit/resync control messages in Sprint 06, storage provider metadata plus
 correlated storage list/get/mutation requests in Sprint 07, TanStack Query
 metadata plus correlated query resync/detail/action requests in Sprint 08, and
@@ -164,8 +165,8 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   `platform`, `deviceName`, `osVersion`, `runtimeVersion`. Accepted updates are
   merged into the server-side device snapshot.
 - `network.start`: `requestId` correlation ID, bounded `method`, bounded `url`
-  (≤65,536 chars), `transport` (`fetch|xhr`), optional bounded `requestHeaders`
-  (≤512 entries, value ≤65,536 chars, no CR/LF), optional
+  (≤65,536 chars), `transport` (`fetch|xhr|websocket`), optional bounded
+  `requestHeaders` (≤512 entries, value ≤65,536 chars, no CR/LF), optional
   `requestBody`/`requestBodyOmitted` and `requestSizeBytes`.
 - `network.complete`: `requestId`, HTTP `status` (100–599), optional
   `statusText`, `durationMs`, optional bounded `responseHeaders`,
@@ -173,6 +174,14 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
 - `network.failure`: `requestId`, optional `durationMs`, bounded
   `errorMessage` (≤512 chars) and optional `timedOut`.
 - `network.cancel`: `requestId`, optional `durationMs` and `reason`.
+- `network.websocket.start`: `requestId`, bounded sanitized `url`.
+- `network.websocket.open`: `requestId`.
+- `network.websocket.end`: `requestId`, `outcome` (`closed|failed`) and
+  optional `closeCode` (0–65,535). WebSocket events use the existing `network`
+  capability; message bodies, headers and close-reason text are excluded.
+  Desktop server `0.2.0` reports the minimum version whose storage/UI persists
+  these rows; the SDK installs its WebSocket hook only for that version or
+  newer, while HTTP capture remains compatible with earlier servers.
 - `state.snapshot`: `storeId`, `name` (1–64 printable single-line chars),
   `revision` (safe integer ≥1), bounded JSON `snapshot` (strings ≤4096 chars,
   arrays/objects ≤50 entries, depth ≤8), optional `editable` (default false),

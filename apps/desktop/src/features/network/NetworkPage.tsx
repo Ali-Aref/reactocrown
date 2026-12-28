@@ -69,6 +69,7 @@ function liveSessionSummary(
     endedAtMs: liveDevice.disconnectedAtMs,
     logCount: storedEntry?.logCount ?? 0,
     networkCount: storedEntry?.networkCount ?? 0,
+    websocketCount: storedEntry?.websocketCount ?? 0,
     droppedReported: liveDevice.droppedReported,
     lastLogAtMs: storedEntry?.lastLogAtMs ?? null,
     lastNetworkAtMs: storedEntry?.lastNetworkAtMs ?? liveDevice.lastActivityAtMs,
@@ -222,7 +223,9 @@ export function NetworkPage() {
   ];
 
   const canExportSession =
-    isStorage && selectedSession !== null && selectedSession.networkCount > 0;
+    isStorage &&
+    selectedSession !== null &&
+    (selectedSession.networkCount > 0 || (selectedSession.websocketCount ?? 0) > 0);
   const canClear = canExportSession;
 
   const handleSelectSession = (value: string) => {
@@ -574,6 +577,12 @@ export function NetworkPage() {
             title="Clear requests for this session?"
             description={`This permanently deletes ${selectedSession?.networkCount ?? 0} stored request${
               (selectedSession?.networkCount ?? 0) === 1 ? "" : "s"
+            }${
+              selectedSession?.websocketCount
+                ? ` and ${selectedSession.websocketCount} WebSocket connection${
+                    selectedSession.websocketCount === 1 ? "" : "s"
+                  }`
+                : ""
             } from ${
               selectedSession?.appName ?? selectedSession?.deviceName ?? "the selected session"
             } on this device. Logs, other sessions and any exported files are not affected.`}

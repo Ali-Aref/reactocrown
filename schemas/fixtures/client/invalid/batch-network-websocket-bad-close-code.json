@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-ws-bad-002",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-ws-bad-close",
+        "type": "network.websocket.end",
+        "timestamp": 1766544001200,
+        "payload": {
+          "requestId": "ws-001",
+          "outcome": "closed",
+          "closeCode": 70000
+        }
+      }
+    ]
+  }
+}

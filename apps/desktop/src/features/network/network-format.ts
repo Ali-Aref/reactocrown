@@ -44,7 +44,11 @@ export function formatNetworkSessionOptionLabel(session: LogSessionSummary): str
     : `${date.toLocaleString("en-US", { month: "short", day: "numeric" })} ${String(
         date.getHours(),
       ).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  return `${app} · ${stamp} · ${session.networkCount} requests`;
+  return `${app} · ${stamp} · ${session.networkCount} requests${
+    session.websocketCount && session.websocketCount > 0
+      ? ` · ${session.websocketCount} WebSocket`
+      : ""
+  }`;
 }
 
 export function formatNetworkTimestamp(ms: number): string {
@@ -73,12 +77,17 @@ export function formatNetworkDuration(ms: number | null): string {
 }
 
 export function formatNetworkStatus(row: NetworkRow): string {
+  if (row.transport === "websocket") {
+    return networkStateLabel(row.state, "websocket");
+  }
   if (row.statusCode !== null) {
     return String(row.statusCode);
   }
   switch (row.state) {
     case "pending":
       return "Pending";
+    case "open":
+      return "Open";
     case "failed":
       return "Failed";
     case "cancelled":
@@ -90,10 +99,31 @@ export function formatNetworkStatus(row: NetworkRow): string {
   }
 }
 
-export function networkStateLabel(state: NetworkRow["state"]): string {
+export function networkStateLabel(
+  state: NetworkRow["state"],
+  transport?: NetworkRow["transport"] | null,
+): string {
+  if (transport === "websocket") {
+    switch (state) {
+      case "pending":
+        return "Connecting";
+      case "open":
+        return "Open";
+      case "success":
+        return "Closed";
+      case "failed":
+        return "Failed";
+      case "cancelled":
+        return "Cancelled";
+      case "interrupted":
+        return "Interrupted";
+    }
+  }
   switch (state) {
     case "pending":
       return "Pending";
+    case "open":
+      return "Open";
     case "success":
       return "Completed";
     case "failed":
@@ -267,7 +297,7 @@ export function rowMatchesNetworkFilters(row: NetworkRow, filters: NetworkFilter
         case "5xx":
           return status !== null && status >= 500;
         case "pending":
-          return row.state === "pending";
+          return row.state === "pending" || row.state === "open";
         case "failed":
           return row.state === "failed" || (status !== null && status >= 400);
         case "cancelled":

@@ -6,8 +6,12 @@
  * writes request headers or bodies to disk.
  *
  * Usage: node tools/fixture-api/server.mjs [--port 7070]
+ *
+ * Also accepts loopback WebSocket upgrades at `ws://127.0.0.1:7070/v1/ws` for
+ * manual WebSocket lifecycle testing (one synthetic message, echoes close).
  */
 
+import crypto from "node:crypto";
 import http from "node:http";
 
 const HOST = "127.0.0.1";
@@ -307,9 +311,124 @@ const server = http.createServer((req, res) => {
   });
 });
 
+function sendWebSocketFrame(socket, opcode, payload = Buffer.alloc(0)) {
+  const length = payload.length;
+  let header;
+  if (length < 126) {
+    header = Buffer.from([0x80 | opcode, length]);
+  } else if (length < 65_536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(length), 2);
+  }
+  socket.write(Buffer.concat([header, payload]));
+}
+
+function readWebSocketFrame(buffer) {
+  if (buffer.length < 2) {
+    return null;
+  }
+  const opcode = buffer[0] & 0x0f;
+  const masked = (buffer[1] & 0x80) !== 0;
+  let length = buffer[1] & 0x7f;
+  let offset = 2;
+  if (length === 126) {
+    if (buffer.length < 4) {
+      return null;
+    }
+    length = buffer.readUInt16BE(2);
+    offset = 4;
+  } else if (length === 127) {
+    if (buffer.length < 10) {
+      return null;
+    }
+    const bigLength = buffer.readBigUInt64BE(2);
+    if (bigLength > 65_536n) {
+      return { opcode, payload: Buffer.alloc(0), rest: Buffer.alloc(0), tooLarge: true };
+    }
+    length = Number(bigLength);
+    offset = 10;
+  }
+  const maskLength = masked ? 4 : 0;
+  if (buffer.length < offset + maskLength + length) {
+    return null;
+  }
+  const mask = masked ? buffer.subarray(offset, offset + 4) : null;
+  offset += maskLength;
+  const payload = Buffer.from(buffer.subarray(offset, offset + length));
+  if (mask) {
+    for (let index = 0; index < payload.length; index += 1) {
+      payload[index] ^= mask[index % 4];
+    }
+  }
+  return {
+    opcode,
+    payload,
+    rest: buffer.subarray(offset + length),
+    tooLarge: false,
+  };
+}
+
+server.on("upgrade", (req, socket) => {
+  const url = new URL(req.url ?? "/", `http://${HOST}`);
+  const key = req.headers["sec-websocket-key"];
+  if (url.pathname !== "/v1/ws" || typeof key !== "string") {
+    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const accept = crypto
+    .createHash("sha1")
+    .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+    .digest("base64");
+  socket.write(
+    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  process.stdout.write(`[fixture-api] WS ${url.pathname} -> open\n`);
+  sendWebSocketFrame(
+    socket,
+    0x1,
+    Buffer.from(JSON.stringify({ synthetic: true, message: "Fixture WebSocket connected." })),
+  );
+  let pending = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    pending = Buffer.concat([pending, chunk]);
+    while (pending.length > 0) {
+      const frame = readWebSocketFrame(pending);
+      if (!frame) {
+        break;
+      }
+      pending = frame.rest;
+      if (frame.tooLarge) {
+        socket.destroy();
+        return;
+      }
+      if (frame.opcode === 0x8) {
+        sendWebSocketFrame(socket, 0x8, frame.payload);
+        process.stdout.write(`[fixture-api] WS ${url.pathname} -> closed\n`);
+        socket.end();
+        return;
+      }
+      if (frame.opcode === 0x9) {
+        sendWebSocketFrame(socket, 0xa, frame.payload);
+      }
+    }
+  });
+  socket.on("error", () => socket.destroy());
+  socket.on("close", () => {
+    process.stdout.write(`[fixture-api] WS ${url.pathname} -> closed\n`);
+  });
+});
+
 server.listen(port, HOST, () => {
   process.stdout.write(
-    `ReactoCrown fixture API listening on http://${HOST}:${port} (loopback, synthetic data only)\n`,
+    `ReactoCrown fixture API listening on http://${HOST}:${port} (loopback, synthetic data only; WebSocket ws://${HOST}:${port}/v1/ws)\n`,
   );
 });
 

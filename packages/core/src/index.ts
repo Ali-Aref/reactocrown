@@ -2,12 +2,17 @@ export { createReactoCrown, ReactoCrownError } from "./client";
 export { WebSocketTransport, defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
 export { safeSerialize, truncateChars, charLength, type SafeSerializeOptions } from "./serialize";
 export {
+  getUninstrumentedWebSocketConstructor,
   normalizeNetworkCaptureConfig,
   registerNetworkCapture,
+  registerWebSocketCapture,
   resetNetworkCaptureForTests,
+  supportsWebSocketCapture,
   type NetworkCaptureSink,
   type RegisterNetworkCaptureOptions,
+  type RegisterWebSocketCaptureOptions,
   type ResolvedNetworkCaptureConfig,
+  type WebSocketCaptureSink,
 } from "./network";
 export {
   CONSOLE_METHODS,

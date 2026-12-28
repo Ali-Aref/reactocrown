@@ -1,3 +1,4 @@
+import { getUninstrumentedWebSocketConstructor } from "./network";
 import type { Transport, TransportCloseEvent, TransportFactory } from "./types";
 
 interface WebSocketLike {
@@ -33,7 +34,7 @@ export class WebSocketTransport implements Transport {
   }
 
   connect(): void {
-    const Constructor = (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
+    const Constructor = getUninstrumentedWebSocketConstructor<WebSocketConstructor>();
     if (!Constructor) {
       throw new Error("WebSocket is not available in this runtime.");
     }

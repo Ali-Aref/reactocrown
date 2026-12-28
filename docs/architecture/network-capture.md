@@ -1,6 +1,8 @@
 # Network capture and Network Requests inspector (Sprint 04)
 
-Status: implemented in Sprint 04. Covers network lifecycle events in
+Status: implemented in Sprint 04; extended with additive WebSocket
+connection lifecycle capture (see [sprint report](../sprints/websocket-connections.md)).
+Covers network lifecycle events in
 `schemas/v1/`, `@reactocrown/protocol`, `crates/protocol`, `@reactocrown/core`,
 network persistence in `crates/storage`, ingestion in `crates/core`, Tauri
 commands in `apps/desktop/src-tauri/src/server_manager.rs`, the React inspector
@@ -10,11 +12,13 @@ in `tools/fixture-api/server.mjs`.
 ## End-to-end flow
 
 ```text
-App uses global fetch / XMLHttpRequest (including Axios' XHR adapter)
+App uses global fetch / XMLHttpRequest (including Axios' XHR adapter), or
+opts into global WebSocket lifecycle capture
   -> opt-in reversible SDK wrappers (packages/core/src/network.ts)
        ├─ bounds URL/headers/bodies/errors before queueing
-       ├─ emits network.start, network.complete / network.failure / network.cancel
-       └─ preserves original promise, Response, errors, aborts and XHR behavior
+       ├─ emits network.start / complete / failure / cancel
+       ├─ emits network.websocket.start / open / end for opted-in sockets
+       └─ preserves original promise, Response, errors, aborts and app handlers
   -> @reactocrown/core bounded queue/batching (same queue as logs)
   -> crates/server authenticated v1 WebSocket batch
   -> crates/core normalizes events and applies pairing-credential bounding
@@ -26,13 +30,14 @@ App uses global fetch / XMLHttpRequest (including Axios' XHR adapter)
 
 ## Wire events (v1, additive)
 
-`common.schema.json` adds four event types inside `event.batch`. Every event
+`common.schema.json` adds four HTTP event types and three additive WebSocket
+lifecycle event types inside `event.batch`. Every event
 still carries envelope `id`, `type`, `timestamp` and bounded `payload`, is
 validated by both languages and must serialize to at most 32 MiB.
 
 - `network.start`: `requestId` (correlation ID matching protocol `id`),
   `method` (`GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`), `url` (1–65,536 chars,
-  already bounded), `transport` (`fetch|xhr`), optional `requestHeaders`
+  already bounded), `transport` (`fetch|xhr|websocket`), optional `requestHeaders`
   (≤512 entries, value ≤65,536 chars, no CR/LF), optional `requestBody`
   (`{value, bytes?, truncated?}`), optional `requestBodyOmitted`
   (`capture_disabled|empty|too_large|streaming|unsupported|read_error`),
@@ -46,6 +51,13 @@ validated by both languages and must serialize to at most 32 MiB.
 - `network.failure`: `requestId`, optional `durationMs`, required bounded
   `errorMessage` (1–512 chars), optional `timedOut`.
 - `network.cancel`: `requestId`, optional `durationMs`, optional `reason`.
+- `network.websocket.start`: `requestId`, bounded `url` with scheme, host, port
+  and path only (user info, query and fragment are stripped by the SDK and
+  re-sanitized at ingestion/import).
+- `network.websocket.open`: `requestId`.
+- `network.websocket.end`: `requestId`, `outcome` (`closed|failed`) and optional
+  `closeCode` (0–65,535). Close-reason text and message/frame bodies are never
+  captured.
 
 The SDK always adds the `"network"` handshake capability when network capture
 is enabled. The server-side welcome capability list remains `["logs"]` in v1;
@@ -56,7 +68,8 @@ No Reactotron message, field or compatibility mode exists.
 
 - Opt-in config: `networkCapture?: boolean | NetworkCaptureConfig` (off by
   default; disabled SDK mode installs nothing and creates no wrappers/timers).
-  Object fields: `enabled`, `fetch`, `xhr`, `captureRequestBodies`,
+  Object fields: `enabled`, `fetch`, `xhr`, `websocket` (off by default even
+  when `networkCapture: true`), `captureRequestBodies`,
   `captureResponseBodies`, `maxRequestBodyBytes`, `maxResponseBodyBytes`,
   `maxUrlChars`, `maxHeaders`, `maxHeaderValueChars`.
 - Defaults: request and response body capture are on (explicitly disable with
@@ -67,12 +80,29 @@ No Reactotron message, field or compatibility mode exists.
   that exceed protocol limits or an explicitly smaller SDK cap are omitted
   with `too_large`; response metadata is kept when it fits. Previously
   truncated rows remain partial and must be recaptured.
-- Shared hook: one global wrapper set under
+- Shared hook: one global fetch/XHR wrapper set under
   `Symbol.for("reactocrown.networkHook.v1")`, reference-counted across clients
   and Fast Refresh. Install happens on `connect()` alongside opt-in console
   capture; disconnect, terminal rejection/error or last listener restores the
   original `fetch` and `XMLHttpRequest.prototype` methods. Disabled mode is
   inert.
+- WebSocket hook: a separate shared hook under
+  `Symbol.for("reactocrown.websocketHook.v1")` wraps the global `WebSocket`
+  constructor only after a compatible welcome (reported server version ≥
+  `0.2.0`), only while at least one opted-in client is connected and only when
+  `websocket: true`. The wrapper preserves constructor arguments (including
+  React Native options), prototype/`instanceof`, static constants, subclassing
+  and synchronous exceptions; it observes `open`/`error`/`close` with event
+  listeners, does not touch `send()` or messages, and restores on last teardown
+  or connection loss. The debugger transport always constructs through the
+  uninstrumented constructor. `error` alone does not finalize a connection; the
+  following `close` records failed/closed outcome, abnormal closures and
+  failures to open as failed. Excluded endpoints are dropped before capture;
+  URLs are stripped of user info, query and fragment before queueing.
+- Fetch/XHR instrumentation stays compatible with older desktops: a client with
+  `websocket: true` connected to a pre-`0.2.0` desktop captures HTTP only and
+  installs no WebSocket wrapper. An older SDK pairs with the updated desktop
+  without emitting WebSocket events.
 - `fetch` wrapper calls the original fetch with the app's arguments and returns
   the exact original promise. It observes settlement with `then` without
   replacing/altering the response. Request method/URL/headers/body are inspected
@@ -113,7 +143,13 @@ No Reactotron message, field or compatibility mode exists.
 - Coverage limits: native networking modules, Axios through non-XHR custom
   adapters or native transports not backed by global fetch/XHR, binaries,
   streams that yield no data before the read timeout, and requests made before
-  connect/after disconnect are not captured in full. No automatic replay exists.
+  connect/after disconnect are not captured in full. WebSocket capture covers
+  lifecycle metadata for connections created through JavaScript `WebSocket`
+  only; raw sockets/native-only transports and Socket.IO event decoding are not
+  captured, and Socket.IO HTTP polling still appears as fetch/XHR when used.
+  Sockets existing before connect or reconnecting during a desktop disconnect
+  are not retroactively captured; pending/open rows are marked interrupted. No
+  automatic replay exists.
 
 ## Local fixture HTTP API (`pnpm dev:fixtures`)
 
@@ -136,16 +172,22 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 | `GET /v1/timeout?ms=N`  | delayed `200` for client cancellation/timeout (default 10000 ms)            |
 | `GET /v1/large?kb=N`    | `200` JSON payload of N KiB (default 600, clamp 1–2048) with Content-Length |
 | `GET /v1/stream`        | `200` chunked `text/event-stream` synthetic stream                          |
+| `WS /v1/ws`             | Loopback WebSocket upgrade; sends one synthetic message and echoes close    |
 | other paths             | `404` JSON error                                                            |
 
-## SQLite persistence (migration 2 in `crates/storage`)
+## SQLite persistence (migrations 2 and 11 in `crates/storage`)
 
 - Migration 2 adds `sessions.network_count`, `sessions.last_network_at_ms` and
-  two tables; existing v1 log databases upgrade in place (tested):
+  two tables; migration 11 adds nullable `network_requests.opened_at_ms` and
+  `close_code`; existing v1+ databases upgrade in place (tested):
   - `network_requests`: metadata keyed by `UNIQUE(session_id, request_id)` and
     autoincrement `id`, transport/method/url/state/status/timing totals/sizes/
     error message/body flags and omitted reasons. State is
-    `pending|success|failed|cancelled|interrupted`. Indexes:
+    `pending|open|success|failed|cancelled|interrupted`. WebSocket rows use
+    `transport = websocket`, `method`/`status_code` null, `pending` while
+    connecting, `open` while connected, `success` for a normal close, and
+    `failed` for connection/open failure or abnormal closure; `opened_at_ms`
+    and optional `close_code` carry lifecycle metadata. Indexes:
     `(session_id, id)`, `(session_id, started_at_ms DESC, id DESC)`,
     `(session_id, state)`.
   - `network_details`: headers JSON, request/response body JSON and timing JSON
@@ -156,11 +198,22 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   completion/failure/cancel update only pending rows (duplicate terminal events
   are ignored idempotently). A completion/failure/cancel that arrives before
   its start creates a metadata row with nullable method/transport and empty URL,
-  which the later start fills in without resetting the terminal state. On
-  session end, pending rows are marked `interrupted`; on database open after an
-  unclean shutdown, any still-pending rows are marked interrupted. Completed
-  requests with HTTP ≥400 remain state `success` with their status code; UI
-  and filters treat state `failed/interrupted` or status ≥400 as failed.
+  which the later start fills in without resetting the terminal state.
+  `network.websocket.start` inserts a pending WebSocket row (duplicate starts do
+  not reset it); open/end update only an existing row in the same session and
+  ignore duplicate/stale transitions, so late updates never recreate cleared or
+  evicted rows. On session end, pending/open rows are marked `interrupted`; on
+  database open after an unclean shutdown, any still-pending/open rows are
+  marked interrupted. Turning **Preserve** off marks live WebSocket rows
+  interrupted because later transitions are rejected. Failed or interrupted
+  WebSocket rows are treated as failed by UI/filters; closed rows keep state
+  `success` with no HTTP status.
+- `sessions.network_count` continues to count HTTP request rows; additive
+  `websocket_count` in session summaries (derived subquery) tracks WebSocket
+  rows separately. Overview HTTP request counts, status distribution, request
+  activity and average duration/transferred aggregates exclude WebSocket rows,
+  and Network Requests averages/transfers remain HTTP-only; the Network table's
+  totals include both request and connection rows.
 - Retention defaults: 50,000 requests per session, 100,000 total, same
   14-day/age session retention, export cap 20,000 requests. Per-session and
   global overflow evict oldest rows and update session counts. `clear_session_network`
@@ -168,11 +221,11 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   intact.
 - Second-pass bounding bounds before write: URL capped 65,536 chars;
   headers max 512 entries with values up to 65,536 chars; body JSON above 64 MiB
-  after bounding is omitted; status/error/cancel text bounded. When **raw value capture** is off,
-  built-in and desktop-configured rules also bound URL query/secret patterns,
-  sensitive header values, body keys recursively and text; when on (default)
-  raw bounded values are stored. Pairing-credential literal bounding and
-  excluded endpoints apply in both modes.
+  after bounding is omitted; status/error/cancel text bounded. WebSocket
+  endpoints are re-sanitized to strip user info, query and fragment (and the
+  pairing credential is redacted at core ingestion). Other captured values are
+  stored raw within bounds; excluded endpoints apply at ingestion. Exports
+  re-bound and re-sanitize network details.
 - Exports: `reactocrown.network.v1` session document and
   `reactocrown.network-request.v1` single request document written under
   `app-data/exports/` (mode `0600`, atomic temp+rename) with all values
@@ -205,9 +258,12 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   fixture) and bounded session Export. Storage error banner mirrors Logs.
 - Collapsible summary strip: total/failed/pending/average response/transferred,
   plus "N new" jump badge for live rows that arrived while not at the bottom.
-- Toolbar: search with `Ctrl/Cmd+F`, method/status/type selects, Pause/Resume
-  live view (capture continues), Clear requests (confirmed dialog, selected
-  session only), Preserve switch, column visibility menu.
+- Toolbar: search with `Ctrl/Cmd+F`, method/status/type selects (including
+  WebSocket), Pause/Resume live view (capture continues), Clear requests
+  (confirmed dialog, selected session only), Preserve switch, column visibility
+  menu. WebSocket rows show a dash for HTTP method, display
+  Connecting/Open/Closed/Failed/Interrupted in the Status column and update
+  pending/open rows in place during live sync.
 - Virtualized request table (TanStack Virtual, 32 px rows): Method, Endpoint,
   Status, Type, Duration, Size, Time; sortable headers (server-side keyset
   ordering for every column), resizable columns (pointer + keyboard with
@@ -230,7 +286,10 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   the active match into view. Footer Copy
   URL, Copy Response (captured response body), Copy cURL (captured request
   headers including authentication unless bounded as `captured value`, body
-  truncated note) and Export selected request. No replay action.
+  truncated note) and Export selected request. No replay action. WebSocket rows
+  show Overview and Timing with URL, observed timestamps, time to open,
+  connection lifetime and close code when reported; HTTP headers/payload/
+  response tabs, Copy Response and Copy cURL are omitted.
 - Honest states: no connected session, connected with no requests, no stored
   requests, no filter matches, storage unavailable, historical read-only,
   demo fixture (labeled, not exportable/clearable/preservable), preservation
@@ -252,19 +311,30 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   `packages/react-native/test/network.test.ts` (XHR success/abort/timeout,
   fetch-over-XHR single capture, real Axios XHR adapter exactly once).
 - Integration: real TS SDK network lifecycle batch over loopback WebSocket to
-  the Rust server harness.
+  the Rust server harness, including a real WebSocket open/close through the
+  fixture API.
+- WebSocket lifecycle: core/storage lifecycle correlation, endpoint
+  sanitization/pairing redaction, exclusions, preservation interruption, open
+  archive import conversion, SQLite migration 11, SDK opt-in/version gating and
+  constructor/event edge cases, and desktop WebSocket filter/table/detail/live
+  refresh coverage.
 - UI: `NetworkPage.test.tsx` (demo summary/table/detail/tabs/filters/sort/
   resize/visibility/cURL/dock/Escape), `network-format.test.ts` (cURL header
   inclusion/bounding) and `NetworkPage.storage.test.tsx` (lazy detail, bounded
   cURL, exports, confirmed clear, filters/sort, live newer pages, pause/resume,
   preservation switch, empty/error states).
 
-Known limits: only JavaScript fetch/XHR traffic is visible; native modules,
-streams, binary bodies and custom transports are not captured; detailed timing
-phases are not available from fetch/XHR instrumentation; responses with unknown
+Known limits: only JavaScript fetch/XHR traffic and JavaScript `WebSocket`
+connection lifecycle are visible; native modules, streams, binary bodies,
+custom transports, raw/native WebSockets and WebSocket message/frame bodies are
+not captured; detailed timing phases are not available from fetch/XHR
+instrumentation; responses with unknown
 length and no stream reader may time out; bodies over protocol limits or
 an explicit SDK cap are omitted as `too_large` rather than truncated;
 protocol events are capped at 32 MiB and stored body JSON at 64 MiB;
 retention/limits are engine defaults until Settings in Sprint 12; physical
 Android verification of the Sprint 04 Network lab and native window
 screenshots must be completed manually by the owner in the test environment.
+WebSocket lifecycle capture requires desktop server version `0.2.0` or newer
+and the opt-in `networkCapture.websocket: true` setting; Socket.IO events are
+not decoded and only its WebSocket connection lifecycle is visible.

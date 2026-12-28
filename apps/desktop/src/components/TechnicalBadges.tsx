@@ -126,37 +126,58 @@ export function MethodBadge({ method, className }: { method: string; className?:
 export function RequestStatusBadge({
   status,
   state,
+  transport = null,
   variant = "plain",
   className,
 }: {
   status: number | null;
   state: RequestState;
+  transport?: string | null;
   variant?: "plain" | "pill";
   className?: string;
 }) {
+  const isWebSocket = transport === "websocket";
   const isPending = state === "pending";
+  const isOpen = state === "open";
   const isFailed = state === "failed";
   const isInterrupted = state === "interrupted";
   const isCancelled =
-    state === "cancelled" || (status === null && !isPending && !isFailed && !isInterrupted);
+    !isWebSocket &&
+    (state === "cancelled" || (status === null && !isPending && !isFailed && !isInterrupted));
   const tone: StatusTone = isPending
     ? "muted"
-    : isFailed
-      ? "error"
-      : isInterrupted
-        ? "warning"
-        : isCancelled || status === null
-          ? "muted"
-          : httpStatusTone(status);
-  const label = isPending
-    ? "Pending"
-    : isFailed
-      ? "Failed"
-      : isInterrupted
-        ? "Interrupted"
-        : isCancelled
-          ? "Cancelled"
-          : String(status ?? "—");
+    : isOpen
+      ? "success"
+      : isFailed
+        ? "error"
+        : isInterrupted
+          ? "warning"
+          : isWebSocket
+            ? "muted"
+            : isCancelled || status === null
+              ? "muted"
+              : httpStatusTone(status);
+  const label = isWebSocket
+    ? isPending
+      ? "Connecting"
+      : isOpen
+        ? "Open"
+        : isFailed
+          ? "Failed"
+          : isInterrupted
+            ? "Interrupted"
+            : state === "cancelled"
+              ? "Cancelled"
+              : "Closed"
+    : isPending
+      ? "Pending"
+      : isFailed
+        ? "Failed"
+        : isInterrupted
+          ? "Interrupted"
+          : isCancelled
+            ? "Cancelled"
+            : String(status ?? "—");
 
   if (variant === "pill") {
     return (

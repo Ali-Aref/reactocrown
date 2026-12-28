@@ -13,6 +13,9 @@ import {
   type NetworkFailurePayload,
   type NetworkStartPayload,
   type NetworkTransport,
+  type NetworkWebSocketEndPayload,
+  type NetworkWebSocketOpenPayload,
+  type NetworkWebSocketStartPayload,
 } from "@reactocrown/protocol";
 import { safeSerialize, truncateChars } from "./serialize";
 import type { NetworkCaptureConfig } from "./types";
@@ -40,6 +43,7 @@ const STREAMING_BODY_READ_TIMEOUT_MS = 1_500;
 export interface ResolvedNetworkCaptureConfig {
   fetch: boolean;
   xhr: boolean;
+  websocket: boolean;
   captureRequestBodies: boolean;
   captureResponseBodies: boolean;
   maxRequestBodyBytes: number;
@@ -56,6 +60,13 @@ export interface NetworkCaptureSink {
   emitComplete(payload: NetworkCompletePayload): void;
   emitFailure(payload: NetworkFailurePayload): void;
   emitCancel(payload: NetworkCancelPayload): void;
+}
+
+export interface WebSocketCaptureSink {
+  nextConnectionId(): string;
+  emitWebSocketStart(payload: NetworkWebSocketStartPayload): void;
+  emitWebSocketOpen(payload: NetworkWebSocketOpenPayload): void;
+  emitWebSocketEnd(payload: NetworkWebSocketEndPayload): void;
 }
 
 interface ActiveListener {
@@ -102,6 +113,7 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
   const defaults: ResolvedNetworkCaptureConfig = {
     fetch: true,
     xhr: true,
+    websocket: false,
     captureRequestBodies: true,
     captureResponseBodies: true,
     maxRequestBodyBytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
@@ -134,6 +146,7 @@ export function normalizeNetworkCaptureConfig(option: boolean | NetworkCaptureCo
     config: {
       fetch: requested.fetch ?? true,
       xhr: requested.xhr ?? true,
+      websocket: requested.websocket ?? false,
       captureRequestBodies: requested.captureRequestBodies ?? true,
       captureResponseBodies: requested.captureResponseBodies ?? true,
       maxRequestBodyBytes: clampInteger(
@@ -1651,10 +1664,356 @@ export function registerNetworkCapture(options: RegisterNetworkCaptureOptions): 
   };
 }
 
+const WEB_SOCKET_HOOK_KEY = Symbol.for("reactocrown.websocketHook.v1");
+
+interface WebSocketInstanceLike {
+  addEventListener?(type: string, listener: (event: unknown) => void): void;
+  removeEventListener?(type: string, listener: (event: unknown) => void): void;
+}
+
+type WebSocketConstructorLike = new (url: unknown, ...rest: unknown[]) => WebSocketInstanceLike;
+
+interface ActiveWebSocketListener {
+  config: ResolvedNetworkCaptureConfig;
+  sink: WebSocketCaptureSink;
+}
+
+interface WebSocketEntry {
+  listener: ActiveWebSocketListener;
+  requestId: string;
+  opened: boolean;
+  ended: boolean;
+  sawError: boolean;
+}
+
+interface WebSocketConnection {
+  entries: WebSocketEntry[];
+  cleanup: () => void;
+}
+
+interface WebSocketHookState {
+  installed: boolean;
+  listeners: Set<ActiveWebSocketListener>;
+  connections: Set<WebSocketConnection>;
+  original: WebSocketConstructorLike | null;
+  wrapped: WebSocketConstructorLike | null;
+}
+
+function websocketHookState(): WebSocketHookState {
+  const target = globalRecord();
+  const existing = target[WEB_SOCKET_HOOK_KEY] as WebSocketHookState | undefined;
+  if (existing) {
+    if (!(existing.listeners instanceof Set)) {
+      existing.listeners = new Set();
+    }
+    if (!(existing.connections instanceof Set)) {
+      existing.connections = new Set();
+    }
+    return existing;
+  }
+  const state: WebSocketHookState = {
+    installed: false,
+    listeners: new Set(),
+    connections: new Set(),
+    original: null,
+    wrapped: null,
+  };
+  Object.defineProperty(target, WEB_SOCKET_HOOK_KEY, {
+    value: state,
+    configurable: true,
+    enumerable: false,
+    writable: false,
+  });
+  return state;
+}
+
+/** Keeps scheme, host, port and path while dropping user info, query and fragment. */
+function sanitizeWebSocketEndpoint(rawUrl: string, maxChars: number): string {
+  let cleaned = toSingleLine(rawUrl);
+  const queryIndex = cleaned.search(/[?#]/);
+  if (queryIndex >= 0) {
+    cleaned = cleaned.slice(0, queryIndex);
+  }
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)(.*)$/.exec(cleaned);
+  if (schemeMatch) {
+    const prefix = schemeMatch[1] ?? "";
+    const rest = schemeMatch[2] ?? "";
+    const slashIndex = rest.indexOf("/");
+    const authority = slashIndex >= 0 ? rest.slice(0, slashIndex) : rest;
+    const path = slashIndex >= 0 ? rest.slice(slashIndex) : "";
+    const atIndex = authority.lastIndexOf("@");
+    const safeAuthority = atIndex >= 0 ? authority.slice(atIndex + 1) : authority;
+    cleaned = `${prefix}${safeAuthority}${path}`;
+  }
+  const bounded = truncateChars(cleaned.trim(), maxChars);
+  return bounded.length > 0 ? bounded : "(invalid URL)";
+}
+
+/** True once the desktop reports the minimum version that persists WebSocket rows. */
+export function supportsWebSocketCapture(serverVersion: string): boolean {
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(serverVersion.trim());
+  if (!match) {
+    return false;
+  }
+  const major = Number.parseInt(match[1] ?? "0", 10);
+  const minor = Number.parseInt(match[2] ?? "0", 10);
+  return major > 0 || (major === 0 && minor >= 2);
+}
+
+/** Returns the runtime WebSocket constructor without reacting to our own wrapper. */
+export function getUninstrumentedWebSocketConstructor<T = unknown>(): T | undefined {
+  const current = (globalThis as { WebSocket?: unknown }).WebSocket;
+  const state = globalRecord()[WEB_SOCKET_HOOK_KEY] as WebSocketHookState | undefined;
+  const original = state?.wrapped && current === state.wrapped ? state.original : current;
+  return original as T | undefined;
+}
+
+function emitWebSocketStart(
+  listener: ActiveWebSocketListener,
+  payload: NetworkWebSocketStartPayload,
+): void {
+  try {
+    listener.sink.emitWebSocketStart(payload);
+  } catch {
+    // Instrumentation errors must never affect the application socket.
+  }
+}
+
+function emitWebSocketOpen(
+  listener: ActiveWebSocketListener,
+  payload: NetworkWebSocketOpenPayload,
+): void {
+  try {
+    listener.sink.emitWebSocketOpen(payload);
+  } catch {
+    // Instrumentation errors must never affect the application socket.
+  }
+}
+
+function emitWebSocketEnd(
+  listener: ActiveWebSocketListener,
+  payload: NetworkWebSocketEndPayload,
+): void {
+  try {
+    listener.sink.emitWebSocketEnd(payload);
+  } catch {
+    // Instrumentation errors must never affect the application socket.
+  }
+}
+
+function observeWebSocket(
+  state: WebSocketHookState,
+  instance: WebSocketInstanceLike,
+  entries: WebSocketEntry[],
+): void {
+  const connection: WebSocketConnection = {
+    entries,
+    cleanup: () => undefined,
+  };
+  const onOpen = () => {
+    for (const entry of connection.entries) {
+      if (!entry.ended && !entry.opened) {
+        entry.opened = true;
+        emitWebSocketOpen(entry.listener, { requestId: entry.requestId });
+      }
+    }
+  };
+  const onError = () => {
+    for (const entry of connection.entries) {
+      entry.sawError = true;
+    }
+  };
+  const cleanup = () => {
+    try {
+      instance.removeEventListener?.("open", onOpen);
+      instance.removeEventListener?.("error", onError);
+      instance.removeEventListener?.("close", onClose);
+    } catch {
+      // Ignore listener cleanup failures.
+    }
+    state.connections.delete(connection);
+    connection.entries = [];
+  };
+  const onClose = (event: unknown) => {
+    const record =
+      event && typeof event === "object" ? (event as { code?: unknown; wasClean?: unknown }) : {};
+    const closeCode =
+      typeof record.code === "number" &&
+      Number.isInteger(record.code) &&
+      record.code >= 0 &&
+      record.code <= 65_535
+        ? record.code
+        : undefined;
+    const wasClean = record.wasClean === true;
+    for (const entry of connection.entries) {
+      if (entry.ended) {
+        continue;
+      }
+      entry.ended = true;
+      const normal = entry.opened && (wasClean || closeCode === 1000 || closeCode === 1001);
+      emitWebSocketEnd(entry.listener, {
+        requestId: entry.requestId,
+        outcome: normal ? "closed" : "failed",
+        ...(closeCode !== undefined ? { closeCode } : {}),
+      });
+    }
+    cleanup();
+  };
+
+  try {
+    instance.addEventListener?.("open", onOpen);
+    instance.addEventListener?.("error", onError);
+    instance.addEventListener?.("close", onClose);
+  } catch {
+    // Some runtimes may reject event listener registration; the app still works.
+  }
+  connection.cleanup = cleanup;
+  state.connections.add(connection);
+}
+
+function installWebSocketWrapper(state: WebSocketHookState): void {
+  const Constructor = (globalThis as { WebSocket?: unknown }).WebSocket;
+  if (typeof Constructor !== "function") {
+    return;
+  }
+  const original = Constructor as WebSocketConstructorLike;
+  state.original = original;
+  const wrapped = new Proxy(original, {
+    construct(target, args, newTarget) {
+      const rawUrl = safeUrlString(args[0]);
+      const activeEntries: Array<{
+        listener: ActiveWebSocketListener;
+        requestId: string;
+      }> = [];
+      if (rawUrl !== null) {
+        for (const listener of Array.from(state.listeners)) {
+          if (
+            !listener.config.websocket ||
+            isEndpointExcluded(rawUrl, listener.config.excludedEndpoints)
+          ) {
+            continue;
+          }
+          activeEntries.push({ listener, requestId: listener.sink.nextConnectionId() });
+        }
+      }
+      for (const { listener, requestId } of activeEntries) {
+        emitWebSocketStart(listener, {
+          requestId,
+          url: sanitizeWebSocketEndpoint(rawUrl ?? "", listener.config.maxUrlChars),
+        });
+      }
+      let instance: WebSocketInstanceLike;
+      try {
+        instance = Reflect.construct(
+          target as unknown as WebSocketConstructorLike,
+          args,
+          newTarget === wrapped ? target : newTarget,
+        ) as WebSocketInstanceLike;
+      } catch (error) {
+        for (const { listener, requestId } of activeEntries) {
+          emitWebSocketEnd(listener, { requestId, outcome: "failed" });
+        }
+        throw error;
+      }
+      if (activeEntries.length > 0) {
+        observeWebSocket(
+          state,
+          instance,
+          activeEntries.map(({ listener, requestId }) => ({
+            listener,
+            requestId,
+            opened: false,
+            ended: false,
+            sawError: false,
+          })),
+        );
+      }
+      return instance;
+    },
+  }) as WebSocketConstructorLike;
+  try {
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: wrapped,
+    });
+    state.wrapped = wrapped;
+    state.installed = true;
+  } catch {
+    state.original = null;
+    state.wrapped = null;
+    state.installed = false;
+  }
+}
+
+function uninstallWebSocketWrapperIfIdle(state: WebSocketHookState): void {
+  if (state.listeners.size > 0) {
+    return;
+  }
+  if (state.wrapped) {
+    try {
+      if ((globalThis as { WebSocket?: unknown }).WebSocket === state.wrapped) {
+        Object.defineProperty(globalThis, "WebSocket", {
+          configurable: true,
+          writable: true,
+          value: state.original,
+        });
+      }
+    } catch {
+      // Ignore restore failures.
+    }
+  }
+  state.wrapped = null;
+  state.original = null;
+  state.installed = false;
+}
+
+export interface RegisterWebSocketCaptureOptions {
+  config: ResolvedNetworkCaptureConfig;
+  sink: WebSocketCaptureSink;
+}
+
+/**
+ * Observes opted-in global WebSocket connections without changing constructor
+ * arguments, app handlers, send(), or message delivery.
+ */
+export function registerWebSocketCapture(options: RegisterWebSocketCaptureOptions): () => void {
+  const state = websocketHookState();
+  const listener: ActiveWebSocketListener = {
+    config: options.config,
+    sink: options.sink,
+  };
+  state.listeners.add(listener);
+  if (!state.installed) {
+    installWebSocketWrapper(state);
+  }
+  let disposed = false;
+  return () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    state.listeners.delete(listener);
+    for (const connection of Array.from(state.connections)) {
+      connection.entries = connection.entries.filter((entry) => entry.listener !== listener);
+      if (connection.entries.length === 0) {
+        connection.cleanup();
+      }
+    }
+    uninstallWebSocketWrapperIfIdle(state);
+  };
+}
+
 /** Exposed for tests that need deterministic request correlation. */
 export function resetNetworkCaptureForTests(): void {
   const state = hookState();
   state.listeners.clear();
   uninstallHookIfIdle(state);
   state.fetchDepth = 0;
+  const webSocketState = websocketHookState();
+  webSocketState.listeners.clear();
+  for (const connection of Array.from(webSocketState.connections)) {
+    connection.cleanup();
+  }
+  uninstallWebSocketWrapperIfIdle(webSocketState);
 }

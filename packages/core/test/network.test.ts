@@ -6,8 +6,10 @@ import {
 } from "@reactocrown/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  WebSocketTransport,
   createReactoCrown,
   resetNetworkCaptureForTests,
+  supportsWebSocketCapture,
   type ReactoCrownConfig,
   type Transport,
   type TransportFactory,
@@ -45,7 +47,7 @@ function createFakeFactory(): { factory: TransportFactory; transports: FakeTrans
   };
 }
 
-function welcome(): ServerMessage {
+function welcome(version = "0.1.0"): ServerMessage {
   return {
     v: PROTOCOL_VERSION,
     type: "control.welcome",
@@ -54,7 +56,7 @@ function welcome(): ServerMessage {
     payload: {
       sessionId: "sess_network_1",
       protocolVersion: PROTOCOL_VERSION,
-      server: { name: "ReactoCrown", version: "0.1.0" },
+      server: { name: "ReactoCrown", version },
       heartbeatIntervalMs: 15000,
       heartbeatTimeoutMs: 45000,
       maxFrameBytes: 256 * 1024,
@@ -85,7 +87,10 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
   };
 }
 
-async function connectClient(config: ReactoCrownConfig): Promise<{
+async function connectClient(
+  config: ReactoCrownConfig,
+  serverVersion = "0.1.0",
+): Promise<{
   client: ReturnType<typeof createReactoCrown>;
   transport: FakeTransport;
   factory: TransportFactory;
@@ -99,7 +104,7 @@ async function connectClient(config: ReactoCrownConfig): Promise<{
     throw new Error("transport not created");
   }
   transport.open();
-  transport.receive(welcome());
+  transport.receive(welcome(serverVersion));
   await promise;
   return { client, transport, factory };
 }
@@ -133,6 +138,7 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 const originalFetch = globalThis.fetch;
+const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
 
 describe("@reactocrown/core network capture", () => {
   beforeEach(() => {
@@ -142,6 +148,15 @@ describe("@reactocrown/core network capture", () => {
   afterEach(() => {
     resetNetworkCaptureForTests();
     globalThis.fetch = originalFetch;
+    if (originalWebSocket === undefined) {
+      Reflect.deleteProperty(globalThis, "WebSocket");
+    } else {
+      Object.defineProperty(globalThis, "WebSocket", {
+        configurable: true,
+        writable: true,
+        value: originalWebSocket,
+      });
+    }
     vi.restoreAllMocks();
   });
 
@@ -474,6 +489,155 @@ describe("@reactocrown/core network capture", () => {
       expect(hello.payload.capabilities).toEqual(["logs"]);
     }
     expect(networkEvents(transport.sent)).toHaveLength(0);
+    client.disconnect();
+  });
+
+  it("only captures opted-in WebSocket lifecycle when the desktop is compatible", async () => {
+    class FakeWebSocket {
+      static instances: FakeWebSocket[] = [];
+      static OPEN = 1;
+      url: unknown;
+      options: unknown;
+      listeners = new Map<string, Set<(event: unknown) => void>>();
+      removed = 0;
+      constructor(url: unknown, options?: unknown) {
+        this.url = url;
+        this.options = options;
+        FakeWebSocket.instances.push(this);
+      }
+      addEventListener(type: string, listener: (event: unknown) => void): void {
+        const set = this.listeners.get(type) ?? new Set();
+        set.add(listener);
+        this.listeners.set(type, set);
+      }
+      removeEventListener(type: string, listener: (event: unknown) => void): void {
+        this.listeners.get(type)?.delete(listener);
+        this.removed += 1;
+      }
+      dispatch(type: string, event: unknown = { type }): void {
+        for (const listener of Array.from(this.listeners.get(type) ?? [])) {
+          listener(event);
+        }
+      }
+    }
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: FakeWebSocket,
+    });
+    expect(supportsWebSocketCapture("0.1.0")).toBe(false);
+    expect(supportsWebSocketCapture("0.2.0")).toBe(true);
+    expect(supportsWebSocketCapture("1.0.0")).toBe(true);
+
+    const defaultCapture = await connectClient(baseConfig({ networkCapture: true }), "0.2.0");
+    expect(globalThis.WebSocket).toBe(FakeWebSocket);
+    defaultCapture.client.disconnect();
+
+    const oldDesktop = await connectClient(
+      baseConfig({ networkCapture: { enabled: true, websocket: true } }),
+      "0.1.0",
+    );
+    expect(globalThis.WebSocket).toBe(FakeWebSocket);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    oldDesktop.client.disconnect();
+
+    const { client, transport } = await connectClient(
+      baseConfig({
+        networkCapture: {
+          enabled: true,
+          fetch: false,
+          xhr: false,
+          websocket: true,
+          excludedEndpoints: ["excluded.invalid"],
+        },
+      }),
+      "0.2.0",
+    );
+    const InstrumentedWebSocket = globalThis.WebSocket as unknown as typeof FakeWebSocket;
+    expect(InstrumentedWebSocket).not.toBe(FakeWebSocket);
+    expect(InstrumentedWebSocket.OPEN).toBe(1);
+
+    const rawUrl = "wss://user:pass@example.invalid:8443/socket?token=secret#fragment";
+    const socket = new InstrumentedWebSocket(rawUrl, { protocols: ["chat"] });
+    expect(socket).toBeInstanceOf(FakeWebSocket);
+    expect(FakeWebSocket.instances[0]!.url).toBe(rawUrl);
+    expect(FakeWebSocket.instances[0]!.options).toEqual({ protocols: ["chat"] });
+
+    socket.dispatch("open");
+    socket.dispatch("error", new Error("synthetic error"));
+    socket.dispatch("close", { code: 1006, wasClean: false });
+    socket.dispatch("close", { code: 1000, wasClean: true });
+    await flushMicrotasks();
+    await client.flush();
+
+    const starts = networkEvents(transport.sent, "network.websocket.start");
+    const opens = networkEvents(transport.sent, "network.websocket.open");
+    const ends = networkEvents(transport.sent, "network.websocket.end");
+    expect(starts).toHaveLength(1);
+    expect(opens).toHaveLength(1);
+    expect(ends).toHaveLength(1);
+    const startPayload = starts[0]!.payload as Record<string, unknown>;
+    expect(startPayload.url).toBe("wss://example.invalid:8443/socket");
+    expect(JSON.stringify(transport.sent)).not.toContain("secret");
+    expect(JSON.stringify(transport.sent)).not.toContain("pass@");
+    expect(opens[0]!.payload).toMatchObject({ requestId: startPayload.requestId });
+    expect(ends[0]!.payload).toMatchObject({
+      requestId: startPayload.requestId,
+      outcome: "failed",
+      closeCode: 1006,
+    });
+
+    // Excluded endpoints, debugger transport sockets and later errors stay quiet.
+    new InstrumentedWebSocket("wss://excluded.invalid/socket");
+    const debuggerTransport = new WebSocketTransport("ws://127.0.0.1:9090");
+    debuggerTransport.connect();
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    await client.flush();
+    expect(networkEvents(transport.sent, "network.websocket.start")).toHaveLength(1);
+
+    client.disconnect();
+    expect(globalThis.WebSocket).toBe(FakeWebSocket);
+    expect(socket.removed).toBeGreaterThanOrEqual(3);
+  });
+
+  it("reports synchronous WebSocket constructor failures and preserves the thrown error", async () => {
+    const syncError = new Error("synchronous constructor failure");
+    class ThrowingWebSocket {
+      constructor(url: unknown) {
+        if (String(url).includes("throw")) {
+          throw syncError;
+        }
+      }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+    }
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: ThrowingWebSocket,
+    });
+    const { client, transport } = await connectClient(
+      baseConfig({ networkCapture: { enabled: true, websocket: true } }),
+      "0.2.0",
+    );
+    let thrown: unknown;
+    try {
+      new (globalThis.WebSocket as new (url: string) => unknown)(
+        "ws://127.0.0.1:7070/socket?token=throw-secret",
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBe(syncError);
+    await client.flush();
+    const start = networkEvents(transport.sent, "network.websocket.start")[0]!;
+    const end = networkEvents(transport.sent, "network.websocket.end")[0]!;
+    expect((start.payload as Record<string, unknown>).url).toBe("ws://127.0.0.1:7070/socket");
+    expect(end.payload).toMatchObject({
+      requestId: (start.payload as Record<string, unknown>).requestId,
+      outcome: "failed",
+    });
+    expect(JSON.stringify(transport.sent)).not.toContain("throw-secret");
     client.disconnect();
   });
 });

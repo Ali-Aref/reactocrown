@@ -55,17 +55,19 @@ pub use navigation::{
 };
 use network::{
     apply_network_events, clear_session_network, export_network_request, export_session_network,
-    get_network_detail, mark_all_network_interrupted, mark_session_network_interrupted,
-    query_network, query_network_rows,
+    get_network_detail, interrupt_live_websockets, mark_all_network_interrupted,
+    mark_session_network_interrupted, query_network, query_network_rows,
 };
 pub use network::{
     sanitize_captured_network_cancel, sanitize_captured_network_complete,
     sanitize_captured_network_event, sanitize_captured_network_failure,
-    sanitize_captured_network_start, CapturedNetworkCancel, CapturedNetworkComplete,
-    CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart, ClearNetworkResult,
-    NetworkDetail, NetworkDirection, NetworkExportDocument, NetworkFacets, NetworkPage,
-    NetworkQuery, NetworkRequestExportDocument, NetworkRequestState, NetworkRow, NetworkSortField,
-    SortDirection, DEFAULT_MAX_EXPORT_REQUESTS, DEFAULT_MAX_REQUESTS_PER_SESSION,
+    sanitize_captured_network_start, sanitize_captured_network_websocket_start,
+    sanitize_websocket_endpoint, CapturedNetworkCancel, CapturedNetworkComplete,
+    CapturedNetworkEvent, CapturedNetworkFailure, CapturedNetworkStart,
+    CapturedNetworkWebSocketEnd, CapturedNetworkWebSocketOpen, CapturedNetworkWebSocketStart,
+    ClearNetworkResult, NetworkDetail, NetworkDirection, NetworkExportDocument, NetworkFacets,
+    NetworkPage, NetworkQuery, NetworkRequestExportDocument, NetworkRequestState, NetworkRow,
+    NetworkSortField, SortDirection, DEFAULT_MAX_EXPORT_REQUESTS, DEFAULT_MAX_REQUESTS_PER_SESSION,
     DEFAULT_MAX_TOTAL_REQUESTS,
 };
 use overview::query_session_overview;
@@ -477,6 +479,8 @@ pub struct LogSessionSummary {
     pub ended_at_ms: Option<u64>,
     pub log_count: u64,
     pub network_count: u64,
+    #[serde(default)]
+    pub websocket_count: u64,
     pub dropped_reported: u64,
     pub last_log_at_ms: Option<u64>,
     pub last_network_at_ms: Option<u64>,
@@ -547,6 +551,9 @@ enum Command {
     },
     InsertLogs(Vec<CapturedLog>),
     InsertNetworkEvents(Vec<CapturedNetworkEvent>),
+    InterruptLiveWebSockets {
+        ended_at_ms: u64,
+    },
     InsertStateEvents(Vec<CapturedStateEvent>),
     InsertStorageProviders(Vec<CapturedStorageProvider>),
     InsertQueryEvents(Vec<CapturedQueryEvent>),
@@ -1382,6 +1389,18 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         transaction.commit()?;
     }
+    if current < 11 {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(
+            "ALTER TABLE network_requests ADD COLUMN opened_at_ms INTEGER;
+             ALTER TABLE network_requests ADD COLUMN close_code INTEGER;",
+        )?;
+        transaction.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
+            params![11_i64, now_ms() as i64],
+        )?;
+        transaction.commit()?;
+    }
     Ok(())
 }
 
@@ -1642,6 +1661,10 @@ impl Storage {
         }
         let dropped = events.len() as u64;
         self.enqueue(Command::InsertNetworkEvents(events), dropped);
+    }
+
+    pub fn interrupt_live_websockets(&self, ended_at_ms: u64) {
+        self.enqueue(Command::InterruptLiveWebSockets { ended_at_ms }, 0);
     }
 
     pub fn insert_state_events(&self, events: Vec<CapturedStateEvent>) {
@@ -2415,6 +2438,15 @@ fn worker_loop(
                             event_count,
                         );
                     }
+                }
+            }
+            Command::InterruptLiveWebSockets { ended_at_ms } => {
+                if interrupt_live_websockets(&connection, ended_at_ms).is_err() {
+                    record_worker_error(
+                        &health,
+                        "Local network storage could not interrupt live WebSocket connections.",
+                        0,
+                    );
                 }
             }
             Command::InsertStateEvents(events) => {
@@ -3225,7 +3257,8 @@ fn prune_existing_capture_limits(
     }
     connection.execute(
         "UPDATE sessions SET network_count = (
-            SELECT COUNT(*) FROM network_requests WHERE session_id = sessions.id
+            SELECT COUNT(*) FROM network_requests
+            WHERE session_id = sessions.id AND COALESCE(transport, '') != 'websocket'
          )",
         [],
     )?;
@@ -3880,6 +3913,7 @@ fn session_summary_from_row(row: &rusqlite::Row<'_>) -> Result<LogSessionSummary
                 .unwrap_or("completed"),
         ),
         imported: row.get::<_, i64>(22)? != 0,
+        websocket_count: row.get::<_, i64>(23)?.max(0) as u64,
     })
 }
 
@@ -3887,7 +3921,9 @@ const SESSION_SELECT: &str = "SELECT s.id, s.app_name, s.app_version, s.device_n
     s.os_version, s.client_name, s.client_version, s.started_at_ms, s.ended_at_ms,
     s.event_count, s.dropped_reported, s.last_log_at_ms, s.network_count,
     s.last_network_at_ms, d.identity_key, a.alias, s.capabilities_json,
-    s.device_id, s.runtime_version, s.name, s.status, s.imported
+    s.device_id, s.runtime_version, s.name, s.status, s.imported,
+    (SELECT COUNT(*) FROM network_requests n
+     WHERE n.session_id = s.id AND n.transport = 'websocket') AS websocket_count
     FROM sessions s
     LEFT JOIN devices d ON d.id = s.device_ref_id
     LEFT JOIN device_aliases a ON a.identity_key = d.identity_key";
@@ -4984,6 +5020,213 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persists_websocket_lifecycle_filters_and_interruptions() {
+        use reactocrown_protocol::{NetworkTransport, NetworkWebSocketOutcome};
+
+        let storage = open_test().await;
+        storage.upsert_session(metadata("sess-ws"));
+        let ws_start = |request_id: &str, event_id: &str, timestamp_ms: u64, url: &str| {
+            CapturedNetworkEvent::WebSocketStart(CapturedNetworkWebSocketStart {
+                event_id: event_id.to_string(),
+                session_id: "sess-ws".to_string(),
+                timestamp_ms,
+                received_at_ms: timestamp_ms + 5,
+                request_id: request_id.to_string(),
+                url: url.to_string(),
+            })
+        };
+        let ws_open = |request_id: &str, event_id: &str, timestamp_ms: u64| {
+            CapturedNetworkEvent::WebSocketOpen(CapturedNetworkWebSocketOpen {
+                event_id: event_id.to_string(),
+                session_id: "sess-ws".to_string(),
+                timestamp_ms,
+                received_at_ms: timestamp_ms + 5,
+                request_id: request_id.to_string(),
+            })
+        };
+        let ws_end = |request_id: &str,
+                      event_id: &str,
+                      timestamp_ms: u64,
+                      outcome: NetworkWebSocketOutcome,
+                      close_code: Option<u16>| {
+            CapturedNetworkEvent::WebSocketEnd(CapturedNetworkWebSocketEnd {
+                event_id: event_id.to_string(),
+                session_id: "sess-ws".to_string(),
+                timestamp_ms,
+                received_at_ms: timestamp_ms + 5,
+                request_id: request_id.to_string(),
+                outcome,
+                close_code,
+            })
+        };
+        storage.insert_network_events(vec![
+            ws_start(
+                "ws-1",
+                "evt-ws-1",
+                1_700_000_000_100,
+                "wss://user:pass@example.test:8443/socket?token=secret#fragment",
+            ),
+            ws_open("ws-1", "evt-ws-2", 1_700_000_000_150),
+            ws_end(
+                "ws-1",
+                "evt-ws-3",
+                1_700_000_000_400,
+                NetworkWebSocketOutcome::Closed,
+                Some(1000),
+            ),
+            // Duplicate/stale terminal transitions are ignored.
+            ws_end(
+                "ws-1",
+                "evt-ws-4",
+                1_700_000_000_500,
+                NetworkWebSocketOutcome::Failed,
+                Some(1006),
+            ),
+            ws_start(
+                "ws-2",
+                "evt-ws-5",
+                1_700_000_001_000,
+                "ws://127.0.0.1:7070/v1/ws",
+            ),
+            ws_open("ws-2", "evt-ws-6", 1_700_000_001_020),
+            // Late transitions for an unknown row must not create rows.
+            ws_open("ws-missing", "evt-ws-missing-open", 1_700_000_001_030),
+            ws_end(
+                "ws-missing",
+                "evt-ws-missing-end",
+                1_700_000_001_040,
+                NetworkWebSocketOutcome::Closed,
+                Some(1000),
+            ),
+        ]);
+        storage.flush().await.expect("flush");
+
+        let page = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-ws".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: None,
+                transport: Some(NetworkTransport::Websocket),
+                sort_by: Some(NetworkSortField::Time),
+                sort_dir: Some(SortDirection::Asc),
+            })
+            .await
+            .expect("websocket page");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.matched_count, 2);
+        assert_eq!(page.facets.total, 2);
+        assert_eq!(page.facets.average_duration_ms, None);
+        assert_eq!(page.facets.transferred_bytes, 0);
+        assert_eq!(page.rows[0].url, "wss://example.test:8443/socket");
+        assert_eq!(page.rows[0].state, NetworkRequestState::Success);
+        assert_eq!(page.rows[0].opened_at_ms, Some(1_700_000_000_150));
+        assert_eq!(page.rows[0].duration_ms, Some(300));
+        assert_eq!(page.rows[0].close_code, Some(1000));
+        assert_eq!(page.rows[0].method, None);
+        assert_eq!(page.rows[1].state, NetworkRequestState::Open);
+        assert_eq!(page.rows[1].opened_at_ms, Some(1_700_000_001_020));
+
+        let pending = storage
+            .query_network(NetworkQuery {
+                direction: Default::default(),
+                session_id: "sess-ws".to_string(),
+                cursor_id: None,
+                limit: 10,
+                search: None,
+                method: None,
+                status_group: Some("pending".to_string()),
+                transport: None,
+                sort_by: None,
+                sort_dir: None,
+            })
+            .await
+            .expect("pending websocket page");
+        assert_eq!(pending.rows.len(), 1);
+        assert_eq!(pending.rows[0].request_id, "ws-2");
+
+        let sessions = storage.list_sessions(10).await.expect("sessions");
+        let summary = sessions
+            .iter()
+            .find(|item| item.session_id == "sess-ws")
+            .expect("session summary");
+        assert_eq!(summary.network_count, 0);
+        assert_eq!(summary.websocket_count, 2);
+
+        storage.interrupt_live_websockets(1_700_000_002_000);
+        storage.flush().await.expect("flush interruption");
+        let interrupted = storage
+            .get_network_detail("sess-ws", "ws-2")
+            .await
+            .expect("detail")
+            .expect("ws-2 detail");
+        assert_eq!(interrupted.request.state, NetworkRequestState::Interrupted);
+        assert_eq!(interrupted.request.completed_at_ms, Some(1_700_000_002_000));
+        assert!(interrupted
+            .request
+            .error_message
+            .expect("error message")
+            .contains("preservation"));
+        let closed = storage
+            .get_network_detail("sess-ws", "ws-1")
+            .await
+            .expect("detail")
+            .expect("ws-1 detail");
+        assert_eq!(closed.request.state, NetworkRequestState::Success);
+
+        // Open rows round-trip through archives as interrupted historical rows.
+        let open_storage = open_test().await;
+        open_storage.upsert_session(metadata("sess-ws-archive"));
+        open_storage.insert_network_events(vec![
+            CapturedNetworkEvent::WebSocketStart(CapturedNetworkWebSocketStart {
+                event_id: "evt-archive-1".to_string(),
+                session_id: "sess-ws-archive".to_string(),
+                timestamp_ms: 1_700_000_003_000,
+                received_at_ms: 1_700_000_003_005,
+                request_id: "ws-archive".to_string(),
+                url: "ws://user:pass@127.0.0.1:7070/socket?token=archive-secret".to_string(),
+            }),
+            CapturedNetworkEvent::WebSocketOpen(CapturedNetworkWebSocketOpen {
+                event_id: "evt-archive-2".to_string(),
+                session_id: "sess-ws-archive".to_string(),
+                timestamp_ms: 1_700_000_003_020,
+                received_at_ms: 1_700_000_003_025,
+                request_id: "ws-archive".to_string(),
+            }),
+        ]);
+        open_storage.flush().await.expect("flush open archive");
+        let archive = open_storage
+            .export_session_archive("sess-ws-archive")
+            .await
+            .expect("export archive");
+        assert_eq!(archive.network.len(), 1);
+        let archive_json = serde_json::to_string(&archive).expect("serialize archive");
+        assert!(!archive_json.contains("archive-secret"));
+        assert!(!archive_json.contains("pass@"));
+        let imported = open_storage
+            .import_session_archive(archive)
+            .await
+            .expect("import archive");
+        let imported_detail = open_storage
+            .get_network_detail(&imported.session_id, "ws-archive")
+            .await
+            .expect("imported detail")
+            .expect("imported row");
+        assert_eq!(
+            imported_detail.request.state,
+            NetworkRequestState::Interrupted
+        );
+        assert_eq!(
+            imported_detail.request.opened_at_ms,
+            Some(1_700_000_003_020)
+        );
+        assert_eq!(imported_detail.request.url, "ws://127.0.0.1:7070/socket");
+    }
+
+    #[tokio::test]
     async fn marks_unfinished_requests_interrupted_on_disconnect_and_reopen() {
         let directory = std::env::temp_dir().join(format!(
             "reactocrown-network-unfinished-{}-{}",
@@ -6028,7 +6271,7 @@ mod tests {
                 row.get(0)
             })
             .expect("version");
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         for expected in [
             "device_aliases",
             "state_stores",

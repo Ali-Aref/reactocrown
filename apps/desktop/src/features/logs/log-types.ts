@@ -86,6 +86,7 @@ export interface LogSessionSummary {
   endedAtMs: number | null;
   logCount: number;
   networkCount: number;
+  websocketCount?: number;
   droppedReported: number;
   lastLogAtMs: number | null;
   lastNetworkAtMs: number | null;

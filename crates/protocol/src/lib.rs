@@ -296,6 +296,7 @@ impl HttpMethod {
 pub enum NetworkTransport {
     Fetch,
     Xhr,
+    Websocket,
 }
 
 impl NetworkTransport {
@@ -303,6 +304,7 @@ impl NetworkTransport {
         match self {
             Self::Fetch => "fetch",
             Self::Xhr => "xhr",
+            Self::Websocket => "websocket",
         }
     }
 
@@ -310,7 +312,24 @@ impl NetworkTransport {
         match value {
             "fetch" => Some(Self::Fetch),
             "xhr" => Some(Self::Xhr),
+            "websocket" => Some(Self::Websocket),
             _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkWebSocketOutcome {
+    Closed,
+    Failed,
+}
+
+impl NetworkWebSocketOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Failed => "failed",
         }
     }
 }
@@ -517,6 +536,28 @@ pub struct NetworkCancelPayload {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkWebSocketStartPayload {
+    pub request_id: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkWebSocketOpenPayload {
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NetworkWebSocketEndPayload {
+    pub request_id: String,
+    pub outcome: NetworkWebSocketOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_code: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1413,6 +1454,24 @@ pub enum Event {
         timestamp: u64,
         payload: NetworkCancelPayload,
     },
+    #[serde(rename = "network.websocket.start")]
+    NetworkWebSocketStart {
+        id: String,
+        timestamp: u64,
+        payload: NetworkWebSocketStartPayload,
+    },
+    #[serde(rename = "network.websocket.open")]
+    NetworkWebSocketOpen {
+        id: String,
+        timestamp: u64,
+        payload: NetworkWebSocketOpenPayload,
+    },
+    #[serde(rename = "network.websocket.end")]
+    NetworkWebSocketEnd {
+        id: String,
+        timestamp: u64,
+        payload: NetworkWebSocketEndPayload,
+    },
     #[serde(rename = "state.snapshot")]
     StateSnapshot {
         id: String,
@@ -1490,6 +1549,9 @@ impl Event {
             | Self::NetworkComplete { id, .. }
             | Self::NetworkFailure { id, .. }
             | Self::NetworkCancel { id, .. }
+            | Self::NetworkWebSocketStart { id, .. }
+            | Self::NetworkWebSocketOpen { id, .. }
+            | Self::NetworkWebSocketEnd { id, .. }
             | Self::StateSnapshot { id, .. }
             | Self::StateUpdate { id, .. }
             | Self::StorageProvider { id, .. }
@@ -1512,6 +1574,9 @@ impl Event {
             | Self::NetworkComplete { timestamp, .. }
             | Self::NetworkFailure { timestamp, .. }
             | Self::NetworkCancel { timestamp, .. }
+            | Self::NetworkWebSocketStart { timestamp, .. }
+            | Self::NetworkWebSocketOpen { timestamp, .. }
+            | Self::NetworkWebSocketEnd { timestamp, .. }
             | Self::StateSnapshot { timestamp, .. }
             | Self::StateUpdate { timestamp, .. }
             | Self::StorageProvider { timestamp, .. }
@@ -1534,6 +1599,9 @@ impl Event {
             Self::NetworkComplete { .. } => "network.complete",
             Self::NetworkFailure { .. } => "network.failure",
             Self::NetworkCancel { .. } => "network.cancel",
+            Self::NetworkWebSocketStart { .. } => "network.websocket.start",
+            Self::NetworkWebSocketOpen { .. } => "network.websocket.open",
+            Self::NetworkWebSocketEnd { .. } => "network.websocket.end",
             Self::StateSnapshot { .. } => "state.snapshot",
             Self::StateUpdate { .. } => "state.update",
             Self::StorageProvider { .. } => "storage.provider",
@@ -3316,6 +3384,24 @@ fn validate_event(event: &Event) -> Result<(), ProtocolError> {
             }
             validate_optional_millis(payload.duration_ms, "network.cancel")?;
             validate_optional_single_line(payload.reason.as_ref(), 256, "network.cancel")?;
+        }
+        Event::NetworkWebSocketStart { payload, .. } => {
+            if !is_valid_id(&payload.request_id)
+                || !check_chars(&payload.url, 1, MAX_NETWORK_URL_CHARS)
+                || !is_single_line(&payload.url)
+            {
+                return Err(ProtocolError::InvalidPayload("network.websocket.start"));
+            }
+        }
+        Event::NetworkWebSocketOpen { payload, .. } => {
+            if !is_valid_id(&payload.request_id) {
+                return Err(ProtocolError::InvalidPayload("network.websocket.open"));
+            }
+        }
+        Event::NetworkWebSocketEnd { payload, .. } => {
+            if !is_valid_id(&payload.request_id) {
+                return Err(ProtocolError::InvalidPayload("network.websocket.end"));
+            }
         }
         Event::StateSnapshot { payload, .. } => validate_state_snapshot(payload)?,
         Event::StateUpdate { payload, .. } => validate_state_update(payload)?,

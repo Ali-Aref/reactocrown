@@ -99,7 +99,8 @@ pub(crate) fn query_session_overview(
                 COALESCE(SUM(CASE WHEN state NOT IN ('pending','cancelled','interrupted') AND status_code >= 500 THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN state NOT IN ('pending','cancelled','interrupted') AND status_code IS NULL AND state = 'failed' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN state NOT IN ('pending','cancelled','interrupted') AND status_code IS NULL AND state != 'failed' THEN 1 ELSE 0 END), 0)
-             FROM network_requests WHERE session_id = ?1",
+             FROM network_requests
+             WHERE session_id = ?1 AND COALESCE(transport, '') != 'websocket'",
             params![session_id],
             |row| {
                 let average: Option<f64> = row.get(5)?;
@@ -188,6 +189,7 @@ fn query_recent_failed_requests(
     let sql = format!(
         "SELECT {NETWORK_ROW_COLUMNS} FROM network_requests n
          WHERE n.session_id = ?1
+           AND COALESCE(n.transport, '') != 'websocket'
            AND (n.state IN ('failed', 'interrupted') OR COALESCE(n.status_code, 0) >= 400)
          ORDER BY n.started_at_ms DESC, n.id DESC LIMIT ?2"
     );
@@ -272,7 +274,8 @@ fn query_activity(
             .prepare(
                 "SELECT (started_at_ms - ?2) / ?3 AS bucket, COUNT(*)
                  FROM network_requests
-                 WHERE session_id = ?1 AND started_at_ms >= ?2 AND started_at_ms < ?4
+                 WHERE session_id = ?1 AND COALESCE(transport, '') != 'websocket'
+                   AND started_at_ms >= ?2 AND started_at_ms < ?4
                  GROUP BY bucket",
             )
             .map_err(|_| StorageError::ReadFailed)?;

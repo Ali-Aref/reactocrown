@@ -38,8 +38,11 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
-export const NETWORK_TRANSPORTS = ["fetch", "xhr"] as const;
+export const NETWORK_TRANSPORTS = ["fetch", "xhr", "websocket"] as const;
 export type NetworkTransport = (typeof NETWORK_TRANSPORTS)[number];
+
+export const NETWORK_WEBSOCKET_OUTCOMES = ["closed", "failed"] as const;
+export type NetworkWebSocketOutcome = (typeof NETWORK_WEBSOCKET_OUTCOMES)[number];
 
 export const NETWORK_BODY_OMITTED_REASONS = [
   "capture_disabled",
@@ -296,6 +299,21 @@ export interface NetworkCancelPayload {
   requestId: string;
   durationMs?: number;
   reason?: string;
+}
+
+export interface NetworkWebSocketStartPayload {
+  requestId: string;
+  url: string;
+}
+
+export interface NetworkWebSocketOpenPayload {
+  requestId: string;
+}
+
+export interface NetworkWebSocketEndPayload {
+  requestId: string;
+  outcome: NetworkWebSocketOutcome;
+  closeCode?: number;
 }
 
 export interface StateSnapshotPayload {
@@ -625,6 +643,24 @@ export type Event =
       type: "network.cancel";
       timestamp: number;
       payload: NetworkCancelPayload;
+    }
+  | {
+      id: string;
+      type: "network.websocket.start";
+      timestamp: number;
+      payload: NetworkWebSocketStartPayload;
+    }
+  | {
+      id: string;
+      type: "network.websocket.open";
+      timestamp: number;
+      payload: NetworkWebSocketOpenPayload;
+    }
+  | {
+      id: string;
+      type: "network.websocket.end";
+      timestamp: number;
+      payload: NetworkWebSocketEndPayload;
     }
   | {
       id: string;
@@ -1091,6 +1127,12 @@ function isNetworkTransport(value: unknown): value is NetworkTransport {
   return typeof value === "string" && (NETWORK_TRANSPORTS as readonly string[]).includes(value);
 }
 
+function isNetworkWebSocketOutcome(value: unknown): value is NetworkWebSocketOutcome {
+  return (
+    typeof value === "string" && (NETWORK_WEBSOCKET_OUTCOMES as readonly string[]).includes(value)
+  );
+}
+
 function isBodyOmittedReason(value: unknown): value is NetworkBodyOmittedReason {
   return (
     typeof value === "string" && (NETWORK_BODY_OMITTED_REASONS as readonly string[]).includes(value)
@@ -1326,6 +1368,45 @@ function validateNetworkCancelPayload(value: unknown): asserts value is NetworkC
     (!isBoundedString(record.reason, 1, 256) || !isSingleLine(record.reason))
   ) {
     malformed("network.cancel reason is invalid.");
+  }
+}
+
+function validateNetworkWebSocketStartPayload(
+  value: unknown,
+): asserts value is NetworkWebSocketStartPayload {
+  const record = requireRecord(value, "network.websocket.start payload");
+  assertExactKeys(record, ["requestId", "url"], [], "network.websocket.start payload");
+  if (!isId(record.requestId)) {
+    malformed("network.websocket.start requestId is invalid.");
+  }
+  if (!isBoundedString(record.url, 1, MAX_NETWORK_URL_CHARS) || !isSingleLine(record.url)) {
+    malformed("network.websocket.start URL is invalid.");
+  }
+}
+
+function validateNetworkWebSocketOpenPayload(
+  value: unknown,
+): asserts value is NetworkWebSocketOpenPayload {
+  const record = requireRecord(value, "network.websocket.open payload");
+  assertExactKeys(record, ["requestId"], [], "network.websocket.open payload");
+  if (!isId(record.requestId)) {
+    malformed("network.websocket.open requestId is invalid.");
+  }
+}
+
+function validateNetworkWebSocketEndPayload(
+  value: unknown,
+): asserts value is NetworkWebSocketEndPayload {
+  const record = requireRecord(value, "network.websocket.end payload");
+  assertExactKeys(record, ["requestId", "outcome"], ["closeCode"], "network.websocket.end payload");
+  if (!isId(record.requestId)) {
+    malformed("network.websocket.end requestId is invalid.");
+  }
+  if (!isNetworkWebSocketOutcome(record.outcome)) {
+    malformed("network.websocket.end outcome is invalid.");
+  }
+  if (record.closeCode !== undefined) {
+    validateBoundedInteger(record.closeCode, 0, 65_535, "network.websocket.end closeCode");
   }
 }
 
@@ -2895,6 +2976,12 @@ function validateEvent(value: unknown): asserts value is Event {
     validateNetworkFailurePayload(record.payload);
   } else if (record.type === "network.cancel") {
     validateNetworkCancelPayload(record.payload);
+  } else if (record.type === "network.websocket.start") {
+    validateNetworkWebSocketStartPayload(record.payload);
+  } else if (record.type === "network.websocket.open") {
+    validateNetworkWebSocketOpenPayload(record.payload);
+  } else if (record.type === "network.websocket.end") {
+    validateNetworkWebSocketEndPayload(record.payload);
   } else if (record.type === "state.snapshot") {
     validateStateSnapshotPayload(record.payload);
   } else if (record.type === "state.update") {

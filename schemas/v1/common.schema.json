@@ -194,7 +194,11 @@
     },
     "networkTransport": {
       "type": "string",
-      "enum": ["fetch", "xhr"]
+      "enum": ["fetch", "xhr", "websocket"]
+    },
+    "networkWebSocketOutcome": {
+      "type": "string",
+      "enum": ["closed", "failed"]
     },
     "networkBodyOmittedReason": {
       "type": "string",
@@ -404,6 +408,49 @@
         }
       }
     },
+    "networkWebSocketStartPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "url"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        }
+      }
+    },
+    "networkWebSocketOpenPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "networkWebSocketEndPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "outcome"],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/id"
+        },
+        "outcome": {
+          "$ref": "#/$defs/networkWebSocketOutcome"
+        },
+        "closeCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        }
+      }
+    },
     "event": {
       "description": "An event in a batch. Event types are namespaced; v1 defines log.entry, device.info, network lifecycle, state snapshot/update and storage.provider metadata events. Each event serialized must be at most 64 KiB and JSON depth at most 8.",
       "oneOf": [
@@ -518,6 +565,63 @@
             },
             "payload": {
               "$ref": "#/$defs/networkCancelPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.websocket.start"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkWebSocketStartPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.websocket.open"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkWebSocketOpenPayload"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "type", "timestamp", "payload"],
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "type": {
+              "const": "network.websocket.end"
+            },
+            "timestamp": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "payload": {
+              "$ref": "#/$defs/networkWebSocketEndPayload"
             }
           }
         },

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -40,6 +41,25 @@ interface ServerHarness {
 }
 
 const devServerBinary = resolve(process.cwd(), "target/debug/examples/dev_server");
+const fixtureServerScript = resolve(process.cwd(), "tools/fixture-api/server.mjs");
+
+function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      probe.close((error) => {
+        if (error) {
+          reject(error);
+        } else {
+          resolvePort(port);
+        }
+      });
+    });
+  });
+}
 
 function spawnHarness(options: { port?: number; token?: string } = {}): Promise<ServerHarness> {
   return new Promise((resolvePromise, reject) => {
@@ -461,7 +481,7 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     expect(client.status.sessionId).toMatch(/^sess_/);
     expect(client.status.server).toMatchObject({
       name: "ReactoCrown",
-      version: "0.1.0",
+      version: "0.2.0",
       maxBatchEvents: 100,
     });
     expect(statuses).toContain("authenticating");
@@ -576,6 +596,69 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     } finally {
       client.disconnect();
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("delivers WebSocket lifecycle rows over real loopback sockets", async () => {
+    const fixturePort = await freeLoopbackPort();
+    const fixture = spawn(process.execPath, [fixtureServerScript, "--port", String(fixturePort)], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    await new Promise<void>((resolveReady, rejectReady) => {
+      let output = "";
+      const timer = setTimeout(() => {
+        rejectReady(new Error(`Fixture server did not start; output=${output}`));
+      }, 5000);
+      fixture.stdout.on("data", (chunk: Buffer) => {
+        output += chunk.toString("utf8");
+        if (output.includes("fixture API listening")) {
+          clearTimeout(timer);
+          resolveReady();
+        }
+      });
+      fixture.once("exit", (code) => {
+        clearTimeout(timer);
+        rejectReady(new Error(`Fixture server exited early (${code}): ${output}`));
+      });
+    });
+
+    const client = createReactoCrown({
+      url: server.ready.address,
+      token: server.ready.token,
+      client: { deviceName: "WebSocket Integration Pixel", appName: "WebSocket Integration App" },
+      capabilities: ["logs"],
+      networkCapture: { enabled: true, fetch: false, xhr: false, websocket: true },
+      reconnect: { enabled: false },
+      batching: { intervalMs: 20, maxEvents: 20 },
+    });
+    try {
+      await client.connect();
+      expect(client.status.state).toBe("connected");
+      expect(client.status.server?.version).toBe("0.2.0");
+      const baseline = server.networkLines.length;
+      const socket = new WebSocket(
+        `ws://127.0.0.1:${fixturePort}/v1/ws?token=integration-ws-secret`,
+      );
+      await new Promise<void>((resolveOpen, rejectOpen) => {
+        socket.addEventListener("open", () => resolveOpen(), { once: true });
+        socket.addEventListener("error", () => rejectOpen(new Error("WebSocket failed to open.")), {
+          once: true,
+        });
+      });
+      await new Promise<void>((resolveClose) => {
+        socket.addEventListener("close", () => resolveClose(), { once: true });
+        socket.close(1000, "integration complete");
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await client.flush();
+      const startedAt = Date.now();
+      while (server.networkLines.length === baseline && Date.now() - startedAt < 3000) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(server.networkLines.length).toBeGreaterThan(baseline);
+    } finally {
+      client.disconnect();
+      fixture.kill("SIGTERM");
     }
   });
 

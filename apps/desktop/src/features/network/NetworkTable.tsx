@@ -204,11 +204,13 @@ export const NetworkTable = forwardRef<NetworkTableHandle, NetworkTableProps>(fu
           </span>
         );
       case "status":
-        return <RequestStatusBadge status={row.statusCode} state={row.state} />;
+        return (
+          <RequestStatusBadge status={row.statusCode} state={row.state} transport={row.transport} />
+        );
       case "type":
         return (
           <span className="font-mono text-[11px] leading-4 text-secondary">
-            {row.transport ?? "—"}
+            {row.transport === "websocket" ? "WebSocket" : (row.transport ?? "—")}
           </span>
         );
       case "duration":

@@ -1,7 +1,8 @@
 import type { HttpMethod } from "@/lib/technical";
 
-export type NetworkTransport = "fetch" | "xhr";
-export type NetworkRequestState = "pending" | "success" | "failed" | "cancelled" | "interrupted";
+export type NetworkTransport = "fetch" | "xhr" | "websocket";
+export type NetworkRequestState =
+  "pending" | "open" | "success" | "failed" | "cancelled" | "interrupted";
 export type NetworkBodyOmittedReason =
   "capture_disabled" | "empty" | "too_large" | "streaming" | "unsupported" | "read_error";
 
@@ -42,6 +43,8 @@ export interface NetworkRow {
   requestBodyOmitted: NetworkBodyOmittedReason | null;
   responseBodyOmitted: NetworkBodyOmittedReason | null;
   hasTiming: boolean;
+  openedAtMs?: number | null;
+  closeCode?: number | null;
 }
 
 export interface NetworkDetail extends NetworkRow {

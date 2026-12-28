@@ -11,7 +11,7 @@ import type { LogSessionSummary } from "@/features/logs/log-types";
 export function openSessionInWorkspace(
   session: Pick<
     LogSessionSummary,
-    "sessionId" | "identityKey" | "appName" | "logCount" | "networkCount"
+    "sessionId" | "identityKey" | "appName" | "logCount" | "networkCount" | "websocketCount"
   >,
   navigate: (route: RouteId) => void,
 ): void {
@@ -30,7 +30,7 @@ export function openSessionInWorkspace(
   }
   if (session.logCount > 0) {
     navigate("logs");
-  } else if (session.networkCount > 0) {
+  } else if (session.networkCount > 0 || (session.websocketCount ?? 0) > 0) {
     navigate("network-requests");
   } else {
     navigate("overview");

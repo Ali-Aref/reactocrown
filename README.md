@@ -1,7 +1,7 @@
 # ReactoCrown
 
 ReactoCrown is a local-first debugger for React Native and Expo. Use the desktop
-app to inspect logs, network requests, Zustand state, MMKV and AsyncStorage,
+app to inspect logs, network requests (HTTP and WebSocket connections), Zustand state, MMKV and AsyncStorage,
 TanStack Query, and Expo Router or React Navigation. Captured sessions stay on
 your machine.
 

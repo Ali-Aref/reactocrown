@@ -142,6 +142,7 @@ export default function SetupScreen() {
   const [deviceProfile, setDeviceProfile] = useState<PlaygroundDeviceProfile>("a");
   const [fixtureUrl, setFixtureUrl] = useState("http://127.0.0.1:7070");
   const [networkMessage, setNetworkMessage] = useState<string | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
   const [stateMessage, setStateMessage] = useState<string | null>(null);
   const [storageMessage, setStorageMessage] = useState<string | null>(null);
   const [queryMessage, setQueryMessage] = useState<string | null>(null);
@@ -202,6 +203,12 @@ export default function SetupScreen() {
       resetPlaygroundQueries();
       clientRef.current?.disconnect();
       clientRef.current = null;
+      try {
+        socketRef.current?.close(1000, "Playground unmounted");
+      } catch {
+        // Ignore close failures during cleanup.
+      }
+      socketRef.current = null;
     };
   }, []);
 
@@ -555,6 +562,57 @@ export default function SetupScreen() {
       const message = error instanceof Error ? error.message : String(error);
       reportNetwork("Axios 200", `app rejected: ${message}`);
     }
+  };
+
+  const runWebSocketOpen = () => {
+    const client = clientRef.current;
+    if (!client || client.status.state !== "connected") {
+      return;
+    }
+    if (socketRef.current) {
+      reportNetwork("WebSocket open", "a fixture connection is already active");
+      return;
+    }
+    setNetworkMessage("WebSocket · connecting…");
+    const wsBase = fixtureUrl.trim().replace(/^http/i, "ws").replace(/\/+$/, "");
+    try {
+      const socket = new WebSocket(`${wsBase}/v1/ws?token=synthetic-ws-query-token`, [
+        "synthetic-fixture",
+      ]);
+      socketRef.current = socket;
+      socket.addEventListener("open", () => {
+        reportNetwork("WebSocket open", "connected to /v1/ws");
+      });
+      socket.addEventListener("message", (event) => {
+        const preview = typeof event.data === "string" ? event.data.slice(0, 120) : "binary frame";
+        reportNetwork("WebSocket message", preview);
+      });
+      socket.addEventListener("error", () => {
+        reportNetwork("WebSocket error", "app observed a socket error");
+      });
+      socket.addEventListener("close", (event) => {
+        if (socketRef.current === socket) {
+          socketRef.current = null;
+        }
+        reportNetwork(
+          "WebSocket closed",
+          `code ${event.code}${event.wasClean ? " clean" : " abnormal"}`,
+        );
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      reportNetwork("WebSocket error", message);
+    }
+  };
+
+  const runWebSocketClose = () => {
+    const socket = socketRef.current;
+    if (!socket) {
+      reportNetwork("WebSocket close", "no active fixture connection");
+      return;
+    }
+    setNetworkMessage("WebSocket · closing…");
+    socket.close(1000, "Playground complete");
   };
 
   const runStorageLabAction = async (action: () => Promise<unknown> | unknown, detail: string) => {
@@ -1374,10 +1432,10 @@ export default function SetupScreen() {
             <Badge label="SYNTHETIC" color={C.info} background="#17263A" />
           </View>
           <Text style={styles.bodyText}>
-            Real fetch, XMLHttpRequest and Axios requests to the local fixture API. Run{" "}
-            <Text style={styles.inlineCode}>pnpm dev:fixtures</Text> and forward port 7070 when
+            Real fetch, XMLHttpRequest, Axios and WebSocket connections to the local fixture API.
+            Run <Text style={styles.inlineCode}>pnpm dev:fixtures</Text> and forward port 7070 when
             testing over USB. Bodies appear in Requests only when the bodies toggle was enabled
-            before connecting.
+            before connecting. WebSocket lifecycle rows appear after opening and closing a socket.
           </Text>
           <Text style={styles.fieldLabel}>Fixture API URL (loopback host)</Text>
           <TextInput
@@ -1580,6 +1638,34 @@ export default function SetupScreen() {
               ]}
             >
               <Text style={styles.secondaryButtonText}>Axios 200</Text>
+            </Pressable>
+            <Pressable
+              testID="network-websocket-open-button"
+              accessibilityRole="button"
+              onPress={runWebSocketOpen}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>WS open</Text>
+            </Pressable>
+            <Pressable
+              testID="network-websocket-close-button"
+              accessibilityRole="button"
+              onPress={runWebSocketClose}
+              disabled={!isConnected}
+              style={({ pressed }) => [
+                styles.secondaryButton,
+                styles.smallLabButton,
+                !isConnected && styles.disabledButton,
+                pressed && styles.pressedButton,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>WS close</Text>
             </Pressable>
           </View>
           {networkMessage ? (

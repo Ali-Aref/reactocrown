@@ -118,12 +118,15 @@ pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
   again before SQLite persistence and are displayed as captured. Exports and
   imports preserve captured values within bounds. Captured data is shown with
   explicit storage error, loss and truncation indicators. Network body
-  capture is on by default. Requests have a 16 MiB body cap; responses have
+  capture is on by default; WebSocket lifecycle capture is opt-in and captures
+  sanitized endpoints/state/timing only (no messages) on desktop server `0.2.0`
+  or newer. Requests have a 16 MiB body cap; responses have
   no separate default cap beyond the 32 MiB protocol event including headers
   and JSON encoding. Over-limit bodies are omitted as `too_large`. Capture
   can be disabled by desktop policy or SDK config; the Preserve
   switch controls whether new live requests are persisted (existing rows are
-  never deleted by turning it off). Storage
+  never deleted by turning it off; live WebSocket rows become interrupted when
+  it is turned off). Storage
   mutations are off by default, limited to a provider's explicit
   allowlist/type/capability set and require live confirmation; historical/demo
   storage is read-only.

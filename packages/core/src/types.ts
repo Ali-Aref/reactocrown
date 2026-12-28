@@ -88,6 +88,8 @@ export interface NetworkCaptureConfig {
   fetch?: boolean;
   /** Instrument XMLHttpRequest. Defaults to true. */
   xhr?: boolean;
+  /** Instrument global WebSocket lifecycle events. Off by default. */
+  websocket?: boolean;
   /** Request body capture. On by default; bounded. */
   captureRequestBodies?: boolean;
   /** Response body capture. On by default; bounded. */

@@ -55,7 +55,10 @@ import {
 import {
   normalizeNetworkCaptureConfig,
   registerNetworkCapture,
+  registerWebSocketCapture,
+  supportsWebSocketCapture,
   type ResolvedNetworkCaptureConfig,
+  type WebSocketCaptureSink,
 } from "./network";
 import { safeSerialize, truncateChars } from "./serialize";
 import {
@@ -752,7 +755,14 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   }
 
   function buildNetworkEvent(
-    type: "network.start" | "network.complete" | "network.failure" | "network.cancel",
+    type:
+      | "network.start"
+      | "network.complete"
+      | "network.failure"
+      | "network.cancel"
+      | "network.websocket.start"
+      | "network.websocket.open"
+      | "network.websocket.end",
     payload: unknown,
   ): Event {
     return {
@@ -1103,6 +1113,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     if (wasTerminal) {
       return;
     }
+    removeWebSocketCapture();
     clearTimer(flushTimer);
     flushTimer = null;
     heartbeatTimer = clearTimer(heartbeatTimer);
@@ -1238,6 +1249,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           lastServerMessageAt = now();
           commandResponses.clear();
           commandInFlight.clear();
+          installWebSocketCapture(negotiation.version);
           updateStatus({
             state: "connected",
             sessionId: payload.sessionId,
@@ -1478,6 +1490,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   }
 
   let networkTeardown: (() => void) | null = null;
+  let websocketTeardown: (() => void) | null = null;
 
   function installNetworkCapture(): void {
     if (!resolved.networkCapture.enabled || networkTeardown) {
@@ -1503,7 +1516,42 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     });
   }
 
+  function installWebSocketCapture(serverVersion: string): void {
+    if (
+      !resolved.networkCapture.enabled ||
+      !resolved.networkCapture.config.websocket ||
+      websocketTeardown ||
+      !supportsWebSocketCapture(serverVersion)
+    ) {
+      return;
+    }
+    const sink: WebSocketCaptureSink = {
+      nextConnectionId: () => nextId("ws"),
+      emitWebSocketStart: (payload) => {
+        enqueueEvent(buildNetworkEvent("network.websocket.start", payload));
+      },
+      emitWebSocketOpen: (payload) => {
+        enqueueEvent(buildNetworkEvent("network.websocket.open", payload));
+      },
+      emitWebSocketEnd: (payload) => {
+        enqueueEvent(buildNetworkEvent("network.websocket.end", payload));
+      },
+    };
+    websocketTeardown = registerWebSocketCapture({
+      config: resolved.networkCapture.config,
+      sink,
+    });
+  }
+
+  function removeWebSocketCapture(): void {
+    if (websocketTeardown) {
+      websocketTeardown();
+      websocketTeardown = null;
+    }
+  }
+
   function removeNetworkCapture(): void {
+    removeWebSocketCapture();
     if (networkTeardown) {
       networkTeardown();
       networkTeardown = null;

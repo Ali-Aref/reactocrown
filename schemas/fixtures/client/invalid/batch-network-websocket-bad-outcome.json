@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "event.batch",
+  "id": "batch-ws-bad-001",
+  "timestamp": 1766544000000,
+  "payload": {
+    "seq": 1,
+    "events": [
+      {
+        "id": "evt-ws-bad",
+        "type": "network.websocket.end",
+        "timestamp": 1766544001200,
+        "payload": {
+          "requestId": "ws-001",
+          "outcome": "aborted",
+          "reason": "must not be captured"
+        }
+      }
+    ]
+  }
+}

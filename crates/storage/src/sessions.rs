@@ -640,9 +640,11 @@ pub(crate) fn session_storage_usage(
         .query_row("SELECT COUNT(*) FROM log_events", [], |row| row.get(0))
         .unwrap_or(0);
     let network_count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM network_requests", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM network_requests WHERE COALESCE(transport, '') != 'websocket'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap_or(0);
     Ok(SessionStorageUsage {
         database_bytes,

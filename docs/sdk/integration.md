@@ -70,6 +70,7 @@ const crown = __DEV__
         enabled: true,
         fetch: true,
         xhr: true,
+        websocket: true, // opt-in, desktop server 0.2.0+ required
         // Set captureRequestBodies or captureResponseBodies to false to opt out.
       },
     })
@@ -149,7 +150,12 @@ without an adapter continue to create a session per connection.
   captured request headers (including authentication) and body.
 - Manual SDK capture toggles: `consoleCapture` default off; `networkCapture`
   default off; once network capture is enabled, request/response bodies are
-  captured by default. Requests default to a 16 MiB body cap; responses have
+  captured by default, while WebSocket lifecycle capture stays off unless
+  `websocket: true` is set. WebSocket capture records connection lifecycle
+  metadata only (sanitized endpoint, open/close state, time to open, lifetime
+  and close code) and requires desktop server `0.2.0` or newer. Older desktops
+  keep receiving HTTP events only; Socket.IO message/frame bodies are not
+  captured. Requests default to a 16 MiB body cap; responses have
   no separate default cap and must fit in the 32 MiB protocol event with headers
   and JSON encoding. `maxResponseBodyBytes` can set a smaller limit. Oversized
   bodies are omitted, and older partial captures must be made again using the

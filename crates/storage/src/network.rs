@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use reactocrown_protocol::{
     HttpMethod, NetworkBody, NetworkBodyOmittedReason, NetworkTiming, NetworkTransport,
+    NetworkWebSocketOutcome,
 };
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
@@ -37,6 +38,7 @@ pub const DEFAULT_NETWORK_PAGE_LIMIT: u32 = 250;
 pub enum NetworkRequestState {
     #[default]
     Pending,
+    Open,
     Success,
     Failed,
     Cancelled,
@@ -47,6 +49,7 @@ impl NetworkRequestState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
+            Self::Open => "open",
             Self::Success => "success",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -56,6 +59,7 @@ impl NetworkRequestState {
 
     pub fn parse(value: &str) -> Self {
         match value {
+            "open" => Self::Open,
             "success" => Self::Success,
             "failed" => Self::Failed,
             "cancelled" => Self::Cancelled,
@@ -65,7 +69,7 @@ impl NetworkRequestState {
     }
 
     fn is_terminal(self) -> bool {
-        !matches!(self, Self::Pending)
+        !matches!(self, Self::Pending | Self::Open)
     }
 }
 
@@ -152,6 +156,10 @@ pub struct NetworkRow {
     pub request_body_omitted: Option<NetworkBodyOmittedReason>,
     pub response_body_omitted: Option<NetworkBodyOmittedReason>,
     pub has_timing: bool,
+    #[serde(default)]
+    pub opened_at_ms: Option<u64>,
+    #[serde(default)]
+    pub close_code: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -274,6 +282,39 @@ pub struct CapturedNetworkCancel {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedNetworkWebSocketStart {
+    pub event_id: String,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub received_at_ms: u64,
+    pub request_id: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedNetworkWebSocketOpen {
+    pub event_id: String,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub received_at_ms: u64,
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedNetworkWebSocketEnd {
+    pub event_id: String,
+    pub session_id: String,
+    pub timestamp_ms: u64,
+    pub received_at_ms: u64,
+    pub request_id: String,
+    pub outcome: NetworkWebSocketOutcome,
+    pub close_code: Option<u16>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CapturedNetworkEvent {
@@ -281,6 +322,9 @@ pub enum CapturedNetworkEvent {
     Complete(CapturedNetworkComplete),
     Failure(CapturedNetworkFailure),
     Cancel(CapturedNetworkCancel),
+    WebSocketStart(CapturedNetworkWebSocketStart),
+    WebSocketOpen(CapturedNetworkWebSocketOpen),
+    WebSocketEnd(CapturedNetworkWebSocketEnd),
 }
 
 impl CapturedNetworkEvent {
@@ -290,6 +334,9 @@ impl CapturedNetworkEvent {
             Self::Complete(event) => &event.session_id,
             Self::Failure(event) => &event.session_id,
             Self::Cancel(event) => &event.session_id,
+            Self::WebSocketStart(event) => &event.session_id,
+            Self::WebSocketOpen(event) => &event.session_id,
+            Self::WebSocketEnd(event) => &event.session_id,
         }
     }
 
@@ -299,6 +346,9 @@ impl CapturedNetworkEvent {
             Self::Complete(event) => event.timestamp_ms,
             Self::Failure(event) => event.timestamp_ms,
             Self::Cancel(event) => event.timestamp_ms,
+            Self::WebSocketStart(event) => event.timestamp_ms,
+            Self::WebSocketOpen(event) => event.timestamp_ms,
+            Self::WebSocketEnd(event) => event.timestamp_ms,
         }
     }
 }
@@ -380,12 +430,61 @@ pub fn sanitize_captured_network_cancel(cancel: &mut CapturedNetworkCancel) {
     }
 }
 
+/// Keeps scheme, host, port and path while dropping user info, query and
+/// fragment so WebSocket endpoints cannot leak credentials in captured URLs.
+pub fn sanitize_websocket_endpoint(raw_url: &str, max_chars: usize) -> String {
+    let cleaned: String = raw_url
+        .chars()
+        .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+        .collect();
+    let before_query = cleaned
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let without_userinfo = if let Some(scheme_end) = before_query.find("://") {
+        let authority_start = scheme_end + 3;
+        let authority_end = before_query[authority_start..]
+            .find('/')
+            .map(|index| authority_start + index)
+            .unwrap_or(before_query.len());
+        let authority = &before_query[authority_start..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            format!(
+                "{}{}",
+                &before_query[..authority_start],
+                &before_query[authority_start + at + 1..]
+            )
+        } else {
+            before_query
+        }
+    } else {
+        before_query
+    };
+    let (bounded, _) = truncate_chars(without_userinfo.trim(), max_chars);
+    if bounded.is_empty() {
+        "(invalid URL)".to_string()
+    } else {
+        bounded
+    }
+}
+
+pub fn sanitize_captured_network_websocket_start(start: &mut CapturedNetworkWebSocketStart) {
+    start.url = sanitize_websocket_endpoint(&start.url, MAX_NETWORK_URL_CHARS);
+}
+
 pub fn sanitize_captured_network_event(event: &mut CapturedNetworkEvent) {
     match event {
         CapturedNetworkEvent::Start(start) => sanitize_captured_network_start(start),
         CapturedNetworkEvent::Complete(complete) => sanitize_captured_network_complete(complete),
         CapturedNetworkEvent::Failure(failure) => sanitize_captured_network_failure(failure),
         CapturedNetworkEvent::Cancel(cancel) => sanitize_captured_network_cancel(cancel),
+        CapturedNetworkEvent::WebSocketStart(start) => {
+            sanitize_captured_network_websocket_start(start)
+        }
+        CapturedNetworkEvent::WebSocketOpen(_) => {}
+        CapturedNetworkEvent::WebSocketEnd(_) => {}
     }
 }
 
@@ -394,7 +493,7 @@ pub(crate) const NETWORK_ROW_COLUMNS: &str =
     n.state, n.status_code, n.status_text, n.duration_ms, n.started_at_ms, n.completed_at_ms,
     n.request_size_bytes, n.response_size_bytes, n.error_message, n.has_request_body,
     n.has_response_body, n.request_body_truncated, n.response_body_truncated,
-    n.request_body_omitted, n.response_body_omitted, n.has_timing";
+    n.request_body_omitted, n.response_body_omitted, n.has_timing, n.opened_at_ms, n.close_code";
 
 fn parse_method(value: Option<String>) -> Option<HttpMethod> {
     value.as_deref().and_then(HttpMethod::parse)
@@ -442,16 +541,22 @@ pub(crate) fn network_row_from_row(row: &rusqlite::Row<'_>) -> Result<NetworkRow
         request_body_omitted: parse_omitted(row.get(19)?),
         response_body_omitted: parse_omitted(row.get(20)?),
         has_timing: row.get::<_, i64>(21)? != 0,
+        opened_at_ms: row
+            .get::<_, Option<i64>>(22)?
+            .map(|value| value.max(0) as u64),
+        close_code: row
+            .get::<_, Option<i64>>(23)?
+            .map(|value| value.clamp(0, 65_535) as u16),
     })
 }
 
 fn detail_from_row(row: &rusqlite::Row<'_>) -> Result<NetworkDetail, rusqlite::Error> {
     let request = network_row_from_row(row)?;
-    let request_headers: Option<String> = row.get(22)?;
-    let response_headers: Option<String> = row.get(23)?;
-    let request_body: Option<String> = row.get(24)?;
-    let response_body: Option<String> = row.get(25)?;
-    let timing: Option<String> = row.get(26)?;
+    let request_headers: Option<String> = row.get(24)?;
+    let response_headers: Option<String> = row.get(25)?;
+    let request_body: Option<String> = row.get(26)?;
+    let response_body: Option<String> = row.get(27)?;
+    let timing: Option<String> = row.get(28)?;
     Ok(NetworkDetail {
         request,
         request_headers: request_headers.and_then(|raw| serde_json::from_str(&raw).ok()),
@@ -553,6 +658,15 @@ fn sync_session_count(
     )?;
     session_counts.insert(session_id.to_string(), count);
     Ok(count)
+}
+
+fn sync_http_session_count(tx: &Transaction<'_>, session_id: &str) -> Result<i64, rusqlite::Error> {
+    tx.query_row(
+        "SELECT COUNT(*) FROM network_requests
+         WHERE session_id = ?1 AND COALESCE(transport, '') != 'websocket'",
+        params![session_id],
+        |row| row.get(0),
+    )
 }
 
 pub(crate) fn apply_network_events(
@@ -818,6 +932,106 @@ pub(crate) fn apply_network_events(
                     &mut inserted_requests,
                 )?;
             }
+            CapturedNetworkEvent::WebSocketStart(start) => {
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO network_requests (
+                        session_id, request_id, transport, method, url, state,
+                        status_code, status_text, duration_ms, started_at_ms, completed_at_ms,
+                        request_size_bytes, response_size_bytes, error_message,
+                        has_request_body, has_response_body, request_body_truncated,
+                        response_body_truncated, request_body_omitted, response_body_omitted,
+                        has_timing, opened_at_ms, close_code, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, 'websocket', NULL, ?3, 'pending',
+                        NULL, NULL, NULL, ?4, NULL, NULL, NULL, NULL,
+                        0, 0, 0, 0, NULL, NULL, 0, NULL, NULL, ?5, ?6)",
+                    params![
+                        start.session_id,
+                        start.request_id,
+                        start.url,
+                        start.timestamp_ms as i64,
+                        start.received_at_ms as i64,
+                        start.received_at_ms as i64,
+                    ],
+                )?;
+                if inserted > 0 {
+                    sync_session_count(&tx, &start.session_id, session_counts)?;
+                    *total_count = total_count.saturating_add(1);
+                    inserted_requests += 1;
+                }
+            }
+            CapturedNetworkEvent::WebSocketOpen(open) => {
+                tx.execute(
+                    "UPDATE network_requests SET
+                        state = 'open',
+                        opened_at_ms = COALESCE(opened_at_ms, ?3),
+                        updated_at_ms = ?4
+                     WHERE session_id = ?1 AND request_id = ?2
+                       AND transport = 'websocket' AND state = 'pending'",
+                    params![
+                        open.session_id,
+                        open.request_id,
+                        open.timestamp_ms as i64,
+                        open.received_at_ms as i64,
+                    ],
+                )?;
+            }
+            CapturedNetworkEvent::WebSocketEnd(end) => {
+                let existing = find_existing(&tx, &end.session_id, &end.request_id)?;
+                if let Some(row) = existing {
+                    let is_websocket = tx
+                        .query_row(
+                            "SELECT transport FROM network_requests WHERE id = ?1",
+                            params![row.id],
+                            |row| row.get::<_, Option<String>>(0),
+                        )
+                        .optional()?
+                        .flatten()
+                        .is_some_and(|transport| transport == "websocket");
+                    if is_websocket
+                        && !row.state.is_terminal()
+                        && matches!(
+                            row.state,
+                            NetworkRequestState::Pending | NetworkRequestState::Open
+                        )
+                    {
+                        let state = match end.outcome {
+                            NetworkWebSocketOutcome::Closed => NetworkRequestState::Success,
+                            NetworkWebSocketOutcome::Failed => NetworkRequestState::Failed,
+                        };
+                        let duration = (end.timestamp_ms as i64 - row.started_at_ms)
+                            .max(0)
+                            .min(MAX_NETWORK_TIMING_MS as i64);
+                        let message = if state == NetworkRequestState::Failed {
+                            Some(
+                                end.close_code
+                                    .map(|code| format!("WebSocket closed with code {code}."))
+                                    .unwrap_or_else(|| "WebSocket connection failed.".to_string()),
+                            )
+                        } else {
+                            None
+                        };
+                        tx.execute(
+                            "UPDATE network_requests SET
+                                state = ?2,
+                                duration_ms = ?3,
+                                completed_at_ms = ?4,
+                                close_code = ?5,
+                                error_message = COALESCE(?6, error_message),
+                                updated_at_ms = ?7
+                             WHERE id = ?1",
+                            params![
+                                row.id,
+                                state.as_str(),
+                                duration,
+                                end.timestamp_ms as i64,
+                                end.close_code.map(i64::from),
+                                message,
+                                end.received_at_ms as i64,
+                            ],
+                        )?;
+                    }
+                }
+            }
         }
     }
 
@@ -836,7 +1050,7 @@ pub(crate) fn apply_network_events(
             removed_total += deleted;
             sync_session_count(&tx, session_id, session_counts)?;
         }
-        let session_count = *session_counts.get(session_id).unwrap_or(&0);
+        let http_count = sync_http_session_count(&tx, session_id)?;
         let max_activity = activity.get(session_id).copied().unwrap_or(0);
         tx.execute(
             "UPDATE sessions SET
@@ -846,7 +1060,7 @@ pub(crate) fn apply_network_events(
                     ELSE last_network_at_ms
                 END
              WHERE id = ?1",
-            params![session_id, session_count, max_activity],
+            params![session_id, http_count, max_activity],
         )?;
     }
     *total_count = (*total_count - removed_total).max(0);
@@ -867,7 +1081,8 @@ pub(crate) fn apply_network_events(
             params![overflow],
         )?;
         for session_id in affected {
-            let remaining = sync_session_count(&tx, &session_id, session_counts)?;
+            let _ = sync_session_count(&tx, &session_id, session_counts)?;
+            let remaining = sync_http_session_count(&tx, &session_id)?;
             tx.execute(
                 "UPDATE sessions SET network_count = ?2 WHERE id = ?1",
                 params![session_id, remaining],
@@ -964,9 +1179,12 @@ pub(crate) fn mark_session_network_interrupted(
         "UPDATE network_requests SET
             state = 'interrupted',
             completed_at_ms = COALESCE(completed_at_ms, ?2),
-            error_message = COALESCE(error_message, 'Session disconnected before the request completed.'),
+            error_message = COALESCE(error_message,
+                CASE WHEN transport = 'websocket'
+                    THEN 'Session disconnected before the WebSocket connection ended.'
+                    ELSE 'Session disconnected before the request completed.' END),
             updated_at_ms = ?2
-         WHERE session_id = ?1 AND state = 'pending'",
+         WHERE session_id = ?1 AND state IN ('pending', 'open')",
         params![session_id, now],
     )
 }
@@ -980,9 +1198,30 @@ pub(crate) fn mark_all_network_interrupted(
         "UPDATE network_requests SET
             state = 'interrupted',
             completed_at_ms = COALESCE(completed_at_ms, started_at_ms),
-            error_message = COALESCE(error_message, 'Session ended before the request completed.'),
+            error_message = COALESCE(error_message,
+                CASE WHEN transport = 'websocket'
+                    THEN 'Session ended before the WebSocket connection ended.'
+                    ELSE 'Session ended before the request completed.' END),
             updated_at_ms = ?1
-         WHERE state = 'pending'",
+         WHERE state IN ('pending', 'open')",
+        params![now],
+    )
+}
+
+/// Marks live WebSocket rows interrupted when preservation is turned off so
+/// they do not remain open after later transition events are rejected.
+pub(crate) fn interrupt_live_websockets(
+    connection: &Connection,
+    now_ms: u64,
+) -> Result<usize, rusqlite::Error> {
+    let now = now_ms.min(i64::MAX as u64) as i64;
+    connection.execute(
+        "UPDATE network_requests SET
+            state = 'interrupted',
+            completed_at_ms = COALESCE(completed_at_ms, ?1),
+            error_message = COALESCE(error_message, 'Network preservation was turned off before the WebSocket connection ended.'),
+            updated_at_ms = ?1
+         WHERE transport = 'websocket' AND state IN ('pending', 'open')",
         params![now],
     )
 }
@@ -1062,7 +1301,7 @@ fn build_network_filter(query: &NetworkQuery) -> Result<(String, Vec<SqlValue>),
             "3xx" => "n.status_code BETWEEN 300 AND 399",
             "4xx" => "n.status_code BETWEEN 400 AND 499",
             "5xx" => "n.status_code >= 500",
-            "pending" => "n.state = 'pending'",
+            "pending" => "n.state IN ('pending', 'open')",
             "failed" => "(n.state IN ('failed', 'interrupted') OR n.status_code >= 400)",
             "cancelled" => "n.state = 'cancelled'",
             _ => "1 = 0",
@@ -1097,7 +1336,7 @@ fn sort_expression(field: NetworkSortField) -> &'static str {
         NetworkSortField::Method => "COALESCE(n.method, '')",
         NetworkSortField::Endpoint => "n.url",
         NetworkSortField::Status => {
-            "CASE WHEN n.status_code IS NOT NULL THEN n.status_code WHEN n.state = 'failed' THEN -2 WHEN n.state = 'interrupted' THEN -3 WHEN n.state = 'cancelled' THEN -4 WHEN n.state = 'pending' THEN -5 ELSE -1 END"
+            "CASE WHEN n.status_code IS NOT NULL THEN n.status_code WHEN n.state = 'open' THEN -1 WHEN n.state = 'failed' THEN -2 WHEN n.state = 'interrupted' THEN -3 WHEN n.state = 'cancelled' THEN -4 WHEN n.state = 'pending' THEN -5 ELSE -6 END"
         }
         NetworkSortField::Transport => "COALESCE(n.transport, '')",
         NetworkSortField::Duration => "COALESCE(n.duration_ms, -1)",
@@ -1268,10 +1507,10 @@ fn network_facets(
             "SELECT
                 COUNT(*),
                 COALESCE(SUM(CASE WHEN state IN ('failed', 'interrupted') OR COALESCE(status_code, 0) >= 400 THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN state IN ('pending', 'open') THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN state = 'cancelled' THEN 1 ELSE 0 END), 0),
-                AVG(CASE WHEN duration_ms IS NOT NULL THEN duration_ms END),
-                COALESCE(SUM(COALESCE(response_size_bytes, 0)), 0)
+                AVG(CASE WHEN duration_ms IS NOT NULL AND COALESCE(transport, '') != 'websocket' THEN duration_ms END),
+                COALESCE(SUM(CASE WHEN COALESCE(transport, '') != 'websocket' THEN COALESCE(response_size_bytes, 0) ELSE 0 END), 0)
              FROM network_requests WHERE session_id = ?1",
             params![session_id],
             |row| {
@@ -1296,7 +1535,7 @@ const DETAIL_SELECT: &str = "SELECT n.id, n.session_id, n.request_id, n.transpor
     n.state, n.status_code, n.status_text, n.duration_ms, n.started_at_ms, n.completed_at_ms,
     n.request_size_bytes, n.response_size_bytes, n.error_message, n.has_request_body,
     n.has_response_body, n.request_body_truncated, n.response_body_truncated,
-    n.request_body_omitted, n.response_body_omitted, n.has_timing,
+    n.request_body_omitted, n.response_body_omitted, n.has_timing, n.opened_at_ms, n.close_code,
     d.request_headers_json, d.response_headers_json, d.request_body_json,
     d.response_body_json, d.timing_json
     FROM network_requests n
@@ -1376,25 +1615,31 @@ pub(crate) fn import_network_details(
             continue;
         }
         sanitize_network_detail(&mut detail);
-        let (state, completed_at, error_message) =
-            if detail.request.state == NetworkRequestState::Pending {
-                (
-                    NetworkRequestState::Interrupted,
-                    detail
-                        .request
-                        .completed_at_ms
-                        .or(Some(detail.request.started_at_ms)),
-                    Some(detail.request.error_message.clone().unwrap_or_else(|| {
+        let (state, completed_at, error_message) = if detail.request.state
+            == NetworkRequestState::Pending
+            || detail.request.state == NetworkRequestState::Open
+        {
+            (
+                NetworkRequestState::Interrupted,
+                detail
+                    .request
+                    .completed_at_ms
+                    .or(Some(detail.request.started_at_ms)),
+                Some(detail.request.error_message.clone().unwrap_or_else(|| {
+                    if detail.request.transport == Some(NetworkTransport::Websocket) {
+                        "Imported while the WebSocket connection was still active.".to_string()
+                    } else {
                         "Imported while the request was still pending.".to_string()
-                    })),
-                )
-            } else {
-                (
-                    detail.request.state,
-                    detail.request.completed_at_ms,
-                    detail.request.error_message.clone(),
-                )
-            };
+                    }
+                })),
+            )
+        } else {
+            (
+                detail.request.state,
+                detail.request.completed_at_ms,
+                detail.request.error_message.clone(),
+            )
+        };
         let started = detail.request.started_at_ms.min(i64::MAX as u64) as i64;
         let completed = completed_at.map(|value| value.min(i64::MAX as u64) as i64);
         latest_activity = latest_activity.max(started).max(completed.unwrap_or(0));
@@ -1415,9 +1660,9 @@ pub(crate) fn import_network_details(
                     request_size_bytes, response_size_bytes, error_message,
                     has_request_body, has_response_body, request_body_truncated,
                     response_body_truncated, request_body_omitted, response_body_omitted,
-                    has_timing, created_at_ms, updated_at_ms
+                    has_timing, opened_at_ms, close_code, created_at_ms, updated_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
                 params![
                     session_id,
                     detail.request.request_id,
@@ -1458,6 +1703,11 @@ pub(crate) fn import_network_details(
                         .response_body_omitted
                         .map(|value| value.as_str()),
                     i64::from(detail.request.has_timing),
+                    detail
+                        .request
+                        .opened_at_ms
+                        .map(|value| value.min(i64::MAX as u64) as i64),
+                    detail.request.close_code.map(i64::from),
                     started,
                     updated_at,
                 ],
@@ -1490,7 +1740,8 @@ pub(crate) fn import_network_details(
     }
     let count: i64 = tx
         .query_row(
-            "SELECT COUNT(*) FROM network_requests WHERE session_id = ?1",
+            "SELECT COUNT(*) FROM network_requests
+             WHERE session_id = ?1 AND COALESCE(transport, '') != 'websocket'",
             params![session_id],
             |row| row.get(0),
         )
@@ -1510,8 +1761,13 @@ pub(crate) fn import_network_details(
 }
 
 fn sanitize_network_detail(detail: &mut NetworkDetail) {
-    let (url, _) = truncate_chars(&detail.request.url, MAX_NETWORK_URL_CHARS);
-    detail.request.url = url;
+    let raw_url = if detail.request.transport == Some(NetworkTransport::Websocket) {
+        sanitize_websocket_endpoint(&detail.request.url, MAX_NETWORK_URL_CHARS)
+    } else {
+        let (url, _) = truncate_chars(&detail.request.url, MAX_NETWORK_URL_CHARS);
+        url
+    };
+    detail.request.url = raw_url;
     if let Some(status_text) = &detail.request.status_text {
         let (safe, _) = truncate_chars(status_text, MAX_NETWORK_STATUS_TEXT_CHARS);
         detail.request.status_text = Some(safe);

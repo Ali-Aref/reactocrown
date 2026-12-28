@@ -124,6 +124,7 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
       enabled: true,
       fetch: true,
       xhr: true,
+      websocket: true,
       captureRequestBodies: config.captureNetworkBodies ?? true,
       captureResponseBodies: config.captureNetworkBodies ?? true,
     },

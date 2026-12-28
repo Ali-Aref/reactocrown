@@ -44,7 +44,12 @@ const STATUS_TONE_CLASS: Record<StatusTone, string> = {
 
 function completionLabel(detail: NetworkDetail): string {
   if (detail.state === "pending") {
-    return "Still pending";
+    return detail.transport === "websocket" ? "Still connecting" : "Still pending";
+  }
+  if (detail.state === "open") {
+    return detail.openedAtMs !== null && detail.openedAtMs !== undefined
+      ? `Opened ${formatNetworkTimestamp(detail.openedAtMs)}`
+      : "Open";
   }
   if (detail.completedAtMs === null) {
     switch (detail.state) {
@@ -55,7 +60,7 @@ function completionLabel(detail: NetworkDetail): string {
       case "interrupted":
         return "Interrupted";
       default:
-        return "Not completed";
+        return detail.transport === "websocket" ? "Closed" : "Not completed";
     }
   }
   const prefix =
@@ -65,16 +70,18 @@ function completionLabel(detail: NetworkDetail): string {
         ? "Cancelled"
         : detail.state === "interrupted"
           ? "Interrupted"
-          : "Completed";
+          : detail.transport === "websocket"
+            ? "Closed"
+            : "Completed";
   return `${prefix} ${formatNetworkTimestamp(detail.completedAtMs)}`;
 }
 
 function completedFieldValue(detail: NetworkDetail): string {
   if (detail.state === "pending") {
-    return "Still pending";
+    return detail.transport === "websocket" ? "Still connecting" : "Still pending";
   }
   if (detail.completedAtMs === null) {
-    return networkStateLabel(detail.state);
+    return networkStateLabel(detail.state, detail.transport);
   }
   return formatNetworkTimestamp(detail.completedAtMs);
 }
@@ -86,6 +93,28 @@ interface RequestIssue {
 }
 
 function getRequestIssue(detail: NetworkDetail): RequestIssue | null {
+  if (detail.transport === "websocket") {
+    if (detail.state === "failed") {
+      return {
+        tone: "error",
+        title: "WebSocket connection failed",
+        body:
+          detail.errorMessage ??
+          (detail.closeCode != null
+            ? `WebSocket closed with code ${detail.closeCode}.`
+            : "The WebSocket connection failed."),
+      };
+    }
+    if (detail.state === "interrupted") {
+      return {
+        tone: "warning",
+        title: "Connection interrupted",
+        body:
+          detail.errorMessage ?? "The session disconnected before the WebSocket connection ended.",
+      };
+    }
+    return null;
+  }
   if (detail.state === "failed") {
     return {
       tone: "error",
@@ -137,6 +166,9 @@ function getRequestIssue(detail: NetworkDetail): RequestIssue | null {
 }
 
 function statusValueClass(detail: NetworkDetail): string {
+  if (detail.state === "open") {
+    return "text-success";
+  }
   if (detail.state === "failed") {
     return "text-error";
   }
@@ -457,6 +489,7 @@ export function RequestDetail({
 
   const issue = getRequestIssue(detail);
   const statusText = formatNetworkStatus(detail);
+  const isWebSocket = detail.transport === "websocket";
   const responseOmittedMessage = detail.responseBodyOmitted
     ? bodyOmittedMessage(detail.responseBodyOmitted, "response", detail)
     : (detail.responseBodyUnavailable ?? null);
@@ -479,7 +512,12 @@ export function RequestDetail({
           ) : (
             <span className="font-mono text-[11px] font-semibold text-muted">—</span>
           )}
-          <RequestStatusBadge status={detail.statusCode} state={detail.state} variant="pill" />
+          <RequestStatusBadge
+            status={detail.statusCode}
+            state={detail.state}
+            transport={detail.transport}
+            variant="pill"
+          />
           <span
             className={cn(
               "font-mono text-[11px] leading-4 text-secondary",
@@ -489,14 +527,19 @@ export function RequestDetail({
             {formatDuration(detail.durationMs)}
           </span>
           <span className="ml-auto font-mono text-[10px] leading-[14px] text-muted">
-            {formatBytes(detail.responseSizeBytes)}
+            {isWebSocket
+              ? detail.closeCode != null
+                ? `Close ${detail.closeCode}`
+                : "—"
+              : formatBytes(detail.responseSizeBytes)}
           </span>
         </div>
         <div className="break-all font-mono text-[11px] leading-4 text-secondary">
-          {detail.url || "Request URL was not reported."}
+          {detail.url ||
+            (isWebSocket ? "WebSocket URL was not reported." : "Request URL was not reported.")}
         </div>
         <div className="flex items-center gap-1.5 font-mono text-[10px] leading-[14px] text-muted">
-          <span>{detail.transport ?? "transport not reported"}</span>
+          <span>{isWebSocket ? "WebSocket" : (detail.transport ?? "transport not reported")}</span>
           <span aria-hidden="true">·</span>
           <span>Started {formatNetworkTimestamp(detail.startedAtMs)}</span>
           <span className="ml-auto hidden truncate text-right lg:inline">
@@ -508,9 +551,13 @@ export function RequestDetail({
       <Tabs defaultValue="overview" className="min-h-0 flex-1">
         <TabsList className="bg-surface">
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="headers">Headers</TabsTrigger>
-          <TabsTrigger value="payload">Payload</TabsTrigger>
-          <TabsTrigger value="response">Response</TabsTrigger>
+          {!isWebSocket ? (
+            <>
+              <TabsTrigger value="headers">Headers</TabsTrigger>
+              <TabsTrigger value="payload">Payload</TabsTrigger>
+              <TabsTrigger value="response">Response</TabsTrigger>
+            </>
+          ) : null}
           <TabsTrigger value="timing">Timing</TabsTrigger>
         </TabsList>
 
@@ -519,47 +566,105 @@ export function RequestDetail({
             <FieldList
               style="inspector"
               align="right"
-              fields={[
-                {
-                  label: "Request URL",
-                  value: (
-                    <span className="break-all text-[10.5px]">{detail.url || "Not reported"}</span>
-                  ),
-                },
-                { label: "Method", value: detail.method ?? "Not reported" },
-                {
-                  label: "Status",
-                  value: (
-                    <span className={statusValueClass(detail)}>
-                      {statusText}
-                      {detail.statusText ? ` ${detail.statusText}` : ""}
-                    </span>
-                  ),
-                },
-                { label: "Duration", value: formatDuration(detail.durationMs) },
-                {
-                  label: "Request size",
-                  value:
-                    detail.requestSizeBytes !== null
-                      ? formatBytes(detail.requestSizeBytes)
-                      : "Not reported",
-                },
-                {
-                  label: "Response size",
-                  value:
-                    detail.responseSizeBytes !== null
-                      ? formatBytes(detail.responseSizeBytes)
-                      : "Not reported",
-                },
-                { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
-                {
-                  label: detail.state === "success" ? "Completed" : "Ended",
-                  value: completedFieldValue(detail),
-                },
-                { label: "State", value: networkStateLabel(detail.state) },
-                { label: "Transport", value: detail.transport ?? "Not reported" },
-                { label: "Request ID", value: detail.requestId },
-              ]}
+              fields={
+                isWebSocket
+                  ? [
+                      {
+                        label: "Connection URL",
+                        value: (
+                          <span className="break-all text-[10.5px]">
+                            {detail.url || "Not reported"}
+                          </span>
+                        ),
+                      },
+                      {
+                        label: "State",
+                        value: (
+                          <span className={statusValueClass(detail)}>
+                            {networkStateLabel(detail.state, "websocket")}
+                          </span>
+                        ),
+                      },
+                      {
+                        label: "Time to open",
+                        value:
+                          detail.openedAtMs != null
+                            ? formatDuration(Math.max(0, detail.openedAtMs - detail.startedAtMs))
+                            : "Not opened",
+                      },
+                      {
+                        label: "Connection lifetime",
+                        value:
+                          detail.completedAtMs != null
+                            ? formatDuration(detail.durationMs)
+                            : "Still active",
+                      },
+                      {
+                        label: "Started",
+                        value: formatNetworkTimestamp(detail.startedAtMs),
+                      },
+                      {
+                        label: "Opened",
+                        value:
+                          detail.openedAtMs != null
+                            ? formatNetworkTimestamp(detail.openedAtMs)
+                            : "Not reported",
+                      },
+                      {
+                        label: detail.state === "success" ? "Closed" : "Ended",
+                        value: completedFieldValue(detail),
+                      },
+                      {
+                        label: "Close code",
+                        value: detail.closeCode != null ? String(detail.closeCode) : "Not reported",
+                      },
+                      { label: "Transport", value: "websocket" },
+                      { label: "Request ID", value: detail.requestId },
+                    ]
+                  : [
+                      {
+                        label: "Request URL",
+                        value: (
+                          <span className="break-all text-[10.5px]">
+                            {detail.url || "Not reported"}
+                          </span>
+                        ),
+                      },
+                      { label: "Method", value: detail.method ?? "Not reported" },
+                      {
+                        label: "Status",
+                        value: (
+                          <span className={statusValueClass(detail)}>
+                            {statusText}
+                            {detail.statusText ? ` ${detail.statusText}` : ""}
+                          </span>
+                        ),
+                      },
+                      { label: "Duration", value: formatDuration(detail.durationMs) },
+                      {
+                        label: "Request size",
+                        value:
+                          detail.requestSizeBytes !== null
+                            ? formatBytes(detail.requestSizeBytes)
+                            : "Not reported",
+                      },
+                      {
+                        label: "Response size",
+                        value:
+                          detail.responseSizeBytes !== null
+                            ? formatBytes(detail.responseSizeBytes)
+                            : "Not reported",
+                      },
+                      { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
+                      {
+                        label: detail.state === "success" ? "Completed" : "Ended",
+                        value: completedFieldValue(detail),
+                      },
+                      { label: "State", value: networkStateLabel(detail.state) },
+                      { label: "Transport", value: detail.transport ?? "Not reported" },
+                      { label: "Request ID", value: detail.requestId },
+                    ]
+              }
             />
             {issue ? (
               <div
@@ -591,136 +696,189 @@ export function RequestDetail({
         </TabsContent>
 
         <TabsContent value="headers">
-          <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
-            <HeaderSection
-              title="Request headers"
-              headers={detail.requestHeaders}
-              emptyMessage="No request headers were captured."
-            />
-            <HeaderSection
-              title="Response headers"
-              headers={detail.responseHeaders}
-              emptyMessage="No response headers were captured."
-            />
-          </div>
+          {!isWebSocket ? (
+            <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
+              <HeaderSection
+                title="Request headers"
+                headers={detail.requestHeaders}
+                emptyMessage="No request headers were captured."
+              />
+              <HeaderSection
+                title="Response headers"
+                headers={detail.responseHeaders}
+                emptyMessage="No response headers were captured."
+              />
+            </div>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="payload">
-          <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
-            <QueryParameters url={detail.url} />
-            <PayloadViewer
-              title="Request body"
-              body={detail.requestBody}
-              omittedMessage={requestBodyOmittedMessage ?? "No request body was captured."}
-              truncatedMessage="Request body was truncated at the configured capture limit. The app sent its original body."
-              copyLabel="Copy request payload"
-              copyName="Request payload"
-              searchLabel="Search request payload"
-            />
-          </div>
+          {!isWebSocket ? (
+            <div className="flex flex-col gap-3 px-3 pb-2 pt-2">
+              <QueryParameters url={detail.url} />
+              <PayloadViewer
+                title="Request body"
+                body={detail.requestBody}
+                omittedMessage={requestBodyOmittedMessage ?? "No request body was captured."}
+                truncatedMessage="Request body was truncated at the configured capture limit. The app sent its original body."
+                copyLabel="Copy request payload"
+                copyName="Request payload"
+                searchLabel="Search request payload"
+              />
+            </div>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="response">
-          <div className="flex flex-col gap-2.5 px-3 pb-2 pt-2">
-            <PayloadViewer
-              title="Response body"
-              body={detail.responseBody}
-              omittedMessage={
-                responseOmittedMessage ??
-                detail.errorMessage ??
-                (detail.state === "pending"
-                  ? "The request is still pending; no response has been received."
-                  : "No response body was captured.")
-              }
-              truncatedMessage="This capture contains only part of the response body. Send the request again with the updated SDK to capture it again."
-              searchLabel="Search response payload"
-            />
-            {detail.responseNote ? (
-              <p className="rounded-[4px] border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
-                {detail.responseNote}
-              </p>
-            ) : null}
-            {detail.errorMessage && detail.responseBody === null ? (
-              <div
-                className={cn(
-                  "flex items-start gap-2 rounded-[4px] border px-3 py-2 text-[11px] leading-4",
-                  detail.state === "failed"
-                    ? "tint-error text-error"
-                    : "tint-warning text-secondary",
-                )}
-              >
-                <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                <span>{detail.errorMessage}</span>
-              </div>
-            ) : null}
-          </div>
+          {!isWebSocket ? (
+            <div className="flex flex-col gap-2.5 px-3 pb-2 pt-2">
+              <PayloadViewer
+                title="Response body"
+                body={detail.responseBody}
+                omittedMessage={
+                  responseOmittedMessage ??
+                  detail.errorMessage ??
+                  (detail.state === "pending"
+                    ? "The request is still pending; no response has been received."
+                    : "No response body was captured.")
+                }
+                truncatedMessage="This capture contains only part of the response body. Send the request again with the updated SDK to capture it again."
+                searchLabel="Search response payload"
+              />
+              {detail.responseNote ? (
+                <p className="rounded-[4px] border px-3 py-2 text-[11px] leading-4 text-secondary tint-warning">
+                  {detail.responseNote}
+                </p>
+              ) : null}
+              {detail.errorMessage && detail.responseBody === null ? (
+                <div
+                  className={cn(
+                    "flex items-start gap-2 rounded-[4px] border px-3 py-2 text-[11px] leading-4",
+                    detail.state === "failed"
+                      ? "tint-error text-error"
+                      : "tint-warning text-secondary",
+                  )}
+                >
+                  <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{detail.errorMessage}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </TabsContent>
 
         <TabsContent value="timing">
           <div className="flex flex-col gap-2.5 px-3 pb-2 pt-2">
-            <FieldList
-              style="inspector"
-              align="right"
-              fields={[
-                { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
-                {
-                  label: detail.state === "success" ? "Completed" : "Ended",
-                  value: completedFieldValue(detail),
-                },
-                { label: "Total duration", value: formatDuration(detail.durationMs) },
-              ]}
-            />
-            {hasTimingValues && timing ? (
-              <section className="flex flex-col gap-1.5">
-                <h3 className={SECTION_LABEL}>Reported timing phases</h3>
+            {isWebSocket ? (
+              <>
                 <FieldList
                   style="inspector"
                   align="right"
                   fields={[
+                    { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
                     {
-                      label: "DNS",
+                      label: "Time to open",
                       value:
-                        timing.dnsMs !== undefined
-                          ? formatDuration(timing.dnsMs)
-                          : "Not reported by SDK",
+                        detail.openedAtMs != null
+                          ? formatDuration(Math.max(0, detail.openedAtMs - detail.startedAtMs))
+                          : "Not opened",
                     },
                     {
-                      label: "Connect",
+                      label: "Opened",
                       value:
-                        timing.connectMs !== undefined
-                          ? formatDuration(timing.connectMs)
-                          : "Not reported by SDK",
+                        detail.openedAtMs != null
+                          ? formatNetworkTimestamp(detail.openedAtMs)
+                          : "Not reported",
                     },
                     {
-                      label: "TLS",
-                      value:
-                        timing.tlsMs !== undefined
-                          ? formatDuration(timing.tlsMs)
-                          : "Not reported by SDK",
+                      label: detail.state === "success" ? "Closed" : "Ended",
+                      value: completedFieldValue(detail),
                     },
                     {
-                      label: "Waiting (TTFB)",
+                      label: "Connection lifetime",
                       value:
-                        timing.waitingMs !== undefined
-                          ? formatDuration(timing.waitingMs)
-                          : "Not reported by SDK",
+                        detail.completedAtMs != null
+                          ? formatDuration(detail.durationMs)
+                          : "Still active",
                     },
                     {
-                      label: "Download",
-                      value:
-                        timing.downloadMs !== undefined
-                          ? formatDuration(timing.downloadMs)
-                          : "Not reported by SDK",
+                      label: "Close code",
+                      value: detail.closeCode != null ? String(detail.closeCode) : "Not reported",
                     },
                   ]}
                 />
-              </section>
-            ) : null}
-            <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
-              {hasTimingValues
-                ? "Only timing phases reported by the connected SDK are shown. Missing phases are never estimated."
-                : "Only total duration is available from fetch/XMLHttpRequest instrumentation. Detailed timing phases (DNS, connect, TLS, TTFB, download) were not reported by the SDK and are never estimated."}
-            </p>
+                <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
+                  WebSocket lifecycle times come from the SDK constructor, open and close events.
+                  Network timing phases are not reported for connections and are never estimated.
+                </p>
+              </>
+            ) : (
+              <>
+                <FieldList
+                  style="inspector"
+                  align="right"
+                  fields={[
+                    { label: "Started", value: formatNetworkTimestamp(detail.startedAtMs) },
+                    {
+                      label: detail.state === "success" ? "Completed" : "Ended",
+                      value: completedFieldValue(detail),
+                    },
+                    { label: "Total duration", value: formatDuration(detail.durationMs) },
+                  ]}
+                />
+                {hasTimingValues && timing ? (
+                  <section className="flex flex-col gap-1.5">
+                    <h3 className={SECTION_LABEL}>Reported timing phases</h3>
+                    <FieldList
+                      style="inspector"
+                      align="right"
+                      fields={[
+                        {
+                          label: "DNS",
+                          value:
+                            timing.dnsMs !== undefined
+                              ? formatDuration(timing.dnsMs)
+                              : "Not reported by SDK",
+                        },
+                        {
+                          label: "Connect",
+                          value:
+                            timing.connectMs !== undefined
+                              ? formatDuration(timing.connectMs)
+                              : "Not reported by SDK",
+                        },
+                        {
+                          label: "TLS",
+                          value:
+                            timing.tlsMs !== undefined
+                              ? formatDuration(timing.tlsMs)
+                              : "Not reported by SDK",
+                        },
+                        {
+                          label: "Waiting (TTFB)",
+                          value:
+                            timing.waitingMs !== undefined
+                              ? formatDuration(timing.waitingMs)
+                              : "Not reported by SDK",
+                        },
+                        {
+                          label: "Download",
+                          value:
+                            timing.downloadMs !== undefined
+                              ? formatDuration(timing.downloadMs)
+                              : "Not reported by SDK",
+                        },
+                      ]}
+                    />
+                  </section>
+                ) : null}
+                <p className="rounded-[4px] border border-border bg-background px-3 py-2.5 text-[11px] leading-4 text-muted">
+                  {hasTimingValues
+                    ? "Only timing phases reported by the connected SDK are shown. Missing phases are never estimated."
+                    : "Only total duration is available from fetch/XMLHttpRequest instrumentation. Detailed timing phases (DNS, connect, TLS, TTFB, download) were not reported by the SDK and are never estimated."}
+                </p>
+              </>
+            )}
           </div>
         </TabsContent>
       </Tabs>
@@ -740,6 +898,7 @@ export function RequestDetailFooter({
   exportDisabledReason?: string;
 }) {
   const disabled = detail === null;
+  const isWebSocket = detail?.transport === "websocket";
   const responseBody = detail?.responseBody ?? null;
   return (
     <>
@@ -749,45 +908,52 @@ export function RequestDetailFooter({
         disabled={disabled}
         onClick={() => {
           if (detail) {
-            void copyText(detail.url, "Request URL");
+            void copyText(
+              detail.url,
+              detail.transport === "websocket" ? "WebSocket URL" : "Request URL",
+            );
           }
         }}
       >
         <Copy aria-hidden="true" className="size-3" />
         Copy URL
       </Button>
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={disabled || !responseBody}
-        title={
-          responseBody
-            ? "Copy the captured response body"
-            : "No response body was captured for this request"
-        }
-        onClick={() => {
-          if (responseBody) {
-            void copyText(rawBodyText(responseBody.value), "Response");
-          }
-        }}
-      >
-        <Copy aria-hidden="true" className="size-3" />
-        Copy Response
-      </Button>
-      <Button
-        variant="outline"
-        size="xs"
-        disabled={disabled}
-        title="Copy a cURL command with the captured request headers"
-        onClick={() => {
-          if (detail) {
-            void copyText(buildCurl(detail), "cURL command");
-          }
-        }}
-      >
-        <Terminal aria-hidden="true" className="size-3" />
-        Copy cURL
-      </Button>
+      {!isWebSocket ? (
+        <>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={disabled || !responseBody}
+            title={
+              responseBody
+                ? "Copy the captured response body"
+                : "No response body was captured for this request"
+            }
+            onClick={() => {
+              if (responseBody) {
+                void copyText(rawBodyText(responseBody.value), "Response");
+              }
+            }}
+          >
+            <Copy aria-hidden="true" className="size-3" />
+            Copy Response
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={disabled}
+            title="Copy a cURL command with the captured request headers"
+            onClick={() => {
+              if (detail) {
+                void copyText(buildCurl(detail), "cURL command");
+              }
+            }}
+          >
+            <Terminal aria-hidden="true" className="size-3" />
+            Copy cURL
+          </Button>
+        </>
+      ) : null}
       <Button
         variant="outline"
         size="xs"

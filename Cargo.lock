@@ -2414,7 +2414,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
 name = "reactocrown"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reactocrown-core",
  "reactocrown-protocol",
@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "reactocrown-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reactocrown-protocol",
  "reactocrown-storage",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "reactocrown-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "reactocrown-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "reactocrown-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reactocrown-protocol",
  "rusqlite",

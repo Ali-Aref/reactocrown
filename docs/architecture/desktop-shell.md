@@ -395,14 +395,19 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   streams/oversized/unsupported payloads. Hook installs on connect and is restored on disconnect/terminal
   states.
 - Protocol v1 adds `network.start`, `network.complete`, `network.failure` and
-  `network.cancel` events with correlation IDs and bounded fields; schemas,
-  fixtures, TS/Rust validators all cover them. See
+  `network.cancel` events with correlation IDs and bounded fields; additive
+  `network.websocket.start/open/end` events capture opted-in global WebSocket
+  connection lifecycle metadata (desktop server `0.2.0`+). Schemas, fixtures,
+  TS/Rust validators all cover them. See
   [network-capture.md](network-capture.md).
 - `crates/storage` migration 2 adds `network_requests` metadata and lazy
-  `network_details` tables plus session counters; existing v1 databases upgrade
+  `network_details` tables plus session counters; migration 11 adds WebSocket
+  `opened_at_ms`/`close_code` plus the `open` state; existing databases upgrade
   in place. Keyset queries support chronological latest/older/newer windows,
-  filters, sorting, lazy detail and session-scoped clear/export. Unfinished
-  requests become interrupted on disconnect or unclean reopen.
+  filters (including WebSocket transport), sorting, lazy detail and
+  session-scoped clear/export. Unfinished HTTP requests and connecting/open
+  WebSocket rows become interrupted on disconnect, preservation-off or unclean
+  reopen.
 - Tauri exposes `query_network`, `query_network_rows`, `get_network_request_detail`,
   `clear_session_network`, `export_session_network`, `export_network_request`
   and `set_network_preservation`; `LiveUpdate` adds a bounded-coalesced

@@ -40,6 +40,10 @@ last_log_at_ms, last_network_at_ms)` and pending network requests are marked
   navigation and command tables. It excludes SQLite indexes/FTS shadow tables
   and is displayed as **Size (est.)**. Global database size in the summary
   strip is the actual SQLite file plus `-wal`/`-shm` size where available.
+- `LogSessionSummary` also exposes additive `websocketCount` (derived from
+  WebSocket rows) so existing HTTP `networkCount` request totals remain
+  unchanged; migration 11 adds nullable `opened_at_ms` and `close_code` columns
+  to `network_requests`. Overview HTTP counts/aggregates exclude WebSocket rows.
 - **Retention and quotas:** existing per-session/total log and network caps,
   14-day age retention and cascade deletion remain. Sprint 11 adds
   `max_sessions` (default 200, clamp 1–5000) and `max_total_session_bytes`

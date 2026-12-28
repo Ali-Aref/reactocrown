@@ -4,7 +4,7 @@ import type { HttpMethod, LogLevel } from "@/lib/technical";
 export type LogLevelFilter = "all" | LogLevel;
 export type LogSourceFilter = string;
 export type RequestMethodFilter = "all" | HttpMethod;
-export type RequestTypeFilter = "all" | "fetch" | "xhr";
+export type RequestTypeFilter = "all" | "fetch" | "xhr" | "websocket";
 export type RequestStatusFilter =
   "all" | "2xx" | "3xx" | "4xx" | "5xx" | "pending" | "failed" | "cancelled";
 
