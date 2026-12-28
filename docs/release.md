@@ -1,7 +1,7 @@
 # ReactoCrown release and packaging guide (Sprint 13)
 
 Status: release candidate build/package documentation. The eight SDK packages
-are published to npm under `@reactocrown` at `0.1.2` (including the
+are published to npm under `@reactocrown` at `0.1.3` (including the
 response capture update). Desktop app release
 distribution, GitHub releases and an auto-update channel are not configured.
 
@@ -162,5 +162,5 @@ regression smoke with reduced workload; full runs are manual/release tasks.
   dominated), above the aspirational <100 MB target; no new native memory
   measurement was possible without a runnable desktop window. Storage/server
   benchmark RSS/PSS-to-RSS figures are recorded separately.
-- SDK packages are published to npm under `@reactocrown` at `0.1.2`; no GitHub
+- SDK packages are published to npm under `@reactocrown` at `0.1.3`; no GitHub
   release or auto-update channel has been published.

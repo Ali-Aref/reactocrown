@@ -50,7 +50,7 @@ describe("@reactocrown/react-native", () => {
     if (hello.type === "control.hello") {
       expect(hello.payload.client).toMatchObject({
         name: "@reactocrown/react-native",
-        version: "0.1.2",
+        version: "0.1.3",
         platform: "android",
         osVersion: "36",
         deviceName: "Pixel 10a",

@@ -7,7 +7,7 @@ import { Platform } from "react-native";
 
 export * from "@reactocrown/core";
 
-export const REACT_NATIVE_SDK_VERSION = "0.1.2";
+export const REACT_NATIVE_SDK_VERSION = "0.1.3";
 
 function platformLabel(): string {
   const os = Platform.OS;
