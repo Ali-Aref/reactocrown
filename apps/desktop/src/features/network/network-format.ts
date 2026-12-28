@@ -158,9 +158,6 @@ export function buildCurl(detail: NetworkDetail): string {
   const method = detail.method ?? "GET";
   const lines = [`curl -X ${method} '${escapeSingleQuote(detail.url)}'`];
   for (const [key, value] of Object.entries(detail.requestHeaders ?? {})) {
-    if (value.includes("[redacted")) {
-      continue;
-    }
     lines.push(`  -H '${escapeSingleQuote(`${key}: ${value}`)}'`);
   }
   if (detail.requestBody) {

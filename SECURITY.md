@@ -19,7 +19,7 @@ Include as much of the following as you can:
 - Relevant logs, screenshots or proof-of-concept details, with secrets and real application data removed.
 - Any suggested mitigation or fix.
 
-Do not include real tokens, credentials or private application data in your report. Use fictional or redacted fixtures where possible.
+Do not include real tokens, credentials or private application data in your report. Use fictional fixtures where possible.
 
 We will acknowledge your report as soon as possible, investigate it and coordinate disclosure and a fix with you. Please allow reasonable time for a fix before publishing details publicly.
 
@@ -43,5 +43,5 @@ Out of scope:
 - Keep the app loopback-only by default with explicit client authorization.
 - Never commit secrets, credentials, tokens, local paths or captured real-user data.
 - Keep Tauri capabilities, permissions and CSP as narrow as possible.
-- Redact sensitive headers, payloads and state before logging, exporting or persisting data.
+- Never report or share real credentials or private application data.
 - Report suspected vulnerabilities through the private process above.

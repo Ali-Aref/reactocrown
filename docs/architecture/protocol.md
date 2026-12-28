@@ -140,17 +140,17 @@ Every message is `{ "v": 1, "type": string, "id": id, "timestamp": integer, "pay
 
 ### Server messages
 
-| `type`                    | Payload                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `control.welcome`         | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                                                                                                                                                                                                                                                                 |
-| `control.ack`             | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `control.pong`            | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `control.rejected`        | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                                                                                                                                                                                                                                                   |
-| `control.state_edit`      | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically.                                                                                                                                                                                                                                    |
-| `control.state_resync`    | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `control.storage_request` | `requestId`, `providerId`, `operation` (`list`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | get | add | edit | delete | clear`) and only operation-specific fields: list optional `search` (≤128)/`offset` (≤1,000,000)/`limit`(1–50); get/delete`key`(1–256 printable); add/edit`key`, `valueType` (`string | number | boolean`) and type-matched primitive `value`; clear none. Server caps 32 pending storage requests globally, times out after 5 s, ignores mismatched results and never retries automatically. |
-| `control.query_request`   | `requestId`, `operation`: `resync` (no extra fields); `get_query` + `queryId`; `get_mutation` + `mutationId`; `action` + `queryId` + `action` (`refetch`/`invalidate`/`reset`/`remove`). Server caps 32 pending query requests globally, times out after 5 s, ignores mismatched target/action responses and never retries automatically.                                                                                                                                                                                                 |
-| `control.capture_policy`  | `maxMessageChars` (256–8192), `maxQueueEvents` (1–20000), `maxPayloadBytes` (1024–65536), `redactionFields`/`redactionHeaders`/`redactionQueryParams` (≤32 unique, 64 chars), `excludedEndpoints` (≤32 unique, 256 chars), `allowNetworkBodies`, optional `revealSensitiveValues` (boolean; missing/false = redacted mode). Sent after welcome and broadcast when desktop settings change. Clients may only narrow capture or add redaction; explicit client redaction config and the pairing credential remain active when reveal is on. |
+| `type`                    | Payload                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `control.welcome`         | `sessionId`, `protocolVersion:1`, `server {name, version}`, `heartbeatIntervalMs` (1000–120000), `heartbeatTimeoutMs` (2000–300000), `maxFrameBytes` (1024–1048576), `maxBatchEvents` (1–200), `maxQueueEvents` (1–10000), `resume:false`, `capabilities`                                                                                 |
+| `control.ack`             | `ref` (batch message id), `seq`, `accepted`, `rejected`, `duplicates`, `dropped` (all bounded integers)                                                                                                                                                                                                                                   |
+| `control.pong`            | `ref` (ping message id), optional `nonce`                                                                                                                                                                                                                                                                                                 |
+| `control.rejected`        | `code` (`unauthorized`, `unsupported_protocol`, `invalid_handshake`, `malformed`, `rate_limited`, `frame_too_large`, `server_busy`, `queue_overflow`), safe `message` (≤512 chars), optional `retryAfterMs` (0–3600000)                                                                                                                   |
+| `control.state_edit`      | `requestId`, `storeId`, escaped `path` (1–256 chars), primitive JSON `value` (string ≤1024 chars; arrays/objects rejected), optional `expectedRevision` (≥1). Server caps 32 pending requests globally, uses a bounded connection outbound queue, times out after 5 s and never retries automatically.                                    |
+| `control.state_resync`    | `requestId`, optional `storeId`; asks the connected SDK to publish fresh snapshot(s). Fire-and-forget.                                                                                                                                                                                                                                    |
+| `control.storage_request` | `requestId`, `providerId`, `operation` (`list`                                                                                                                                                                                                                                                                                            | get | add | edit | delete | clear`) and only operation-specific fields: list optional `search` (≤128)/`offset` (≤1,000,000)/`limit`(1–50); get/delete`key`(1–256 printable); add/edit`key`, `valueType` (`string | number | boolean`) and type-matched primitive `value`; clear none. Server caps 32 pending storage requests globally, times out after 5 s, ignores mismatched results and never retries automatically. |
+| `control.query_request`   | `requestId`, `operation`: `resync` (no extra fields); `get_query` + `queryId`; `get_mutation` + `mutationId`; `action` + `queryId` + `action` (`refetch`/`invalidate`/`reset`/`remove`). Server caps 32 pending query requests globally, times out after 5 s, ignores mismatched target/action responses and never retries automatically. |
+| `control.capture_policy`  | `maxMessageChars` (256–8192), `maxQueueEvents` (1–20000), `maxPayloadBytes` (1024–65536), `excludedEndpoints` (≤32 unique, 256 chars), `allowNetworkBodies`. Sent after welcome and broadcast when desktop settings change. Clients may only narrow capture; remote policy can never widen capture.                                       |
 
 ### Events (v1)
 
@@ -163,14 +163,14 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
 - `device.info`: optional bounded metadata fields `appName`, `appVersion`,
   `platform`, `deviceName`, `osVersion`, `runtimeVersion`. Accepted updates are
   merged into the server-side device snapshot.
-- `network.start`: `requestId` correlation ID, bounded `method`, redacted `url`
-  (≤65,536 chars), `transport` (`fetch|xhr`), optional sanitized `requestHeaders`
+- `network.start`: `requestId` correlation ID, bounded `method`, bounded `url`
+  (≤65,536 chars), `transport` (`fetch|xhr`), optional bounded `requestHeaders`
   (≤512 entries, value ≤65,536 chars, no CR/LF), optional
   `requestBody`/`requestBodyOmitted` and `requestSizeBytes`.
 - `network.complete`: `requestId`, HTTP `status` (100–599), optional
-  `statusText`, `durationMs`, optional sanitized `responseHeaders`,
+  `statusText`, `durationMs`, optional bounded `responseHeaders`,
   `responseBody`/`responseBodyOmitted`, sizes and optional `timing` phases.
-- `network.failure`: `requestId`, optional `durationMs`, sanitized
+- `network.failure`: `requestId`, optional `durationMs`, bounded
   `errorMessage` (≤512 chars) and optional `timedOut`.
 - `network.cancel`: `requestId`, optional `durationMs` and `reason`.
 - `state.snapshot`: `storeId`, `name` (1–64 printable single-line chars),
@@ -181,9 +181,9 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   `{ path, kind: "set" | "delete", previous?, value? }`; `set` requires
   `value`, `delete` must omit it; values/previous obey the state JSON bounds.
   Escaped dot-path syntax uses `\.` `\\` `\*` escapes; `*` matches one
-  segment in adapter allowlists/sensitive paths. State events require the
+  segment in adapter allowlists. State events require the
   session's `state` capability. See
-  [state-inspector.md](state-inspector.md) for revision/resync, redaction,
+  [state-inspector.md](state-inspector.md) for revision/resync, bounding,
   storage and edit validation semantics.
 - `storage.provider`: `providerId`, bounded display `name`, `adapter`
   (`mmkv|async-storage`), unique `readableTypes` subset of
@@ -194,15 +194,15 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   types; events require the session's `storage` capability and carry metadata
   only (never key values). See
   [storage-inspector.md](storage-inspector.md) for lazy pagination, sensitive
-  masking, bounds, mutation allowlists and storage-layer details.
+  bounding, bounds, mutation allowlists and storage-layer details.
 - `query.integration`: `actions` (unique subset ≤4 of
   `refetch|invalidate|reset|remove`) plus `queriesTruncated`/
   `mutationsTruncated` tracking-cap flags. `query.query`: `queryId` (stable
-  hash of TanStack's serialized query identity), redacted `queryKey` (≤32
+  hash of TanStack's serialized query identity), bounded `queryKey` (≤32
   items/1024 chars per string), `status`, `fetchStatus`, `stale`,
   `invalidated`, `active`, `observerCount` (≤64), `dataUpdatedAt`,
   `errorUpdatedAt`, `fetchFailureCount`, `hasData` and `hasError`.
-  `query.mutation`: `mutationId`, optional redacted `mutationKey`, `status`,
+  `query.mutation`: `mutationId`, optional bounded `mutationKey`, `status`,
   `paused`, `submittedAt`, `failureCount`, `hasVariables`, `hasData` and
   `hasError`. `query.removed`: `kind` (`query|mutation`) and `targetId`.
   Query metadata events require the session's `queries` capability, never
@@ -221,13 +221,13 @@ Events inside `event.batch` are tagged objects with `id`, `type`, `timestamp`
   1–128 printable `name`, optional 1–512 printable `path`, `depth` 0–16
   following parent depth + 1, `active` (on the active route path), optional
   `stackIndex`/`tabIndex` 0–1000 only when present in the router state,
-  optional redacted `params` (strings ≤1024 chars, containers ≤32 items/depth 8) and `paramsTruncated`. `currentRouteId` must reference an active screen;
+  optional bounded `params` (strings ≤1024 chars, containers ≤32 items/depth 8) and `paramsTruncated`. `currentRouteId` must reference an active screen;
   `previousRouteId`, when present, must reference another node in the snapshot.
   `navigation.action`: unique `actionId`, `kind` (`initial|route_change|back`),
   optional `fromLabel`/`fromPath`, required `toLabel`/`toRouteId`/`timestampMs`,
   optional `stackDepth` 0–64. `initial` forbids previous-route fields;
   transition kinds require `fromLabel`. Navigation metadata events require the
-  session's `navigation` capability, are redacted/bounded in the SDK and again
+  session's `navigation` capability, are bounded/bounded in the SDK and again
   in Rust storage, and never include remote navigation actions or fabricated
   stack metadata. See [navigation-inspector.md](navigation-inspector.md).
 
@@ -284,63 +284,22 @@ in [network-capture.md](network-capture.md).
   Server shutdown closes connections with code `1001` ("Server shutting down");
   explicit device disconnect uses code `1000`.
 
-## Privacy and redaction
+## Capture bounds and privacy
 
-- Desktop preference `revealSensitiveValues` defaults to **true** ("Show
-  sensitive values"): built-in masks and desktop-configured redaction lists are
-  skipped before SDK queueing and in the Rust engine so raw application data
-  (auth headers, tokens, passwords, bodies, state, storage, query keys/variables,
-  navigation params, command results) is captured and displayed by default.
-- When `revealSensitiveValues` is false, redaction happens in the SDK before an
-  event enters the bounded offline queue or is serialized for a batch, and the
-  Rust engine applies a second pass before persistence. The desktop masks
-  previously stored raw rows at the IPC read boundary when the preference is
-  off. Stored rows are never rewritten by toggling; turning reveal off masks
-  views/new captures, and raw on-disk rows require session or all-data deletion
-  to remove.
-- The pairing credential is always masked as a literal secret regardless of
-  mode and is never shown in captured data, exports or preferences. Excluded
-  endpoints are always dropped. Exports (`export_session_*`,
-  `export_network_request`) and imports always redact. Copy cURL includes
-  captured request headers (including authentication) unless their values were
-  masked as `[redacted]`.
-- Explicit SDK `redaction` config (`fields`, `headers`, `queryParams`,
-  `secrets`, `builtInDefaults: true`) is always honored, including when the
-  desktop policy reveals sensitive values.
-- Default recursively masked keys (when redaction is active;
-  case/punctuation-insensitive) include
-  `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`,
-  `api-key`, `apikey`, `api_key`, `password`, `passwd`, `pin`, `pincode`,
-  `token`, `access_token`/`accessToken`, `refresh_token`/`refreshToken`,
-  `id_token`, `secret`, `client_secret`, `sessionid`/`session_id`, `creditcard`,
-  `credit_card` and `ssn`. Entries whose key matches are replaced wholesale with
-  the literal `[redacted]`.
-- Each SDK config can add `fields`, `headers`, `queryParams` and literal
-  `secrets`; the configured pairing token is always an extra literal secret.
-  Free-form strings also mask `Bearer <token>`, common `key=value`/`key: value`
-  credential patterns and query parameters for the configured/sensitive query
-  names.
-- This is a documented best-effort key/pattern policy, not a claim to catch
-  every secret. Network capture follows the same rule: headers and bounded
-  request/response bodies are captured by default (explicitly disable bodies in
-  SDK config), then bounded/redacted before queueing; pairing credentials are
-  removed as literal secrets. State
-  and storage events follow the same pre-queue sanitization: state snapshots/
-  diffs, storage provider metadata/listed previews/fetched values/detail
-  responses and TanStack Query keys/metadata/lazy details are bounded and
-  redacted (sensitive storage/query keys masked to `[redacted]` with explicit
-  `masked` flags where applicable) before transmission, then redacted again in
-  Rust storage/export. Navigation route names, paths and params are bounded/
-  redacted before transmission and again in Rust storage; no remote navigation
-  action messages exist. Command descriptors and command results are bounded/
-  redacted before transmission and again in Rust storage/export; command
-  requests are only accepted for currently registered ids on a live commands-
-  capable session, with timeout/duplicate/disconnect handling and no automatic
-  retry.
-- The desktop preferences file still contains only local UI preferences. The
-  pairing token is never persisted. Safe serialization bounds depth, object
-  keys, array items, string lengths, total bytes, circular references, getters,
-  functions, symbols and Errors before anything is queued.
+- Captured application values — auth headers, tokens, passwords, bodies,
+  state, storage, query keys/details, navigation parameters and command
+  results — are stored and displayed as emitted within the configured bounds.
+- Excluded endpoints configured in desktop Settings are dropped before capture
+  (completion events for dropped requests are also dropped).
+- Exports (`export_session_*`, `export_network_request`) and imports preserve
+  captured values within the configured bounds. Copy cURL includes captured
+  request headers (including authentication) and body.
+- The in-memory pairing credential is never written to captured data, SQLite,
+  exports or preferences.
+- The desktop preferences file contains only local UI preferences. Safe
+  serialization bounds depth, object keys, array items, string lengths, total
+  bytes, circular references, getters, functions, symbols and Errors before
+  anything is queued.
 
 ## Development-only SDK guard
 
@@ -360,7 +319,7 @@ false` as disabled. Disabled clients never construct a transport, open a
 `@reactocrown/core` exposes `use(extension)` with a unique `name`, optional
 capability declarations, `start(context)`/`stop()` and teardown. `start` may
 return a cleanup function or a promise of one; disposing is idempotent and
-errors are isolated. Extensions publish only bounded, redacted events
+errors are isolated. Extensions publish only bounded, bounded events
 (`log.entry`, `device.info`, `state.snapshot`, `state.update`,
 `storage.provider`) through the same queue (`context.publish`) and handle only
 allowlisted server actions (`state.edit`, `state.resync`, `storage.list`,
@@ -378,7 +337,7 @@ deduplication/timeout semantics and explicit execution surface.
 - `createReactoCrown(config)` from `@reactocrown/react-native` (RN/Expo
   metadata defaults) or `@reactocrown/core` (framework-independent). Config:
   loopback `url`, `token`, `enabled`, optional `client` metadata,
-  `capabilities`, `redaction`, `consoleCapture`, `networkCapture`, `queue`,
+  `capabilities`, `bounding`, `consoleCapture`, `networkCapture`, `queue`,
   `batching`, `reconnect`, `handshakeTimeoutMs`, test-only
   `random`/`transportFactory`. Invalid non-loopback URLs throw synchronously
   when enabled.

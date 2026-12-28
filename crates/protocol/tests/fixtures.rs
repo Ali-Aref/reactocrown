@@ -129,7 +129,6 @@ fn hello_debug_never_prints_pairing_token() {
     let message = parse_client_message(&raw).expect("valid hello");
     let rendered = format!("{message:?}");
     assert!(!rendered.contains("rc_test_pairing_token_do_not_use"));
-    assert!(rendered.contains("[redacted]"));
 }
 
 #[test]

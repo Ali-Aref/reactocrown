@@ -15,7 +15,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{truncate_chars, StorageConfig, StorageError};
 
 pub const DEFAULT_MAX_COMMAND_HISTORY: usize = 200;
@@ -65,14 +64,8 @@ pub struct CommandRegistryRecord {
     pub commands: Vec<CommandDescriptorPayload>,
 }
 
-fn clean_text(
-    value: &str,
-    secrets: &[&str],
-    max_chars: usize,
-    reveal_sensitive_values: bool,
-) -> String {
-    let redacted = redact_text_for_mode(value, secrets, &[], reveal_sensitive_values);
-    let cleaned: String = redacted
+fn clean_text(value: &str, max_chars: usize) -> String {
+    let cleaned: String = value
         .chars()
         .map(|ch| {
             let code = ch as u32;
@@ -87,28 +80,19 @@ fn clean_text(
     truncate_chars(&collapsed, max_chars).0
 }
 
-fn sanitize_parameter(
-    parameter: &CommandParameterPayload,
-    secrets: &[&str],
-    reveal: bool,
-) -> Option<CommandParameterPayload> {
-    let name = truncate_chars(&clean_text(&parameter.name, secrets, 32, reveal), 32).0;
+fn sanitize_parameter(parameter: &CommandParameterPayload) -> Option<CommandParameterPayload> {
+    let name = truncate_chars(&clean_text(&parameter.name, 32), 32).0;
     if name.is_empty() {
         return None;
     }
-    let label = clean_text(
-        &parameter.label,
-        secrets,
-        MAX_COMMAND_PARAM_LABEL_CHARS,
-        reveal,
-    );
+    let label = clean_text(&parameter.label, MAX_COMMAND_PARAM_LABEL_CHARS);
     if label.is_empty() {
         return None;
     }
     let options = parameter.options.as_ref().map(|items| {
         let mut cleaned: Vec<String> = Vec::new();
         for item in items.iter().take(MAX_COMMAND_PARAM_OPTIONS) {
-            let option = clean_text(item, secrets, MAX_COMMAND_PARAM_OPTION_CHARS, reveal);
+            let option = clean_text(item, MAX_COMMAND_PARAM_OPTION_CHARS);
             if !option.is_empty() && !cleaned.contains(&option) {
                 cleaned.push(option);
             }
@@ -135,34 +119,25 @@ fn sanitize_parameter(
         description: parameter
             .description
             .as_deref()
-            .map(|text| clean_text(text, secrets, MAX_COMMAND_DESCRIPTION_CHARS, reveal))
+            .map(|text| clean_text(text, MAX_COMMAND_DESCRIPTION_CHARS))
             .filter(|text| !text.is_empty()),
         options,
     })
 }
 
-fn sanitize_descriptor(
-    descriptor: &CommandDescriptorPayload,
-    secrets: &[&str],
-    reveal: bool,
-) -> Option<CommandDescriptorPayload> {
-    let id = clean_text(&descriptor.id, secrets, 64, reveal);
+fn sanitize_descriptor(descriptor: &CommandDescriptorPayload) -> Option<CommandDescriptorPayload> {
+    let id = clean_text(&descriptor.id, 64);
     if id.is_empty() || id.chars().count() > 64 {
         return None;
     }
-    let name = clean_text(&descriptor.name, secrets, MAX_COMMAND_NAME_CHARS, reveal);
-    let description = clean_text(
-        &descriptor.description,
-        secrets,
-        MAX_COMMAND_DESCRIPTION_CHARS,
-        reveal,
-    );
+    let name = clean_text(&descriptor.name, MAX_COMMAND_NAME_CHARS);
+    let description = clean_text(&descriptor.description, MAX_COMMAND_DESCRIPTION_CHARS);
     if name.is_empty() || description.is_empty() {
         return None;
     }
     let mut parameters: Vec<CommandParameterPayload> = Vec::new();
     for parameter in descriptor.parameters.iter().take(MAX_COMMAND_PARAMETERS) {
-        if let Some(clean) = sanitize_parameter(parameter, secrets, reveal) {
+        if let Some(clean) = sanitize_parameter(parameter) {
             if !parameters.iter().any(|item| item.name == clean.name) {
                 parameters.push(clean);
             }
@@ -171,7 +146,7 @@ fn sanitize_descriptor(
     let shortcut = descriptor
         .shortcut
         .as_deref()
-        .map(|text| clean_text(text, secrets, MAX_COMMAND_SHORTCUT_CHARS, reveal))
+        .map(|text| clean_text(text, MAX_COMMAND_SHORTCUT_CHARS))
         .filter(|text| !text.is_empty());
     Some(CommandDescriptorPayload {
         id,
@@ -184,16 +159,11 @@ fn sanitize_descriptor(
     })
 }
 
-/// Applies a second redaction and bounds pass to a captured command registry.
-pub fn sanitize_captured_command_registry(
-    registry: &mut CapturedCommandRegistry,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
-    let reveal = config.reveal_sensitive_values;
+/// Applies a bounds pass to a captured command registry.
+pub fn sanitize_captured_command_registry(registry: &mut CapturedCommandRegistry) {
     let mut commands: Vec<CommandDescriptorPayload> = Vec::new();
     for descriptor in registry.commands.iter().take(MAX_COMMAND_REGISTRY_COMMANDS) {
-        if let Some(clean) = sanitize_descriptor(descriptor, secrets, reveal) {
+        if let Some(clean) = sanitize_descriptor(descriptor) {
             if !commands.iter().any(|item| item.id == clean.id) {
                 commands.push(clean);
             }
@@ -205,18 +175,11 @@ pub fn sanitize_captured_command_registry(
     registry.commands = commands;
 }
 
-fn sanitize_result_value(
-    value: &mut JsonValue,
-    secrets: &[&str],
-    depth: usize,
-    reveal: bool,
-) -> bool {
+fn sanitize_result_value(value: &mut JsonValue, depth: usize) -> bool {
     let mut truncated = false;
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text_for_mode(text, secrets, &[], reveal);
-            let (bounded, was_truncated) =
-                truncate_chars(&cleaned, MAX_COMMAND_RESULT_STRING_CHARS);
+            let (bounded, was_truncated) = truncate_chars(text, MAX_COMMAND_RESULT_STRING_CHARS);
             if was_truncated {
                 truncated = true;
             }
@@ -240,8 +203,7 @@ fn sanitize_result_value(
                         *item = JsonValue::String("[truncated]".to_string());
                         truncated = true;
                     } else if let JsonValue::String(text) = item {
-                        let (bounded, was_truncated) =
-                            truncate_chars(&redact_text_for_mode(text, secrets, &[], reveal), 256);
+                        let (bounded, was_truncated) = truncate_chars(text, 256);
                         truncated |= was_truncated;
                         *text = bounded;
                     }
@@ -249,7 +211,7 @@ fn sanitize_result_value(
                 return truncated;
             }
             for item in items.iter_mut() {
-                truncated |= sanitize_result_value(item, secrets, depth + 1, reveal);
+                truncated |= sanitize_result_value(item, depth + 1);
             }
         }
         JsonValue::Object(map) => {
@@ -270,15 +232,7 @@ fn sanitize_result_value(
             }
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                let safe_key =
-                    truncate_chars(&redact_text_for_mode(&key, secrets, &[], reveal), 128).0;
-                if !reveal && is_sensitive_key(&key) {
-                    if safe_key != key {
-                        map.remove(&key);
-                    }
-                    map.insert(safe_key, JsonValue::String(REDACTED.to_string()));
-                    continue;
-                }
+                let safe_key = truncate_chars(&key, 128).0;
                 let Some(mut entry) = map.remove(&key) else {
                     continue;
                 };
@@ -291,10 +245,7 @@ fn sanitize_result_value(
                             | JsonValue::String(_)
                     ) {
                         if let JsonValue::String(text) = &mut entry {
-                            let (bounded, was_truncated) = truncate_chars(
-                                &redact_text_for_mode(text, secrets, &[], reveal),
-                                256,
-                            );
+                            let (bounded, was_truncated) = truncate_chars(text, 256);
                             truncated |= was_truncated;
                             *text = bounded;
                         }
@@ -303,7 +254,7 @@ fn sanitize_result_value(
                         truncated = true;
                     }
                 } else {
-                    truncated |= sanitize_result_value(&mut entry, secrets, depth + 1, reveal);
+                    truncated |= sanitize_result_value(&mut entry, depth + 1);
                 }
                 map.entry(safe_key).or_insert(entry);
             }
@@ -313,34 +264,25 @@ fn sanitize_result_value(
     truncated
 }
 
-fn sanitize_params_value(value: &mut JsonValue, secrets: &[&str], reveal: bool) {
+fn sanitize_params_value(value: &mut JsonValue) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text_for_mode(text, secrets, &[], reveal);
-            *text = truncate_chars(&cleaned, MAX_COMMAND_PARAM_VALUE_CHARS).0;
+            *text = truncate_chars(text, MAX_COMMAND_PARAM_VALUE_CHARS).0;
         }
         JsonValue::Array(items) => {
             items.truncate(MAX_COMMAND_PARAMETERS);
             for item in items {
-                sanitize_params_value(item, secrets, reveal);
+                sanitize_params_value(item);
             }
         }
         JsonValue::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                let safe_key =
-                    truncate_chars(&redact_text_for_mode(&key, secrets, &[], reveal), 32).0;
-                if !reveal && is_sensitive_key(&key) {
-                    if safe_key != key {
-                        map.remove(&key);
-                    }
-                    map.insert(safe_key, JsonValue::String(REDACTED.to_string()));
-                    continue;
-                }
+                let safe_key = truncate_chars(&key, 32).0;
                 let Some(mut entry) = map.remove(&key) else {
                     continue;
                 };
-                sanitize_params_value(&mut entry, secrets, reveal);
+                sanitize_params_value(&mut entry);
                 map.entry(safe_key).or_insert(entry);
             }
         }
@@ -348,23 +290,13 @@ fn sanitize_params_value(value: &mut JsonValue, secrets: &[&str], reveal: bool) 
     }
 }
 
-/// Applies a second redaction and bounds pass to one command execution record.
-pub fn sanitize_command_execution(
-    record: &mut CommandExecutionRecord,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
-    let reveal = config.reveal_sensitive_values;
-    record.command_name = clean_text(
-        &record.command_name,
-        secrets,
-        MAX_COMMAND_NAME_CHARS,
-        reveal,
-    );
+/// Applies a bounds pass to one command execution record.
+pub fn sanitize_command_execution(record: &mut CommandExecutionRecord) {
+    record.command_name = clean_text(&record.command_name, MAX_COMMAND_NAME_CHARS);
     if record.command_name.is_empty() {
         record.command_name = record.command_id.clone();
     }
-    sanitize_params_value(&mut record.params, secrets, reveal);
+    sanitize_params_value(&mut record.params);
     if !matches!(
         record.status.as_str(),
         "success" | "error" | "timeout" | "unknown"
@@ -372,7 +304,7 @@ pub fn sanitize_command_execution(
         record.status = "unknown".to_string();
     }
     if let Some(result) = &mut record.result {
-        let mut truncated = sanitize_result_value(result, secrets, 0, reveal);
+        let mut truncated = sanitize_result_value(result, 0);
         if let Ok(encoded) = serde_json::to_vec(result) {
             if encoded.len() > MAX_COMMAND_RESULT_BYTES {
                 *result = JsonValue::String(format!(
@@ -382,12 +314,9 @@ pub fn sanitize_command_execution(
             }
         }
         record.result_truncated |= truncated;
-        if !reveal {
-            redact_json_value(result);
-        }
     }
     if let Some(error) = &record.error {
-        let cleaned = clean_text(error, secrets, MAX_COMMAND_ERROR_CHARS, reveal);
+        let cleaned = clean_text(error, MAX_COMMAND_ERROR_CHARS);
         record.error = if cleaned.is_empty() {
             Some("Command failed.".to_string())
         } else {
@@ -744,20 +673,15 @@ mod tests {
     }
 
     #[test]
-    fn sanitizes_execution_results_and_literal_secrets() {
+    fn sanitizes_execution_results_with_bounds_and_raw_values() {
         let mut record = execution("req-1", 100);
-        sanitize_command_execution(
-            &mut record,
-            &StorageConfig::default(),
-            &["rc_command_secret"],
-        );
+        sanitize_command_execution(&mut record);
         let encoded = serde_json::to_string(&record).expect("serialize");
-        assert!(!encoded.contains("raw-param-password"));
-        assert!(!encoded.contains("raw-param-token"));
-        assert!(!encoded.contains("raw-result-password"));
-        assert!(!encoded.contains("rc_command_secret"));
+        assert!(encoded.contains("raw-param-password"));
+        assert!(encoded.contains("raw-param-token"));
+        assert!(encoded.contains("raw-result-password"));
+        assert!(encoded.contains("rc_command_secret"));
         assert!(encoded.contains("Synthetic result"));
-        assert!(encoded.contains("[redacted]"));
     }
 
     #[tokio::test]
@@ -812,7 +736,7 @@ mod tests {
         assert_eq!(history[0].request_id, "req-3");
         assert_eq!(history[0].executed_at_ms, 300);
         assert_eq!(history[1].request_id, "req-2");
-        assert!(!serde_json::to_string(&history)
+        assert!(serde_json::to_string(&history)
             .expect("serialize history")
             .contains("raw-"));
 

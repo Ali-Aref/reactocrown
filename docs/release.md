@@ -97,7 +97,7 @@ No Windows/macOS artifact was produced or runtime-tested in this environment.
    `dist/sdk/build-report.json`.
 4. Creates an independent offline project under `dist/sdk/smoke/`, installs the
    tarballs without workspace aliases (including a minimal `react-native` stub
-   for the smoke), runs runtime import/redaction/disabled-mode assertions and a
+   for the smoke), runs runtime import/bounding/disabled-mode assertions and a
    strict NodeNext TypeScript check.
 
 `dist/` is gitignored; tarballs are build artifacts for local verification. The
@@ -122,8 +122,8 @@ regression smoke with reduced workload; full runs are manual/release tasks.
   filesystem/shell/HTTP/opener/dialog permissions for the webview. Native
   session archive dialogs run in Rust only; no path crosses IPC.
 - CSP stays restrictive with no remote content.
-- Redaction applies before SDK queueing and again in Rust storage/export;
-  sensitive headers/fields/query params and pairing credential are masked;
+- Bounding applies before SDK queueing and again in Rust storage/export;
+  sensitive headers/fields/query params and pairing credential are bounded;
   desktop custom rules/excluded endpoints apply to new captures; exported
   archives exclude credentials/device aliases/other sessions.
 - Production-disabled SDK creates no sockets/timers/interceptors/queue events;

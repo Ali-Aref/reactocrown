@@ -258,7 +258,7 @@ export function NetworkPage() {
       const result = await exportSessionNetwork(selectedSession.sessionId);
       pushToast({
         title: "Requests exported",
-        description: `${result.requestCount} sanitized request${result.requestCount === 1 ? "" : "s"} written to ${result.path}${
+        description: `${result.requestCount} request${result.requestCount === 1 ? "" : "s"} written to ${result.path}${
           result.truncated ? " · export limit reached" : ""
         }`,
         variant: "info",
@@ -266,7 +266,7 @@ export function NetworkPage() {
     } catch (error) {
       pushToast({
         title: "Export failed",
-        description: describeError(error, "The sanitized request export could not be written."),
+        description: describeError(error, "The request export could not be written."),
         variant: "error",
       });
     } finally {
@@ -283,13 +283,13 @@ export function NetworkPage() {
       const result = await exportNetworkRequest(selectedSession.sessionId, detail.requestId);
       pushToast({
         title: "Request exported",
-        description: `Sanitized request written to ${result.path}`,
+        description: `Request written to ${result.path}`,
         variant: "info",
       });
     } catch (error) {
       pushToast({
         title: "Request export failed",
-        description: describeError(error, "The sanitized request could not be exported."),
+        description: describeError(error, "The request could not be exported."),
         variant: "error",
       });
     } finally {
@@ -518,7 +518,7 @@ export function NetworkPage() {
             <span
               title={
                 canExportSession
-                  ? "Write sanitized network requests to the app data exports folder"
+                  ? "Write network requests to the app data exports folder"
                   : isDemo
                     ? "Demo fixture rows are fictional and cannot be exported."
                     : "Open a stored or live session with captured requests first."
@@ -581,8 +581,8 @@ export function NetworkPage() {
           <DialogBody>
             <p className="text-[12px] leading-relaxed text-secondary">
               Clearing removes captured network metadata and detail rows from local SQLite only. It
-              is not a guarantee of forensic erasure. Sanitized exports already written to disk are
-              not modified. Capture continues for new requests.
+              is not a guarantee of forensic erasure. Exports already written to disk are not
+              modified. Capture continues for new requests.
             </p>
           </DialogBody>
           <DialogFooter>

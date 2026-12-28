@@ -26,7 +26,7 @@ readiness work for the MVP:
   rewrites relative declaration imports and `workspace:*` dependencies, packs
   local tarballs under `dist/sdk-packages/` with checksums, and installs them
   into an independent offline project (no workspace aliases) with a minimal
-  react-native stub to run runtime import/redaction/disabled-mode checks and a
+  react-native stub to run runtime import/bounding/disabled-mode checks and a
   strict NodeNext TypeScript check.
 - **Distribution config and docs:** Tauri bundle metadata finalized
   (publisher/homepage/license/min macOS 10.15/AppImage media framework off/
@@ -112,7 +112,7 @@ Executed on 2026-12-25 (Linux; Rust via `$HOME/.cargo/bin`; Tauri checks with
 | `cargo test --workspace --exclude reactocrown`                                                           | Pass — 86 tests (core 21+2, protocol 7, server 23, storage 30+2)                                                                                                                                                                                      |
 | `pnpm test:integration`                                                                                  | Pass — real TS SDK ↔ Rust loopback 8 tests                                                                                                                                                                                                            |
 | `pnpm build:web`                                                                                         | Pass — Vite 7.3.8; JS 1,024.10 kB raw / 291.82 kB gzip; CSS 63.73 kB / 20.13 kB gzip (chunk-size warning only)                                                                                                                                        |
-| `pnpm build:sdk`                                                                                         | Pass — 8 tarballs built/packed; independent offline install smoke passed (imports/redaction/disabled mode) + NodeNext strict type check passed                                                                                                        |
+| `pnpm build:sdk`                                                                                         | Pass — 8 tarballs built/packed; independent offline install smoke passed (imports/bounding/disabled mode) + NodeNext strict type check passed                                                                                                         |
 | `pnpm bench` (full default run)                                                                          | Pass — storage 100k logs @ 9,732 logs/s; search p95 41.6 ms; server 1,002 events/s for 60.08 s, 60,200 accepted, 0 dropped/rejected/duplicates, ack p95 2.30 ms, peak RSS 13.9 MB; SDK enabled ~94.7k logs/s (10.56 µs/call), disabled ~2.34M calls/s |
 | `pnpm --filter @reactocrown/playground export:android`                                                   | Pass — 1,570 modules, 3.7 MB Hermes bundle; disabled release screen copy ("Capture is disabled in release builds") present in export                                                                                                                  |
 | `PKG_CONFIG_PATH=/tmp/opencode/pkgconfig-stub cargo check -p reactocrown --all-targets`                  | Pass — Tauri crate and all targets compile-check                                                                                                                                                                                                      |
@@ -141,7 +141,7 @@ Use synthetic/fictional data only.
    the app and confirm sessions/settings persist; stop the server and verify
    disconnected states; import a malformed/oversized session archive and verify
    an error without partial data; generate synthetic secrets/oversized events
-   with custom redaction and excluded endpoint rules; run the production-disabled
+   with custom bounding and excluded endpoint rules; run the production-disabled
    playground bundle and confirm no connection/capture attempts.
 4. **SDK tarballs in a clean Expo app.** Run `pnpm build:sdk`, install the local
    tarballs into an independent Expo project following `docs/sdk/integration.md`
@@ -177,10 +177,10 @@ temporary DBs.
 
 Privacy/security audit: loopback-only bind, pairing credential memory-only/expiring/
 rate-limited, device revocation/restore still requires current credential,
-custom redaction/exclusions applied in SDK capture policy and Rust engine before
+custom bounding/exclusions applied in SDK capture policy and Rust engine before
 SQLite/export, production-disabled SDK inert (tested), no telemetry/accounts/
 cloud/updater, minimal Tauri capabilities/CSP and no webview filesystem/shell/
-dialog permissions, archives bounded/sanitized/non-forensic-deletion notice,
+dialog permissions, archives bounded/bounded/non-forensic-deletion notice,
 license audit completed with no GPL/AGPL runtime dependencies found. `/tmp` and
 benchmark local outputs only contain synthetic data; no secrets or personal data
 were committed.

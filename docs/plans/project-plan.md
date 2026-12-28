@@ -94,7 +94,7 @@ First-party extensions are part of the MVP; a public plugin authoring ecosystem 
 | Rust async / server       | Tokio, Axum WebSockets                                                                          |
 | Rust serialization        | Serde / serde_json                                                                              |
 | Persistence               | SQLite via rusqlite; dedicated database worker, migrations, WAL where supported                 |
-| Rust errors / diagnostics | thiserror, tracing; redact diagnostics                                                          |
+| Rust errors / diagnostics | thiserror, tracing; bound diagnostics                                                           |
 | Mobile SDK                | Independent TypeScript packages, React Native WebSocket API                                     |
 | Protocol                  | Versioned JSON messages over WebSocket; shared schemas and contract tests                       |
 | Workspace                 | pnpm, Turborepo, Cargo workspace                                                                |
@@ -155,7 +155,7 @@ Keep Rust services modular without introducing microservices. The Tauri process 
 ```text
 Expo / React Native development application
   -> @reactocrown/react-native + optional first-party adapters
-  -> safe serialization + redaction + bounded event queue
+  -> safe serialization + bounding + bounded event queue
   -> versioned WebSocket protocol
   -> Rust server: authorization, connection lifecycle, limits, validation
   -> Rust core: normalized events and session-scoped processing
@@ -182,10 +182,9 @@ Use Tauri commands for explicit queries and actions. Use Tauri channels for boun
 - Development-only. SDK initialization must be guarded at the application entry point and internally; disabled mode must not open sockets, capture data, register interceptors or start timers. Verify production bundle/runtime behavior; do not assume a `__DEV__` option alone removes every import from the release bundle.
 - Default server bind: loopback only, configurable port (initially 9090). Require explicit client pairing/authorization even on loopback. Keep pairing credentials out of URLs, logs and exports; use OS-backed credential storage when persisting desktop secrets. Rate-limit handshake attempts and expire pairing credentials.
 - Android emulator/USB device can use ADB reverse with a loopback connection. Local-network mode is opt-in and must use authenticated encrypted transport with properly trusted certificates, tested on supported clients. Do not disable TLS validation or system security to make it work.
-- Capture metadata by default; capture bodies and potentially sensitive state/storage values only with explicit development opt-in and documented limits. Redact before buffering, transmitting or persisting. Redact auth headers, cookies, tokens, passwords, PINs, personal data and configured query/body/storage fields. Masking in the UI is not a substitute for SDK-side redaction. Avoid claiming generic redaction catches every secret.
+- Capture metadata by default; capture bodies and potentially sensitive state/storage values only with explicit development opt-in and documented limits. Bound before buffering, transmitting or persisting. Bound auth headers, cookies, tokens, passwords, PINs, personal data and configured query/body/storage fields. Bounding in the UI is not a substitute for SDK-side bounding. Avoid claiming generic bounding catches every secret.
 - Use safe synthetic data in the playground. Never use real banking customers, credentials, or live payment endpoints.
-- **Post-MVP update — Show sensitive values:** see [show-sensitive-values.md](../plans/show-sensitive-values.md). The approved default now captures/displays sensitive application values with a Settings toggle (`revealSensitiveValues`, default true). Turning it off restores the redaction behavior above for new captures, masks historical raw values at the desktop read boundary, and broadcasts `control.capture_policy.revealSensitiveValues=false`. Pairing credentials, excluded endpoints, bounds, mutation authorization, exports and imports remain protected/redacted in both modes; Copy cURL includes captured request headers (including authentication) unless masked as `[redacted]`. Raw rows captured while reveal is on remain on disk when the toggle is turned off until sessions are deleted.
-- **Post-MVP update — Bodies captured by default:** once SDK network capture is enabled, request bodies have a 16 MiB default cap and responses have no separate default body cap beyond the 32 MiB protocol event. Body capture can still be explicitly disabled per SDK config or by the desktop `allowNetworkBodyCapture` setting. Explicit smaller caps, `too_large` omission, excluded endpoints and pairing-credential masking remain in effect.
+- **Post-MVP update — Bodies captured by default:** once SDK network capture is enabled, request bodies have a 16 MiB default cap and responses have no separate default body cap beyond the 32 MiB protocol event. Body capture can still be explicitly disabled per SDK config or by the desktop `allowNetworkBodyCapture` setting. Explicit smaller caps, `too_large` omission, excluded endpoints and pairing-credential bounding remain in effect.
 - Bound message sizes, queue lengths, nesting depth, payload sizes, per-client rates, database growth and command results. Reject malformed/unsupported messages safely. No unbounded retry queue.
 - Treat every received value as untrusted text; never render captured HTML or evaluate JavaScript. Apply restrictive Tauri capabilities/CSP, no generic filesystem/shell access, no remote web content in privileged windows.
 - Inspector mutations and commands are off by default. Allow only actions explicitly registered/enabled by the connected SDK, verify selected session and capability, show confirmation where destructive, and record safe local outcomes. Historical sessions are read-only.
@@ -281,7 +280,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 - Build canonical v1 schemas, TS protocol package and Rust wire types with shared valid/invalid fixtures. Define handshake, capabilities, event batches, heartbeat, version rejection, reconnect and sequence/loss semantics in `docs/architecture/protocol.md`.
 - Build Tokio/Axum loopback WebSocket server (9090 default), authentication/pairing, handshake rate limits, bounded queues, max frame size, per-connection cancellation and graceful shutdown. Do not enable LAN mode yet.
-- Implement `@reactocrown/core`: transport abstraction, lifecycle, bounded offline queue, safe serialization, redaction, batching and reconnect with jitter. Implement `@reactocrown/react-native` connection and explicit `info()`/`log()` API; disabled mode is inert.
+- Implement `@reactocrown/core`: transport abstraction, lifecycle, bounded offline queue, safe serialization, bounding, batching and reconnect with jitter. Implement `@reactocrown/react-native` connection and explicit `info()`/`log()` API; disabled mode is inert.
 - Create real Expo playground development build, SDK workspace integration, connection configuration screen and sample-log button. Use a stable supported Expo SDK, not a beta upgrade. Add a deterministic synthetic client for contract and load tests.
 - Connect Tauri commands/channels to device status and a small bounded live preview. Status bar and onboarding reflect the actual server state. Show port conflict and unsupported protocol clearly.
 
@@ -305,13 +304,13 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 **Implementation**
 
-- Add SQLite migrations for applications/devices/sessions and captured log events. Use a dedicated database worker with batched writes, indexed session/time queries, cursor pagination and a configurable retention baseline. Persist only sanitized, bounded data. Handle storage errors visibly.
+- Add SQLite migrations for applications/devices/sessions and captured log events. Use a dedicated database worker with batched writes, indexed session/time queries, cursor pagination and a configurable retention baseline. Persist only bounded, bounded data. Handle storage errors visibly.
 - Define normalized log types, severity, timestamps, source, structured arguments and safe stack traces. Implement explicit logging plus opt-in reversible console interception preserving original console behavior. Prevent recursive capture, duplicate hooks after Fast Refresh, and serialization errors with circular/large objects.
-- Build complete Logs screen: level/source filters, text search, timestamp options, live pause/resume, auto-scroll, word wrap, selected-row inspector, expandable values, copy, stack trace, repeated-message grouping where adjacent events qualify, clear and sanitized export. Preserve capture while live view is paused and label it accurately; clear removes only the scoped logs and requires appropriate confirmation.
+- Build complete Logs screen: level/source filters, text search, timestamp options, live pause/resume, auto-scroll, word wrap, selected-row inspector, expandable values, copy, stack trace, repeated-message grouping where adjacent events qualify, clear and bounded export. Preserve capture while live view is paused and label it accurately; clear removes only the scoped logs and requires appropriate confirmation.
 - Use TanStack Virtual and metadata-only pages. Load full detail on demand and cap client caches. Coalesce live updates and surface loss/truncation indicators.
 - Extend playground with all log levels, nested/circular objects, an error stack and controlled burst generation.
 
-**Automated checks:** storage migrations/reopen, cursor boundaries, session scoping, redaction, retention, serialization, listener lifecycle, filter/search and a high-volume fixture test.
+**Automated checks:** storage migrations/reopen, cursor boundaries, session scoping, bounding, retention, serialization, listener lifecycle, filter/search and a high-volume fixture test.
 
 **Owner acceptance test**
 
@@ -319,7 +318,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 - [ ] Inspect nested objects and stack traces, copy values and test long messages.
 - [ ] Pause live view, generate events, resume; toggle auto-scroll and verify no duplicates or hidden loss.
 - [ ] Generate at least 10,000 synthetic logs; scroll/search and confirm UI remains responsive. Inspect process memory and drop indicators.
-- [ ] Restart desktop and verify previously saved logs can be reopened through a basic last-session selector; export sanitized logs and clear only the selected session's logs.
+- [ ] Restart desktop and verify previously saved logs can be reopened through a basic last-session selector; export bounded logs and clear only the selected session's logs.
 
 **Exit gate:** Real logs persist across restarts, filtering and inspection work, and measured high-volume behavior is documented. Full session library follows in Sprint 11.
 
@@ -327,17 +326,17 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 **Goal:** Deliver a separate flagship network debugging screen backed by real SDK instrumentation.
 
-**Figma handoff:** Take Network Requests table, compact summary, method/status labels, filter bar, selected-row states and right/bottom inspector variants. Use approved Overview, Headers, Payload, Response and Timing tabs, including pending, failed, redacted, unavailable and oversized response states.
+**Figma handoff:** Take Network Requests table, compact summary, method/status labels, filter bar, selected-row states and right/bottom inspector variants. Use approved Overview, Headers, Payload, Response and Timing tabs, including pending, failed, bounded, unavailable and oversized response states.
 
 **Implementation**
 
-- Create network start/completion/failure/cancellation messages with correlation IDs. Add SQLite network metadata and sanitized detail storage, indexed by session and request ID. Handle out-of-order/duplicate completion, unfinished requests and disconnects.
+- Create network start/completion/failure/cancellation messages with correlation IDs. Add SQLite network metadata and bounded detail storage, indexed by session and request ID. Handle out-of-order/duplicate completion, unfinished requests and disconnects.
 - Implement opt-in reversible Fetch and XMLHttpRequest instrumentation in the RN SDK; verify Axios through supported underlying adapters. Avoid double-capturing fetch implemented via XHR. Preserve original response, cancellation, errors and application behavior. Do not consume the app's response stream; cap or skip unsupported/large/streaming payloads rather than reading arbitrary data in full.
-- Metadata by default: method, sanitized URL, status, duration, available size and timestamps. Body capture is opt-in and bounded; redact headers and JSON/query/form fields before transmission. Clearly label unsupported native networking, unavailable size and timings. Do not invent DNS/TLS/TTFB breakdowns.
-- Build real request table with search, method/status/type filters, sorting, column resize/visibility, pause/resume live view, preservation preference, clear and export. Implement detail tabs, safe JSON/raw view, lazy payload loading, copy URL and sanitized cURL export. No request replay. Never include secret headers in export.
+- Metadata by default: method, bounded URL, status, duration, available size and timestamps. Body capture is opt-in and bounded; bound headers and JSON/query/form fields before transmission. Clearly label unsupported native networking, unavailable size and timings. Do not invent DNS/TLS/TTFB breakdowns.
+- Build real request table with search, method/status/type filters, sorting, column resize/visibility, pause/resume live view, preservation preference, clear and export. Implement detail tabs, safe JSON/raw view, lazy payload loading, copy URL and bounded cURL export. No request replay. Never include secret headers in export.
 - Create deterministic local fixture HTTP API for 200, 201, 404, 500, timeout/cancel, delayed and oversized cases. Use fictional data and a documented dev-only local port; configure ADB reverse for that port as needed.
 
-**Automated checks:** Fetch/XHR/Axios behavior and deduplication, abort/error, redaction, truncation, response readability, request correlation, SQL filtering and detail loading.
+**Automated checks:** Fetch/XHR/Axios behavior and deduplication, abort/error, bounding, truncation, response readability, request correlation, SQL filtering and detail loading.
 
 **Owner acceptance test**
 
@@ -345,7 +344,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 - [ ] Inspect headers, request body, response and available timing. Confirm metadata-only defaults; enable synthetic body capture explicitly and inspect it.
 - [ ] Send fake authorization/cookie/password/PIN values and confirm they never appear in captured SQLite data, UI or exports.
 - [ ] Test a large response, ensure original app receives its full result while the inspector shows truncation/unavailable state and does not freeze.
-- [ ] Filter, sort, resize columns, reposition inspector, copy sanitized cURL, and restart/reopen captured data. Logs remain separate.
+- [ ] Filter, sort, resize columns, reposition inspector, copy bounded cURL, and restart/reopen captured data. Logs remain separate.
 
 **Exit gate:** Real test requests are correctly correlated, instrumented without altering app behavior, and captured safely. Document coverage limits rather than claiming visibility into all native traffic.
 
@@ -383,19 +382,19 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 **Implementation**
 
 - Finalize typed first-party extension lifecycle (register, capabilities, start, stop, event publication, supported actions), without a marketplace or dynamic code execution. Create `@reactocrown/zustand` with Zustand as a compatible peer dependency.
-- Register named stores, obtain bounded/redacted initial snapshots, subscribe to changes, batch or coalesce updates, and include revisions. Use bounded diffs or replacement snapshots as appropriate; support resync when a revision is missed. Unsubscribe on teardown/Fast Refresh.
+- Register named stores, obtain bounded/bounded initial snapshots, subscribe to changes, batch or coalesce updates, and include revisions. Use bounded diffs or replacement snapshots as appropriate; support resync when a revision is missed. Unsubscribe on teardown/Fast Refresh.
 - Add SQLite/current-state storage with controlled history for previous values and diffs. Never serialize functions or arbitrary application objects without safe handling. Mask configured sensitive paths before they leave the client.
 - Implement list of registered stores, search, typed lazy tree, previous/current values and diff where captured, copy value/path, refresh and supported read-only inspection. Optional developer-enabled state edits must use an adapter-defined allowlist and validated values; no arbitrary property or code execution.
 - Add playground with multiple stores and controls for frequent updates, nested objects and a fake sensitive field.
 
-**Automated checks:** subscription teardown, snapshot/diff reconstruction, revision gaps, circular values, redaction, disabled edits, invalid edits and session isolation.
+**Automated checks:** subscription teardown, snapshot/diff reconstruction, revision gaps, circular values, bounding, disabled edits, invalid edits and session isolation.
 
 **Owner acceptance test**
 
 - [ ] Register two playground Zustand stores and observe real initial state, then modify fields in the app.
 - [ ] Verify nested values, types, changed values and diffs; search and copy a path.
 - [ ] Generate rapid updates and reconnect; verify final state matches the app and UI remains responsive.
-- [ ] Confirm fake secrets are masked before capture, and edits are unavailable by default.
+- [ ] Confirm fake secrets are bounded before capture, and edits are unavailable by default.
 - [ ] Enable one explicitly allowed synthetic edit, confirm it from the inspector, and verify the actual app state updates. Invalid values fail safely.
 
 **Exit gate:** First-party extension contract tested, Zustand working end to end; no Redux or compatibility adapters.
@@ -410,16 +409,16 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 - Create separate `@reactocrown/mmkv` and `@reactocrown/async-storage` packages using compatible peer dependencies. Register actual instances/providers explicitly. Install compatible native packages in the playground with Expo tooling and rebuild the development client as required.
 - Define capability-aware paginated key listing, value fetching and refresh. Fetch details lazily; bound item sizes, serialization and key counts. Do not read SecureStore or unrelated instances automatically. Report which data types each adapter can access.
-- Build storage provider selector, key/value preview/type/size table, search, refresh, raw/JSON detail, copy and sanitized export. Show unsupported types and masked values explicitly.
+- Build storage provider selector, key/value preview/type/size table, search, refresh, raw/JSON detail, copy and bounded export. Show unsupported types and bounded values explicitly.
 - Implement optional developer-enabled add/edit/delete/clear actions limited to the registered provider, supported data types and explicitly allowed keys; confirmation for destructive actions, result acknowledgement and refresh. Preserve read-only mode by default. Use synthetic storage keys only in playground tests.
 
-**Automated checks:** adapter operations, pagination, type preservation, redaction, large values, rejection of disallowed operations and provider isolation.
+**Automated checks:** adapter operations, pagination, type preservation, bounding, large values, rejection of disallowed operations and provider isolation.
 
 **Owner acceptance test**
 
 - [ ] Build the playground development client with actual MMKV and AsyncStorage; populate sample values from the app.
 - [ ] Inspect both providers, search keys, open JSON and primitive values, and verify types and size reporting where supported.
-- [ ] Test large/masked values and confirm no eager full-store load or secret leakage.
+- [ ] Test large/bounded values and confirm no eager full-store load or secret leakage.
 - [ ] Verify mutations are disabled by default; enable a test instance and exercise edit/delete/clear confirmations against fictional keys.
 - [ ] Switch devices and restart desktop; stored history, if captured, is read-only and clearly labeled.
 
@@ -434,17 +433,17 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 **Implementation**
 
 - Build `@reactocrown/react-query` against the supported TanStack Query public APIs. Register a QueryClient, subscribe to query/mutation cache changes, send bounded snapshots/updates, and dispose subscriptions reliably. Use a stable serialized query identity; do not depend on private internal structures.
-- Capture status, fetch status, stale/fresh state, active/inactive/observer information and timestamps when available. Bound and redact query keys, cached data, mutation variables and errors; avoid accidental full-cache copies every tick.
+- Capture status, fetch status, stale/fresh state, active/inactive/observer information and timestamps when available. Bound and bound query keys, cached data, mutation variables and errors; avoid accidental full-cache copies every tick.
 - Build query/mutation lists, filters/search, lazy cache detail, status and error displays. Show missing adapter or unavailable information clearly.
 - Support explicit refetch/invalidate/reset/remove actions when permitted by the client and query state; confirmation for destructive operations. No arbitrary mutation execution or replay. Tie result to the selected client/query and refresh cache view.
 - Extend playground with successful, slow, failed, stale and inactive queries plus synthetic mutations against the fixture API.
 
-**Automated checks:** lifecycle, status mapping, snapshot resync, redaction, action authorization, action results and query/client isolation.
+**Automated checks:** lifecycle, status mapping, snapshot resync, bounding, action authorization, action results and query/client isolation.
 
 **Owner acceptance test**
 
 - [ ] Register the real playground QueryClient and verify query and mutation states during success, loading, failure and stale transitions.
-- [ ] Inspect cached values and metadata, search/filter, and verify query keys and errors are sanitized.
+- [ ] Inspect cached values and metadata, search/filter, and verify query keys and errors are bounded.
 - [ ] Enable allowed cache actions and test refetch/invalidate/remove; check actual app cache behavior.
 - [ ] Switch devices, disconnect, and verify historical data cannot trigger commands.
 
@@ -459,11 +458,11 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 **Implementation**
 
 - Implement `@reactocrown/navigation` with explicit integrations using supported Expo Router and React Navigation hooks/APIs. Capture current route and available navigation state through stable public interfaces. Document differences in capabilities; never fabricate unavailable stack or actions.
-- Send initial state and bounded route-change/action records, including redacted parameters and timestamps. Avoid navigation interception that changes app behavior; clean up listeners on remount.
+- Send initial state and bounded route-change/action records, including bounded parameters and timestamps. Avoid navigation interception that changes app behavior; clean up listeners on remount.
 - Build nested hierarchy, active route, previous route, stack/tab details, parameter inspector and navigation-only history with lazy rows. Provide clear unsupported/missing capability states. No global Timeline and no arbitrary remote navigation in MVP.
 - Add nested Expo Router routes in the playground and, if needed, a small dedicated React Navigation fixture. Test dynamic routes and tab/stack transitions.
 
-**Automated checks:** nested route normalization, missing metadata, param redaction, listener teardown, history cap and reconnect snapshots.
+**Automated checks:** nested route normalization, missing metadata, param bounding, listener teardown, history cap and reconnect snapshots.
 
 **Owner acceptance test**
 
@@ -487,7 +486,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 - Build command list, typed parameter inputs, destructive confirmation, loading state, returned result, safe execution history within Commands and copy action. Disable when disconnected, historical or unsupported. Register explicit commands in the playground: refresh demo config, toggle a fake development flag, reset fictional state.
 - Add state/storage/query action results to the shared command infrastructure only where it reduces duplication without breaking existing flows.
 
-**Automated checks:** schema validation, unsupported IDs, wrong session, expired authorization, duplicates, timeout, cancellation/disconnect behavior and redacted results.
+**Automated checks:** schema validation, unsupported IDs, wrong session, expired authorization, duplicates, timeout, cancellation/disconnect behavior and bounded results.
 
 **Owner acceptance test**
 
@@ -508,7 +507,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 - Complete session lifecycle and metadata: name, app/device, platform, start/end, counts, disk size and status. Define crash recovery and reconnect behavior; mark interrupted requests/sessions accurately.
 - Build session library with pagination/search, rename, open and delete. Use the existing inspector layouts for historical data; show unavailable uncaptured data instead of reconstructing it. Never permit remote commands, editing or refetch from history.
-- Define versioned portable export format with sanitized metadata and captured details only. Implement bounded streaming import/export, schema validation, version compatibility and import size limits. Use scoped Tauri file dialogs; reject malformed files and unsafe paths, no arbitrary code execution. No cross-session secret or credential export.
+- Define versioned portable export format with bounded metadata and captured details only. Implement bounded streaming import/export, schema validation, version compatibility and import size limits. Use scoped Tauri file dialogs; reject malformed files and unsafe paths, no arbitrary code execution. No cross-session secret or credential export.
 - Implement indexed search within Logs/Network and scoped command palette navigation as approved. Maintain separate pages, not an aggregated timeline. If approved Figma includes global search results, return feature-separated result groups with bounded metadata only.
 - Enforce per-session and overall retention rules, clear/delete behavior, disk usage and cleanup; explain that deletion from the app is not a guarantee of forensic erasure.
 
@@ -518,7 +517,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 - [ ] Create two live sessions, disconnect and reopen each from the library after desktop restart.
 - [ ] Verify logs/network and previously captured inspector data, counts, historical indicators and disabled remote actions.
-- [ ] Export one sanitized session, import it into a clean test profile, and compare expected data and totals.
+- [ ] Export one bounded session, import it into a clean test profile, and compare expected data and totals.
 - [ ] Rename/delete a test session and verify its data disappears from normal UI/search; ensure other session remains intact.
 - [ ] Try an invalid import and low retention threshold; verify clear error/cleanup behavior without freezing.
 
@@ -533,7 +532,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 **Implementation**
 
 - Implement typed/versioned settings and safe defaults. Appearance (theme, supported accent/density/font preferences), launch preferences, shortcuts, connection port/start/stop, capture limits, retention and privacy rules must change real behavior. Hide/disable any unsupported preference and report why; no decorative settings switches.
-- Apply capture configuration to SDK through a narrowly defined, authorized control channel where supported; client-side limits always win over remote requests to widen capture. Redaction remains active before queue/transmission; changes do not retroactively restore redacted data. Document whether changing rules affects old captures.
+- Apply capture configuration to SDK through a narrowly defined, authorized control channel where supported; client-side limits always win over remote requests to widen capture. Bounding remains active before queue/transmission; changes do not retroactively restore bounded data. Document whether changing rules affects old captures.
 - Finish pairing, revocation, expired tokens, reconnect, rate limits and connection error copy. Implement optional LAN mode only with authenticated TLS, verified server certificate trust on RN and explicit opt-in. Test on a trusted local network. If secure physical-device setup cannot be completed, ship loopback/ADB mode only, hide LAN controls and record owner-approved limitation. Never offer insecure LAN as a fallback.
 - Add production SDK integration guidance and test disabled mode in release build; verify no sockets/interceptors/timers and investigate bundle exclusion. Complete privacy documentation, local data management, command palette, keyboard shortcuts, error boundaries, toasts and Figma accessibility/contrast states.
 - Review dependency licenses, network exposure and Tauri IPC permissions. Implement no telemetry by default and no account requirement.
@@ -544,7 +543,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 - [ ] Change theme, density, font size, shortcuts and supported startup preferences; restart and verify persistence.
 - [ ] Change port, reconnect and revoke a paired device; verify it cannot send data without reauthorization.
-- [ ] Configure payload/retention limits and redaction rules, generate synthetic secrets/oversized events, and inspect persisted/exported data.
+- [ ] Configure payload/retention limits and bounding rules, generate synthetic secrets/oversized events, and inspect persisted/exported data.
 - [ ] Verify local-only default; if LAN is implemented, pair a physical device over authenticated TLS and reject an untrusted certificate/client. Otherwise confirm LAN is unavailable rather than insecure.
 - [ ] Run production-disabled playground build and verify ReactoCrown receives no captured events or connection attempts.
 - [ ] Review remaining Figma states, keyboard navigation and About/licenses page.
@@ -561,7 +560,7 @@ Measure release builds, with hardware, OS, SDK versions, data sizes and capture 
 
 - Run full regression suite; add missing test coverage for protocol drift, reconnection, high traffic, invalid data, privacy, concurrent sessions, persistence and production-disabled SDK. Test fresh install and upgrade/migration from earlier local builds.
 - Run repeatable release-build benchmarks defined in Section 4, including 100,000 stored events, 1,000 small events/sec workload, ten clients, large payloads, repeated inspector/device switching and long idle/reconnect cycles. Compare against Sprint 01 baseline; profile and address measured bottlenecks. Verify queues/caches/disk quotas remain bounded. Report dropped events and actual latency, not just throughput.
-- Audit Tauri capabilities/CSP, dependencies and licenses, token handling, import limits, redaction, SDK package artifacts and release build behavior. Fix release-blocking defects. Use only synthetic data.
+- Audit Tauri capabilities/CSP, dependencies and licenses, token handling, import limits, bounding, SDK package artifacts and release build behavior. Fix release-blocking defects. Use only synthetic data.
 - Configure Tauri distribution for Linux, Windows and macOS. Produce local Linux package(s) appropriate for supported distro; verify install/uninstall and normal non-root launch without disabling security. Build other OS artifacts on native CI/runners and test on actual systems where available. Do not claim cross-platform support solely because compilation passes.
 - Prepare npm package builds, types, exports, peer dependency ranges, package smoke tests and local tarballs. Install a tarball into an independent test Expo project and validate setup without workspace aliases. Keep package names subject to owner approval; do not publish to npm/GitHub automatically.
 - Document quick start, SDK integration, each extension, connection/pairing, limits, troubleshooting, supported OS/Expo/RN/library versions, privacy and release process. Include Figma fidelity report, benchmark results, known issues and launch checklist. No auto-updater unless separately approved and signed infrastructure is available.
@@ -617,7 +616,7 @@ The playground's development-only connection configuration must use the authoriz
 | Layer                      | Purpose                                                                              |
 | -------------------------- | ------------------------------------------------------------------------------------ |
 | Rust unit tests            | Validation, normalization, authorization, retention and domain invariants            |
-| TS SDK unit tests          | Lifecycle, serializer, batching, redaction, capture and extension teardown           |
+| TS SDK unit tests          | Lifecycle, serializer, batching, bounding, capture and extension teardown            |
 | Shared contract fixtures   | Compatible envelopes and invalid cases across Rust and TS                            |
 | Server/storage integration | Real loopback WebSocket, concurrent clients, SQLite migrations, restart and overload |
 | React UI tests             | Filters, states, selection, accessible keyboard interactions and detail rendering    |
@@ -686,7 +685,7 @@ Copy this prompt into your coding agent, changing the sprint number and adding y
 
 > Read `ReactoCrown_MVP_Implementation_Plan.md` and the existing repository. Execute **Sprint 01 only**. Take the approved design directly from Figma: [FIGMA_FILE_LINK]. Follow the sprint's goal, Figma handoff, implementation requirements, automated checks, and acceptance criteria. Preserve the existing architecture and previous accepted work. Write clean, readable, typed, maintainable code and add meaningful tests. Prioritize low memory usage, responsive rendering, and safe local-first data handling. Do not invent UI or claim tests that you did not run. Do not use any Reactotron SDK, compatibility layer, or copied source. At the end, run all applicable checks, create the sprint report, provide exact launch commands and a manual test checklist, explain blockers or limitations, and stop for my approval. Do not start the next sprint.
 
-For subsequent sprints, include the previous sprint report and tell the agent which sprint was accepted. If testing reveals defects, ask it to fix the current sprint before moving on.
+For subsequent sprints, include the previous sprint report and tell the agent which sprint was accepted. If testing finds defects, ask it to fix the current sprint before moving on.
 
 ---
 

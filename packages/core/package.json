@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Framework-independent ReactoCrown SDK transport, lifecycle, redaction and batching",
+  "description": "Framework-independent ReactoCrown SDK transport, lifecycle, serialization and batching",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {

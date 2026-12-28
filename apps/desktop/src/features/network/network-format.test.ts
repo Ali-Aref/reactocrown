@@ -52,17 +52,17 @@ describe("buildCurl", () => {
     expect(curl).toContain("?token=live-query-token");
   });
 
-  it("omits headers whose values were masked as redacted", () => {
+  it("includes every captured request header without filtering", () => {
     const curl = buildCurl(
       detail({
-        authorization: "[redacted]",
-        cookie: "Bearer [redacted]",
+        authorization: "Bearer synthetic-token",
+        cookie: "session=synthetic-cookie",
         accept: "application/json",
       }),
     );
 
-    expect(curl).not.toContain("authorization");
-    expect(curl).not.toContain("cookie");
+    expect(curl).toContain("-H 'authorization: Bearer synthetic-token'");
+    expect(curl).toContain("-H 'cookie: session=synthetic-cookie'");
     expect(curl).toContain("-H 'accept: application/json'");
   });
 });

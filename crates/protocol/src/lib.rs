@@ -42,7 +42,7 @@ pub const MAX_WELCOME_FRAME_BYTES: usize = 1_048_576;
 /// Maximum serialized payload bytes accepted in control.capture_policy. Kept
 /// at the legacy v1 ceiling so older strict v1 clients can parse the policy.
 pub const MAX_CAPTURE_POLICY_PAYLOAD_BYTES: u64 = 65_536;
-/// Maximum characters for a network request URL after redaction.
+/// Maximum characters for a captured network request URL.
 pub const MAX_NETWORK_URL_CHARS: usize = 65_536;
 /// Maximum headers captured per request/response.
 pub const MAX_NETWORK_HEADERS: usize = 512;
@@ -398,7 +398,6 @@ impl fmt::Debug for HelloPayload {
             .field("protocol_version", &self.protocol_version)
             .field("client", &self.client)
             .field("capabilities", &self.capabilities)
-            .field("pairing_token", &"[redacted]")
             .finish()
     }
 }
@@ -787,7 +786,6 @@ pub struct StorageKeyRow {
     pub value_type: StorageValueType,
     pub size_bytes: u64,
     pub preview: String,
-    pub masked: bool,
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported_reason: Option<StorageUnsupportedReason>,
@@ -801,7 +799,6 @@ pub struct StorageValueDetail {
     pub value_type: StorageValueType,
     pub size_bytes: u64,
     pub preview: String,
-    pub masked: bool,
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported_reason: Option<StorageUnsupportedReason>,
@@ -1350,24 +1347,17 @@ pub struct CommandResponsePayload {
     pub duration_ms: Option<u64>,
 }
 
-/// Server-to-client capture/privacy policy broadcast after welcome and when the
-/// desktop privacy/capture settings change. Clients may only narrow their own
-/// limits or add redaction; this message can never widen client capture.
+/// Server-to-client capture policy broadcast after welcome and when the desktop
+/// capture settings change. Clients may only narrow their own limits; this
+/// message can never widen client capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CapturePolicyPayload {
     pub max_message_chars: u64,
     pub max_queue_events: u64,
     pub max_payload_bytes: u64,
-    pub redaction_fields: Vec<String>,
-    pub redaction_headers: Vec<String>,
-    pub redaction_query_params: Vec<String>,
     pub excluded_endpoints: Vec<String>,
     pub allow_network_bodies: bool,
-    /// When true, SDKs skip built-in and desktop-configured redaction for new
-    /// captures. Defaults to false for older policy messages.
-    #[serde(default)]
-    pub reveal_sensitive_values: bool,
 }
 
 impl Default for CapturePolicyPayload {
@@ -1376,12 +1366,8 @@ impl Default for CapturePolicyPayload {
             max_message_chars: MAX_TEXT_CHARS as u64,
             max_queue_events: DEFAULT_MAX_QUEUE_EVENTS as u64,
             max_payload_bytes: MAX_CAPTURE_POLICY_PAYLOAD_BYTES,
-            redaction_fields: Vec::new(),
-            redaction_headers: Vec::new(),
-            redaction_query_params: Vec::new(),
             excluded_endpoints: Vec::new(),
             allow_network_bodies: true,
-            reveal_sensitive_values: false,
         }
     }
 }
@@ -2395,7 +2381,6 @@ fn validate_storage_value_detail(detail: &StorageValueDetail) -> Result<(), Prot
         value_type: detail.value_type,
         size_bytes: detail.size_bytes,
         preview: detail.preview.clone(),
-        masked: detail.masked,
         truncated: detail.truncated,
         unsupported_reason: detail.unsupported_reason,
     };
@@ -3178,9 +3163,6 @@ fn validate_capture_policy(payload: &CapturePolicyPayload) -> Result<(), Protoco
     {
         return Err(ProtocolError::InvalidPayload("control.capture_policy"));
     }
-    validate_capture_policy_list(&payload.redaction_fields, 64)?;
-    validate_capture_policy_list(&payload.redaction_headers, 64)?;
-    validate_capture_policy_list(&payload.redaction_query_params, 64)?;
     validate_capture_policy_list(&payload.excluded_endpoints, 256)?;
     Ok(())
 }

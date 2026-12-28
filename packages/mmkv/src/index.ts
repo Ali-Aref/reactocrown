@@ -1,12 +1,10 @@
 import {
   createStorageExtension,
   type ReactoCrownExtension,
-  type RedactionConfig,
   type StorageAdapterEntry,
   type StorageExtensionConfig,
   type StorageProviderAdapter,
   type StorageProviderMutations,
-  type StorageProviderSensitivity,
   type StorageReadOptions,
   type StorageWritableType,
 } from "@reactocrown/core";
@@ -33,13 +31,11 @@ export interface MmkvStorageProviderConfig {
   providerId: string;
   name?: string;
   instance: MmkvStorageLike;
-  sensitivity?: StorageProviderSensitivity;
   mutations?: StorageProviderMutations;
 }
 
 export interface MmkvStorageExtensionConfig {
   extensionName?: string;
-  redaction?: RedactionConfig;
   maxKeysScanned?: number;
   maxValueBytes?: number;
   previewChars?: number;
@@ -183,7 +179,6 @@ export function createMmkvStorageProvider(
     adapter: "mmkv",
     readableTypes: ["string", "number", "boolean", "buffer"],
     writableTypes: ["string", "number", "boolean"],
-    sensitivity: config.sensitivity,
     mutations: config.mutations,
     listKeys() {
       return instance.getAllKeys();
@@ -225,7 +220,6 @@ export function createMmkvStorageExtension(
   const extensionConfig: StorageExtensionConfig = {
     name: config.extensionName ?? "mmkv-storage",
     providers: [createMmkvStorageProvider(config.provider)],
-    ...(config.redaction ? { redaction: config.redaction } : {}),
     ...(config.maxKeysScanned !== undefined ? { maxKeysScanned: config.maxKeysScanned } : {}),
     ...(config.maxValueBytes !== undefined ? { maxValueBytes: config.maxValueBytes } : {}),
     ...(config.previewChars !== undefined ? { previewChars: config.previewChars } : {}),

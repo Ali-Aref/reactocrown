@@ -14,7 +14,6 @@ import {
   type NetworkStartPayload,
   type NetworkTransport,
 } from "@reactocrown/protocol";
-import { REDACTED, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
 import type { NetworkCaptureConfig } from "./types";
 
@@ -61,7 +60,6 @@ export interface NetworkCaptureSink {
 
 interface ActiveListener {
   config: ResolvedNetworkCaptureConfig;
-  redactor: Redactor;
   sink: NetworkCaptureSink;
 }
 
@@ -335,15 +333,14 @@ function readFetchCall(input: unknown, init: RequestInit | undefined): CallInfo 
   }
 }
 
-function sanitizeUrl(rawUrl: string, redactor: Redactor, maxChars: number): string {
-  const safe = toSingleLine(redactor.redactString(rawUrl));
+function sanitizeUrl(rawUrl: string, maxChars: number): string {
+  const safe = toSingleLine(rawUrl);
   const bounded = truncateChars(safe, maxChars);
   return bounded.length > 0 ? bounded : "(invalid URL)";
 }
 
 function sanitizeHeaders(
   entries: Array<[string, string]>,
-  redactor: Redactor,
   config: ResolvedNetworkCaptureConfig,
 ): Record<string, string> | undefined {
   const result: Record<string, string> = {};
@@ -353,7 +350,7 @@ function sanitizeHeaders(
     if (count >= config.maxHeaders) {
       break;
     }
-    let key = toSingleLine(redactor.redactString(String(rawKey)));
+    let key = toSingleLine(String(rawKey));
     if (key.length === 0 || !isSingleLine(key)) {
       continue;
     }
@@ -362,15 +359,7 @@ function sanitizeHeaders(
     if (seen.has(dedupeKey)) {
       continue;
     }
-    let value: string;
-    if (redactor.isSensitiveKey(key)) {
-      value = REDACTED;
-    } else {
-      value = truncateChars(
-        toSingleLine(redactor.redactString(String(rawValue))),
-        config.maxHeaderValueChars,
-      );
-    }
+    const value = truncateChars(toSingleLine(String(rawValue)), config.maxHeaderValueChars);
     seen.add(dedupeKey);
     result[key] = value;
     count += 1;
@@ -416,14 +405,12 @@ function parseJsonIfPossible(text: string, contentType: string | null): JsonValu
 
 function serializeBodyValue(
   value: unknown,
-  redactor: Redactor,
   maxBytes: number,
 ): { value: NetworkBody["value"]; truncated: boolean } {
   let candidate = value;
   if (typeof value === "string" && stringByteLength(value) > maxBytes) {
     candidate = truncateStringToBytes(value, maxBytes);
     const serialized = safeSerialize(candidate, {
-      redactor,
       maxStringChars: maxBytes,
       maxBytes,
       maxDepth: 7,
@@ -433,7 +420,6 @@ function serializeBodyValue(
     return { value: serialized, truncated: true };
   }
   const direct = safeSerialize(candidate, {
-    redactor,
     maxStringChars: maxBytes,
     maxBytes,
     maxDepth: 7,
@@ -455,7 +441,7 @@ function serializeBodyValue(
 }
 
 function captureRequestBody(call: CallInfo, listener: ActiveListener): CapturedBodyResult {
-  const { config, redactor } = listener;
+  const { config } = listener;
   if (!call.hasBody) {
     return { omitted: "empty" };
   }
@@ -473,7 +459,7 @@ function captureRequestBody(call: CallInfo, listener: ActiveListener): CapturedB
         return { omitted: "too_large" };
       }
       const parsed = parseJsonIfPossible(body, call.contentType);
-      const serialized = serializeBodyValue(parsed, redactor, config.maxRequestBodyBytes);
+      const serialized = serializeBodyValue(parsed, config.maxRequestBodyBytes);
       if (serialized.truncated) {
         return { omitted: "too_large" };
       }
@@ -489,7 +475,7 @@ function captureRequestBody(call: CallInfo, listener: ActiveListener): CapturedB
       for (const [key, value] of body.entries()) {
         record[key] = value;
       }
-      const serialized = serializeBodyValue(record, redactor, config.maxRequestBodyBytes);
+      const serialized = serializeBodyValue(record, config.maxRequestBodyBytes);
       if (serialized.truncated) {
         return { omitted: "too_large" };
       }
@@ -536,14 +522,14 @@ function buildStartPayload(
   transport: NetworkTransport,
   call: CallInfo,
 ): NetworkStartPayload {
-  const { config, redactor } = listener;
+  const { config } = listener;
   const payload: NetworkStartPayload = {
     requestId,
     method: call.method,
-    url: sanitizeUrl(call.url, redactor, config.maxUrlChars),
+    url: sanitizeUrl(call.url, config.maxUrlChars),
     transport,
   };
-  const headers = sanitizeHeaders(call.headers, redactor, config);
+  const headers = sanitizeHeaders(call.headers, config);
   if (headers) {
     payload.requestHeaders = headers;
   }
@@ -559,14 +545,14 @@ function buildStartPayload(
   return payload;
 }
 
-function sanitizeError(error: unknown, redactor: Redactor): string {
+function sanitizeError(error: unknown): string {
   let raw = "";
   if (error instanceof Error) {
     raw = error.message || error.name;
   } else if (typeof error === "string") {
     raw = error;
   }
-  const safe = truncateChars(toSingleLine(redactor.redactString(raw)), MAX_ERROR_CHARS);
+  const safe = truncateChars(toSingleLine(raw), MAX_ERROR_CHARS);
   return safe.length > 0 ? safe : "Request failed";
 }
 
@@ -756,10 +742,7 @@ async function readBoundedResponseText(
   return { omitted: "streaming" };
 }
 
-function redactResponseValue(value: JsonValue, redactor: Redactor, depth = 0): JsonValue {
-  if (typeof value === "string") {
-    return redactor.redactString(value);
-  }
+function validateResponseValue(value: JsonValue, depth = 0): JsonValue {
   if (value === null || typeof value !== "object") {
     return value;
   }
@@ -770,17 +753,14 @@ function redactResponseValue(value: JsonValue, redactor: Redactor, depth = 0): J
     if (value.length > MAX_NETWORK_BODY_ITEMS) {
       throw new RangeError("Response body has too many items.");
     }
-    return value.map((item) => redactResponseValue(item, redactor, depth + 1));
+    return value.map((item) => validateResponseValue(item, depth + 1));
   }
   const entries = Object.entries(value);
   if (entries.length > MAX_NETWORK_BODY_ITEMS) {
     throw new RangeError("Response body has too many properties.");
   }
   return Object.fromEntries(
-    entries.map(([key, item]) => [
-      redactor.redactString(key),
-      redactor.isSensitiveKey(key) ? REDACTED : redactResponseValue(item, redactor, depth + 1),
-    ]),
+    entries.map(([key, item]) => [key, validateResponseValue(item, depth + 1)]),
   );
 }
 
@@ -790,19 +770,19 @@ function captureResponseBody(
   value: JsonValue,
   bytesRead?: number,
 ): void {
-  const { config, redactor } = listener;
+  const { config } = listener;
   const maxBytes = config.maxResponseBodyBytes;
   if (bytesRead !== undefined && bytesRead > maxBytes) {
     payload.responseBodyOmitted = "too_large";
     return;
   }
   try {
-    const redacted = redactResponseValue(value, redactor);
-    if (maxBytes < MAX_EVENT_BYTES && utf8ByteLength(JSON.stringify(redacted)) > maxBytes) {
+    const validated = validateResponseValue(value);
+    if (maxBytes < MAX_EVENT_BYTES && utf8ByteLength(JSON.stringify(validated)) > maxBytes) {
       payload.responseBodyOmitted = "too_large";
       return;
     }
-    payload.responseBody = { value: redacted, bytes: payload.responseSizeBytes };
+    payload.responseBody = { value: validated, bytes: payload.responseSizeBytes };
   } catch {
     payload.responseBodyOmitted = "too_large";
   }
@@ -875,7 +855,7 @@ async function completeFetchForListeners(
       continue;
     }
     try {
-      const { config, redactor } = listener;
+      const { config } = listener;
       const payload: NetworkCompletePayload = {
         requestId: pending.requestId,
         status: Math.round(status),
@@ -883,10 +863,10 @@ async function completeFetchForListeners(
         ...(response.statusText &&
         isSingleLine(response.statusText) &&
         response.statusText.length <= MAX_STATUS_TEXT_CHARS
-          ? { statusText: toSingleLine(redactor.redactString(response.statusText)) }
+          ? { statusText: toSingleLine(response.statusText) }
           : {}),
       };
-      const headers = sanitizeHeaders(responseHeaders, redactor, config);
+      const headers = sanitizeHeaders(responseHeaders, config);
       if (headers) {
         payload.responseHeaders = headers;
       }
@@ -944,7 +924,7 @@ function failFetchForListeners(
       listener.sink.emitFailure({
         requestId: pending.requestId,
         durationMs,
-        errorMessage: sanitizeError(error, listener.redactor),
+        errorMessage: sanitizeError(error),
         ...(isTimeoutLike(error) ? { timedOut: true } : {}),
       });
     } catch {
@@ -1264,8 +1244,7 @@ function finishXhr(
         safeEmitFailure(listener, {
           requestId: pending.requestId,
           durationMs: clampDuration(endedAt - pending.startedAt),
-          errorMessage:
-            outcome === "timeout" ? "Request timed out" : sanitizeError(error, listener.redactor),
+          errorMessage: outcome === "timeout" ? "Request timed out" : sanitizeError(error),
           ...(outcome === "timeout" ? { timedOut: true } : {}),
         });
       } catch {
@@ -1317,21 +1296,18 @@ function finishXhr(
       continue;
     }
     try {
-      const { config, redactor } = listener;
+      const { config } = listener;
       const payload: NetworkCompletePayload = {
         requestId: pending.requestId,
         status: Math.round(status),
         durationMs: clampDuration(endedAt - pending.startedAt),
         ...(statusText && isSingleLine(statusText)
           ? {
-              statusText: truncateChars(
-                toSingleLine(redactor.redactString(statusText)),
-                MAX_STATUS_TEXT_CHARS,
-              ),
+              statusText: truncateChars(toSingleLine(statusText), MAX_STATUS_TEXT_CHARS),
             }
           : {}),
       };
-      const headers = sanitizeHeaders(responseHeaders, redactor, config);
+      const headers = sanitizeHeaders(responseHeaders, config);
       if (headers) {
         payload.responseHeaders = headers;
       }
@@ -1644,7 +1620,6 @@ function uninstallHookIfIdle(state: NetworkHookState): void {
 
 export interface RegisterNetworkCaptureOptions {
   config: ResolvedNetworkCaptureConfig;
-  redactor: Redactor;
   sink: NetworkCaptureSink;
 }
 
@@ -1657,7 +1632,6 @@ export function registerNetworkCapture(options: RegisterNetworkCaptureOptions): 
   const state = hookState();
   const listener: ActiveListener = {
     config: options.config,
-    redactor: options.redactor,
     sink: options.sink,
   };
   state.listeners.add(listener);

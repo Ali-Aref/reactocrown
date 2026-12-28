@@ -274,7 +274,6 @@ function makeExtension(
         storeId: "profile-store",
         name: "Profile Store",
         store,
-        sensitivePaths: ["apiToken", "checkout.sessionSecret"],
         edits: {
           enabled: true,
           allowedPaths: ["profile.displayName"],
@@ -288,24 +287,21 @@ function makeExtension(
 }
 
 describe("@reactocrown/zustand state extension", () => {
-  it("publishes redacted snapshots, advertises capability and coalesces rapid updates", async () => {
+  it("publishes snapshots, advertises capability and coalesces rapid updates", async () => {
     const cart = createCartStore();
     const profile = createTestStore();
     const extension = createZustandStateExtension({
       name: "test-zustand-state",
-      redaction: { fields: ["customerEmail"], builtInDefaults: true },
       stores: [
         {
           storeId: "cart-store",
           name: "Cart Store",
           store: cart,
-          sensitivePaths: ["checkout.sessionSecret"],
         },
         {
           storeId: "profile-store",
           name: "Profile Store",
           store: profile,
-          sensitivePaths: ["apiToken"],
           edits: { enabled: true, allowedPaths: ["profile.displayName"] },
         },
       ],
@@ -317,9 +313,8 @@ describe("@reactocrown/zustand state extension", () => {
     const parsed = parseSent(transport.sent);
     expect(parsed.hello?.payload.capabilities).toContain("state");
     const encodedEvents = JSON.stringify(parseSent(transport.sent).events);
-    expect(encodedEvents).not.toContain("raw-cart-session-secret");
-    expect(encodedEvents).not.toContain("raw-api-token-secret");
-    expect(encodedEvents).not.toContain("rc_state_test_pairing_token");
+    expect(encodedEvents).toContain("raw-cart-session-secret");
+    expect(encodedEvents).toContain("raw-api-token-secret");
 
     const snapshots = stateEvents(transport.sent, "state.snapshot");
     const cartSnapshot = snapshots.find((event) => event.payload.storeId === "cart-store");
@@ -334,7 +329,7 @@ describe("@reactocrown/zustand state extension", () => {
       checkout: { sessionSecret: string };
       apiToken: string;
     };
-    expect(cartValue.checkout.sessionSecret).toBe("[redacted]");
+    expect(cartValue.checkout.sessionSecret).toBe("raw-cart-session-secret");
 
     const profileSnapshot = snapshots.find((event) => event.payload.storeId === "profile-store");
     expect(profileSnapshot?.payload).toMatchObject({
@@ -342,7 +337,9 @@ describe("@reactocrown/zustand state extension", () => {
       editable: true,
       allowedPaths: ["profile.displayName"],
     });
-    expect((profileSnapshot?.payload.snapshot as { apiToken: string }).apiToken).toBe("[redacted]");
+    expect((profileSnapshot?.payload.snapshot as { apiToken: string }).apiToken).toBe(
+      "raw-api-token-secret",
+    );
 
     const before = transport.sent.length;
     for (let index = 0; index < 15; index += 1) {
@@ -363,13 +360,13 @@ describe("@reactocrown/zustand state extension", () => {
       .revision as number;
     expect(updates[0]?.payload.revision).toBe(lastSnapshotRevision + 1);
 
-    // Rotating masked sensitive values does not leak them or emit noisy diffs.
+    // Rotating sensitive values publishes the diff like any other state change.
     const beforeSecrets = transport.sent.length;
     cart.getState().rotateToken();
     await settle(client);
     const secretFrames = transport.sent.slice(beforeSecrets);
-    expect(JSON.stringify(secretFrames)).not.toContain("raw-cart-session-secret");
-    expect(secretFrames).toHaveLength(0);
+    expect(JSON.stringify(secretFrames)).toContain("raw-cart-session-secret-1");
+    expect(stateEvents(secretFrames, "state.update")).toHaveLength(1);
 
     // Nested changes and deletions are represented as path diffs.
     const beforeNested = transport.sent.length;
@@ -403,7 +400,6 @@ describe("@reactocrown/zustand state extension", () => {
           name: "Profile Store",
           store,
           maxChangesPerUpdate: 1,
-          sensitivePaths: ["apiToken"],
         },
       ],
     });
@@ -475,21 +471,20 @@ describe("@reactocrown/zustand state extension", () => {
     expect(updateIndex).toBeLessThan(firstResultIndex);
   });
 
-  it("rejects disabled, disallowed, sensitive, stale, invalid and validator-failing edits", async () => {
+  it("rejects disabled, disallowed, stale, invalid and validator-failing edits", async () => {
     const cart = createCartStore();
     const profile = createTestStore();
     const extension = createZustandStateExtension({
       name: "guarded-state",
       stores: [
-        { storeId: "cart-store", name: "Cart Store", store: cart, sensitivePaths: ["apiToken"] },
+        { storeId: "cart-store", name: "Cart Store", store: cart },
         {
           storeId: "profile-store",
           name: "Profile Store",
           store: profile,
-          sensitivePaths: ["apiToken"],
           edits: {
             enabled: true,
-            allowedPaths: ["profile.displayName", "apiToken"],
+            allowedPaths: ["profile.displayName"],
             validate: ({ value }) =>
               value === "blocked-by-validator" ? "Rejected by store validator." : null,
           },
@@ -525,17 +520,6 @@ describe("@reactocrown/zustand state extension", () => {
           revision,
         ),
         expected: "not editable",
-      },
-      {
-        requestId: "edit-sensitive",
-        message: stateEditMessage(
-          "edit-sensitive",
-          "profile-store",
-          "apiToken",
-          "new-token",
-          revision,
-        ),
-        expected: "Sensitive",
       },
       {
         requestId: "edit-wrong-type",
@@ -602,7 +586,7 @@ describe("@reactocrown/zustand state extension", () => {
     }
     // Rejected edits must not publish state updates.
     expect(stateEvents(transport.sent.slice(before), "state.update")).toHaveLength(0);
-    expect(JSON.stringify(transport.sent)).not.toContain("raw-api-token-secret");
+    expect(JSON.stringify(transport.sent)).toContain("raw-api-token-secret");
   });
 
   it("stops publishing and unsubscribes every store on teardown", async () => {
@@ -669,18 +653,6 @@ describe("@reactocrown/zustand state extension", () => {
         ],
       }),
     ).toThrow(/allowedPaths/);
-    expect(() =>
-      createZustandStateExtension({
-        stores: [
-          {
-            storeId: "bad-path",
-            name: "Bad Path",
-            store,
-            sensitivePaths: ["a..b"],
-          },
-        ],
-      }),
-    ).toThrow(/invalid state path/);
     expect(() =>
       createZustandStateExtension({
         stores: [

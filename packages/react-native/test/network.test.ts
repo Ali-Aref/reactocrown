@@ -212,7 +212,6 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
       captureRequestBodies: true,
       captureResponseBodies: true,
     },
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     ...overrides,
   };
@@ -308,15 +307,15 @@ describe("@reactocrown/react-native XHR and Axios network capture", () => {
     const startPayload = starts[0]!.payload as Record<string, unknown>;
     expect(startPayload.transport).toBe("xhr");
     expect(startPayload.method).toBe("POST");
-    expect(startPayload.url).toContain("token=[redacted]");
+    expect(startPayload.url).toContain("token=xhr-query-secret");
     expect(startPayload.requestHeaders).toMatchObject({
-      Authorization: "[redacted]",
+      Authorization: "Bearer xhr-auth-secret",
     });
-    expect(JSON.stringify(startPayload.requestBody)).toContain("[redacted]");
+    expect(JSON.stringify(startPayload.requestBody)).toContain("xhr-body-secret");
     const completePayload = completes[0]!.payload as Record<string, unknown>;
     expect(completePayload.status).toBe(200);
     expect(completePayload.requestId).toBe(startPayload.requestId);
-    expect(JSON.stringify(completePayload.responseBody)).toContain("[redacted]");
+    expect(JSON.stringify(completePayload.responseBody)).toContain("fake-response-secret");
     expect(JSON.stringify(completePayload.responseBody)).toContain("ok");
     const cancelPayload = cancels[0]!.payload as Record<string, unknown>;
     expect(cancelPayload.requestId).toBe((starts[1]!.payload as Record<string, unknown>).requestId);
@@ -327,11 +326,11 @@ describe("@reactocrown/react-native XHR and Axios network capture", () => {
     expect(failurePayload.timedOut).toBe(true);
 
     const eventJson = JSON.stringify(collectEvents(transport.sent));
-    expect(eventJson).not.toContain("xhr-query-secret");
-    expect(eventJson).not.toContain("xhr-auth-secret");
-    expect(eventJson).not.toContain("xhr-body-secret");
-    expect(eventJson).not.toContain("fake-response-secret");
-    expect(eventJson).not.toContain("fake-cookie-secret");
+    expect(eventJson).toContain("xhr-query-secret");
+    expect(eventJson).toContain("xhr-auth-secret");
+    expect(eventJson).toContain("xhr-body-secret");
+    expect(eventJson).toContain("fake-response-secret");
+    expect(eventJson).toContain("fake-cookie-secret");
     client.disconnect();
   });
 
@@ -413,16 +412,16 @@ describe("@reactocrown/react-native XHR and Axios network capture", () => {
     const startPayload = starts[0]!.payload as Record<string, unknown>;
     expect(startPayload.transport).toBe("xhr");
     expect(startPayload.method).toBe("POST");
-    expect(startPayload.url).toContain("token=[redacted]");
+    expect(startPayload.url).toContain("token=axios-query-secret");
     const completePayload = completes[0]!.payload as Record<string, unknown>;
     expect(completePayload.requestId).toBe(startPayload.requestId);
     expect(completePayload.status).toBe(201);
     const eventJson = JSON.stringify(collectEvents(transport.sent));
-    expect(eventJson).not.toContain("axios-query-secret");
-    expect(eventJson).not.toContain("axios-auth-secret");
-    expect(eventJson).not.toContain("axios-body-secret");
-    expect(eventJson).not.toContain("axios-response-secret");
-    expect(eventJson).not.toContain("axios-cookie-secret");
+    expect(eventJson).toContain("axios-query-secret");
+    expect(eventJson).toContain("axios-auth-secret");
+    expect(eventJson).toContain("axios-body-secret");
+    expect(eventJson).toContain("axios-response-secret");
+    expect(eventJson).toContain("axios-cookie-secret");
     expect(eventJson).toContain("visible");
     client.disconnect();
   });

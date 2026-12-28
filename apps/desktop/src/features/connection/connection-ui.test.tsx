@@ -142,7 +142,7 @@ describe("connection UI states", () => {
     seedHydratedPreferences({ workspace: "welcome", port: 9090 });
   });
 
-  it("reveals, masks and copies the pairing credential and regenerates it", async () => {
+  it("reveals, hides and copies the pairing credential and regenerates it", async () => {
     const user = userEvent.setup();
     const status = makeStatus();
     seedConnectionForTests({ mode: "desktop", status });
@@ -164,7 +164,7 @@ describe("connection UI states", () => {
     await user.click(screen.getByRole("button", { name: "Regenerate pairing credential" }));
     expect(mocks.invokeRotatePairingToken).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/Expires in/)).toBeInTheDocument();
-    // New token is masked again after rotation.
+    // New token is hidden again after rotation.
     expect(await screen.findByTestId("pairing-token")).toHaveTextContent("rc_••••");
   });
 

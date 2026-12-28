@@ -23,7 +23,6 @@ import {
   parseQueryParams,
 } from "@/features/network/network-format";
 import type { NetworkBody, NetworkDetail } from "@/features/network/network-types";
-import { usePreferencesStore } from "@/app/preferences-store";
 import { copyText } from "@/lib/clipboard";
 import { highlightText } from "@/lib/highlight";
 import { formatBytes, formatDuration } from "@/lib/format";
@@ -163,19 +162,10 @@ function HeaderSection({
   emptyMessage: string;
 }) {
   const entries = headers ? Object.entries(headers) : [];
-  const redactedCount = entries.filter(([, value]) => value.includes("[redacted")).length;
-  const revealSensitiveValues = usePreferencesStore(
-    (state) => state.preferences.revealSensitiveValues,
-  );
   return (
     <section className="flex flex-col gap-1.5">
       <div className="flex items-center gap-2">
         <h3 className={SECTION_LABEL}>{title}</h3>
-        {redactedCount > 0 ? (
-          <span className="rounded-[3px] border border-warning/40 px-1 font-mono text-[10px] leading-4 text-warning">
-            {redactedCount} redacted
-          </span>
-        ) : null}
       </div>
       {entries.length === 0 ? (
         <p className="rounded-[4px] border border-border bg-background px-3 py-2 font-mono text-[11px] leading-4 text-muted">
@@ -189,25 +179,11 @@ function HeaderSection({
               className="flex items-start justify-between gap-3 font-mono text-[11px] leading-4"
             >
               <span className="shrink-0 text-muted">{key}</span>
-              <span
-                className={cn(
-                  "min-w-0 break-all text-right",
-                  value.includes("[redacted") ? "text-warning" : "text-secondary",
-                )}
-              >
-                {value}
-              </span>
+              <span className="min-w-0 break-all text-right text-secondary">{value}</span>
             </div>
           ))}
         </div>
       )}
-      {redactedCount > 0 ? (
-        <p className="text-[11px] leading-4 text-muted">
-          {revealSensitiveValues
-            ? "Values marked [redacted] were captured while Show sensitive values was off and cannot be restored. Redaction is best-effort and not a guarantee against every secret pattern."
-            : "Sensitive values are masked because Show sensitive values is off. Redaction is best-effort and not a guarantee against every secret pattern."}
-        </p>
-      ) : null}
     </section>
   );
 }
@@ -802,7 +778,7 @@ export function RequestDetailFooter({
         variant="outline"
         size="xs"
         disabled={disabled}
-        title="Copy a cURL command with the captured request headers (masked values are omitted)"
+        title="Copy a cURL command with the captured request headers"
         onClick={() => {
           if (detail) {
             void copyText(buildCurl(detail), "cURL command");
@@ -816,9 +792,7 @@ export function RequestDetailFooter({
         variant="outline"
         size="xs"
         disabled={disabled || !onExport || exporting}
-        title={
-          exportDisabledReason ?? "Export this sanitized request to the app data exports folder"
-        }
+        title={exportDisabledReason ?? "Export this request to the app data exports folder"}
         onClick={() => onExport?.()}
       >
         <Download aria-hidden="true" className="size-3" />

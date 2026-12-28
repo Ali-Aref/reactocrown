@@ -25,7 +25,6 @@ export interface StorageKeyRow {
   type: "string" | "number" | "boolean" | "buffer" | "unsupported";
   sizeBytes: number;
   preview: string;
-  masked: boolean;
   truncated: boolean;
   unsupportedReason?: string;
 }

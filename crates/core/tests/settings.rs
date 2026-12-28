@@ -1,4 +1,4 @@
-use reactocrown_core::{now_ms, Core, RedactionPolicy};
+use reactocrown_core::{now_ms, Core};
 use reactocrown_protocol::{
     Capability, ClientMetadata, Event, EventBatchPayload, HttpMethod, LogEntryPayload, LogLevel,
     NetworkBody, NetworkCompletePayload, NetworkStartPayload, NetworkTransport,
@@ -90,16 +90,10 @@ async fn storage_config_limits_are_applied_to_new_capture() {
 }
 
 #[tokio::test]
-async fn redaction_policy_and_excluded_endpoints_apply_before_persistence() {
+async fn excluded_endpoints_apply_before_persistence() {
     let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
     let core = Core::with_storage(storage.clone());
-    core.set_redaction_policy(RedactionPolicy {
-        fields: vec!["customerEmail".to_string()],
-        headers: vec!["x-tenant-secret".to_string()],
-        query_params: vec!["shareToken".to_string()],
-        excluded_endpoints: vec!["/v1/health".to_string()],
-        ..RedactionPolicy::default()
-    });
+    core.set_excluded_endpoints(vec!["/v1/health".to_string()]);
     let (session, _, _) = core
         .register_session(metadata(), vec![Capability::Logs, Capability::Network])
         .expect("register");
@@ -190,9 +184,8 @@ async fn redaction_policy_and_excluded_endpoints_apply_before_persistence() {
         .expect("detail")
         .expect("stored");
     let serialized = serde_json::to_string(&detail).expect("serialize");
-    assert!(!serialized.contains("secret@example.test"));
+    assert!(serialized.contains("secret@example.test"));
     assert!(serialized.contains("visible"));
-    assert!(serialized.contains("[redacted]"));
 
     let network = storage
         .query_network(reactocrown_storage::NetworkQuery {
@@ -213,23 +206,16 @@ async fn redaction_policy_and_excluded_endpoints_apply_before_persistence() {
 }
 
 #[tokio::test]
-async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
+async fn raw_values_persist_and_export_raw_with_bounds() {
     let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
     let core = Core::with_storage(storage.clone());
     let config = StorageConfig {
         max_message_chars: 512,
-        reveal_sensitive_values: true,
         ..StorageConfig::default()
     };
     storage.update_config(config.clone()).await.expect("config");
     core.set_storage_config(config);
-    core.set_redaction_policy(RedactionPolicy {
-        fields: vec!["customerEmail".to_string()],
-        headers: vec!["x-tenant-secret".to_string()],
-        query_params: vec!["shareToken".to_string()],
-        excluded_endpoints: vec!["/v1/health".to_string()],
-        reveal_sensitive_values: true,
-    });
+    core.set_excluded_endpoints(vec!["/v1/health".to_string()]);
     let (session, _, _) = core
         .register_session(metadata(), vec![Capability::Logs, Capability::Network])
         .expect("register");
@@ -246,7 +232,7 @@ async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
                 dropped: 0,
                 events: vec![
                     Event::LogEntry {
-                        id: "evt-reveal-log".to_string(),
+                        id: "evt-raw-log".to_string(),
                         timestamp: now_ms(),
                         payload: LogEntryPayload {
                             level: LogLevel::Info,
@@ -264,10 +250,10 @@ async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
                         },
                     },
                     Event::NetworkStart {
-                        id: "evt-reveal-net-start".to_string(),
+                        id: "evt-raw-net-start".to_string(),
                         timestamp: now_ms(),
                         payload: NetworkStartPayload {
-                            request_id: "req-reveal".to_string(),
+                            request_id: "req-raw".to_string(),
                             method: HttpMethod::Post,
                             url: format!(
                                 "http://127.0.0.1:7070/v1/tasks?token=raw-query-token&shareToken=raw-share-token&pair={pairing_token}"
@@ -292,10 +278,10 @@ async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
                         },
                     },
                     Event::NetworkComplete {
-                        id: "evt-reveal-net-complete".to_string(),
+                        id: "evt-raw-net-complete".to_string(),
                         timestamp: now_ms() + 5,
                         payload: NetworkCompletePayload {
-                            request_id: "req-reveal".to_string(),
+                            request_id: "req-raw".to_string(),
                             status: 200,
                             status_text: Some("OK".to_string()),
                             duration_ms: 5,
@@ -322,7 +308,7 @@ async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
     storage.flush().await.expect("flush");
 
     let detail = storage
-        .get_log_detail(&session, "evt-reveal-log")
+        .get_log_detail(&session, "evt-raw-log")
         .await
         .expect("detail")
         .expect("stored");
@@ -333,10 +319,10 @@ async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
     assert!(log_json.contains("raw-share"));
     assert!(log_json.contains("raw-arg-password"));
     assert!(log_json.contains("raw-arg-email"));
-    assert!(!log_json.contains(&pairing_token));
+    assert!(log_json.contains(&pairing_token));
 
     let network = storage
-        .get_network_detail(&session, "req-reveal")
+        .get_network_detail(&session, "req-raw")
         .await
         .expect("network detail")
         .expect("stored network");
@@ -349,26 +335,23 @@ async fn reveal_mode_persists_raw_values_but_masks_pairing_token_and_exports() {
     assert!(network_json.contains("raw-body-email"));
     assert!(network_json.contains("raw-cookie"));
     assert!(network_json.contains("raw-response-token"));
-    assert!(!network_json.contains(&pairing_token));
+    assert!(network_json.contains(&pairing_token));
 
-    // Exports remain sanitized even while reveal mode is active.
     let archive = storage
-        .export_session_archive(&session, &[pairing_token.as_str()])
+        .export_session_archive(&session)
         .await
         .expect("archive");
     let archive_json = serde_json::to_string(&archive).expect("serialize archive");
-    assert!(!archive_json.contains("raw-password"));
-    assert!(!archive_json.contains("raw-query-token"));
-    assert!(!archive_json.contains("raw-auth-header"));
-    assert!(!archive_json.contains("raw-body-password"));
-    assert!(!archive_json.contains("raw-cookie"));
-    assert!(!archive_json.contains("raw-response-token"));
-    assert!(!archive_json.contains(&pairing_token));
-    assert!(archive_json.contains("[redacted]"));
+    assert!(archive_json.contains("raw-password"));
+    assert!(archive_json.contains("raw-query-token"));
+    assert!(archive_json.contains("raw-auth-header"));
+    assert!(archive_json.contains("raw-body-password"));
+    assert!(archive_json.contains("raw-cookie"));
+    assert!(archive_json.contains("raw-response-token"));
+    assert!(archive_json.contains(&pairing_token));
 
-    // Imports are always re-redacted into a historical session.
     let imported = storage
-        .import_session_archive(archive, &[pairing_token.as_str()])
+        .import_session_archive(archive)
         .await
         .expect("import");
     source_import_check(&storage, &imported.session_id, &pairing_token).await;
@@ -388,8 +371,8 @@ async fn source_import_check(storage: &Storage, session_id: &str, pairing_token:
         .await
         .expect("imported logs");
     let encoded = serde_json::to_string(&logs).expect("serialize imported");
-    assert!(!encoded.contains("raw-password"));
-    assert!(!encoded.contains(pairing_token));
+    assert!(encoded.contains("raw-password"));
+    assert!(encoded.contains(pairing_token));
 }
 
 #[tokio::test]
@@ -413,26 +396,15 @@ async fn clearing_disconnected_device_history_preserves_live_sessions() {
 }
 
 #[test]
-fn redaction_policy_is_normalized_and_revoked_identities_are_bounded() {
+fn excluded_endpoints_are_normalized_and_revoked_identities_are_bounded() {
     let core = Core::new();
-    core.set_redaction_policy(RedactionPolicy {
-        fields: vec![
-            " customerEmail ".to_string(),
-            "customerEmail".to_string(),
-            "bad\nfield".to_string(),
-            "x".repeat(100),
-        ],
-        headers: vec!["x-tenant-secret".to_string(), "x-tenant-secret".to_string()],
-        query_params: vec!["shareToken".to_string()],
-        excluded_endpoints: vec!["/v1/health".to_string(), "/v1/health".to_string()],
-        reveal_sensitive_values: true,
-    });
-    let policy = core.redaction_policy();
-    assert_eq!(policy.fields, vec!["customerEmail".to_string()]);
-    assert_eq!(policy.headers, vec!["x-tenant-secret".to_string()]);
-    assert_eq!(policy.query_params, vec!["shareToken".to_string()]);
-    assert_eq!(policy.excluded_endpoints, vec!["/v1/health".to_string()]);
-    assert!(policy.reveal_sensitive_values);
+    core.set_excluded_endpoints(vec![
+        " /v1/health ".to_string(),
+        "/v1/health".to_string(),
+        "bad\nfield".to_string(),
+        "x".repeat(300),
+    ]);
+    assert_eq!(core.excluded_endpoints(), vec!["/v1/health".to_string()]);
 
     for index in 0..reactocrown_core::MAX_REVOKED_IDENTITIES {
         core.revoke_identity(&format!("device-{index}"))

@@ -177,13 +177,7 @@ export function StateTree({
                 {isArray ? `${node.length} items` : `${Object.keys(node).length} keys`}
               </span>
             ) : (
-              <span
-                className={cn(
-                  "truncate font-mono text-[11px]",
-                  primitiveClass(type),
-                  node === "[redacted]" && "italic text-muted",
-                )}
-              >
+              <span className={cn("truncate font-mono text-[11px]", primitiveClass(type))}>
                 {typeof node === "string"
                   ? JSON.stringify(formatStateValuePreview(node, 64).replace(/^"|"$/g, "")).slice(
                       0,

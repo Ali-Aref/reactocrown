@@ -15,15 +15,9 @@ export type PlaygroundNavigationSource = "expo-router" | "react-navigation";
 export const playgroundReactNavigationRef =
   createNavigationContainerRef<Record<string, object | undefined>>();
 
-const NAVIGATION_REDACTION = {
-  fields: ["customerEmail"],
-  secrets: ["synthetic-navigation-secret"],
-};
-
 function createExpoRouterExtension(): ReactoCrownNavigationExtension {
   return createExpoRouterNavigationExtension({
     name: "playground-expo-router",
-    redaction: NAVIGATION_REDACTION,
     maxNodes: 80,
     maxParamBytes: 2048,
   });
@@ -40,7 +34,6 @@ function createReactNavigationFixtureExtension(): ReactoCrownNavigationExtension
           : undefined,
       addListener: (event, callback) => playgroundReactNavigationRef.addListener(event, callback),
     },
-    redaction: NAVIGATION_REDACTION,
     maxNodes: 80,
     maxParamBytes: 2048,
   });

@@ -1,9 +1,9 @@
 //! Captured storage provider metadata and lazily fetched key/value inspection.
 //!
-//! SDK adapters redact and bound values before transmission; this module
-//! applies a second redaction pass, bounds captured rows, persists provider
-//! metadata plus listed/fetched keys, and scopes every query by session and
-//! provider. SecureStore and unrelated storage instances are never touched.
+//! SDK adapters bound values before transmission; this module applies bounds
+//! to captured rows, persists provider metadata plus listed/fetched keys, and
+//! scopes every query by session and provider. SecureStore and unrelated
+//! storage instances are never touched.
 
 use reactocrown_protocol::{
     StorageKeyRow, StorageListPage, StorageProviderPayload, StorageUnsupportedReason,
@@ -15,7 +15,6 @@ use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, O
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{
     get_session_summary, now_ms, truncate_chars, LogSessionSummary, StorageConfig, StorageError,
 };
@@ -127,7 +126,6 @@ pub struct StoredStorageKeyRow {
     pub value_type: String,
     pub size_bytes: u64,
     pub preview: String,
-    pub masked: bool,
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsupported_reason: Option<String>,
@@ -178,14 +176,9 @@ pub struct StorageExportDocument {
 
 pub fn sanitize_captured_storage_provider(
     provider: &mut CapturedStorageProvider,
-    config: &StorageConfig,
-    secrets: &[&str],
+    _config: &StorageConfig,
 ) {
-    let reveal = config.reveal_sensitive_values;
-    let (name, _) = truncate_chars(
-        &redact_text_for_mode(&provider.name, secrets, &[], reveal),
-        MAX_STORAGE_PROVIDER_NAME_CHARS,
-    );
+    let (name, _) = truncate_chars(&provider.name, MAX_STORAGE_PROVIDER_NAME_CHARS);
     provider.name = if name.trim().is_empty() {
         "Storage provider".to_string()
     } else {
@@ -204,7 +197,7 @@ pub fn sanitize_captured_storage_provider(
         .allowed_keys
         .iter()
         .take(MAX_STORAGE_ALLOWED_KEYS)
-        .filter_map(|key| sanitize_key(key, secrets, reveal))
+        .filter_map(|key| sanitize_key(key))
         .collect();
     if (provider.can_add || provider.can_edit || provider.can_delete)
         && provider.allowed_keys.is_empty()
@@ -242,9 +235,8 @@ fn has_control(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
 
-fn sanitize_key(key: &str, secrets: &[&str], reveal_sensitive_values: bool) -> Option<String> {
-    let cleaned = redact_text_for_mode(key, secrets, &[], reveal_sensitive_values);
-    let (bounded, _) = truncate_chars(&cleaned, MAX_STORAGE_KEY_CHARS);
+fn sanitize_key(key: &str) -> Option<String> {
+    let (bounded, _) = truncate_chars(key, MAX_STORAGE_KEY_CHARS);
     if bounded.is_empty() || has_control(&bounded) {
         None
     } else {
@@ -252,37 +244,8 @@ fn sanitize_key(key: &str, secrets: &[&str], reveal_sensitive_values: bool) -> O
     }
 }
 
-/// Sensitive key detection uses exact normalized names plus camel/snake segments.
-pub fn storage_key_is_sensitive(key: &str) -> bool {
-    if is_sensitive_key(key) {
-        return true;
-    }
-    let mut segments: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for ch in key.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if ch.is_ascii_uppercase() && !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
-            }
-            current.push(ch);
-        } else if !current.is_empty() {
-            segments.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.is_empty() {
-        segments.push(current);
-    }
-    segments.iter().any(|segment| is_sensitive_key(segment))
-}
-
-fn sanitize_storage_row(
-    row: &StorageKeyRow,
-    secrets: &[&str],
-    max_preview_chars: usize,
-    reveal_sensitive_values: bool,
-) -> Option<StorageKeyRow> {
-    let key = sanitize_key(&row.key, secrets, reveal_sensitive_values)?;
-    let sensitive = row.masked || (!reveal_sensitive_values && storage_key_is_sensitive(&key));
+fn sanitize_storage_row(row: &StorageKeyRow, max_preview_chars: usize) -> Option<StorageKeyRow> {
+    let key = sanitize_key(&row.key)?;
     let mut value_type = row.value_type.as_str().to_string();
     let mut unsupported_reason = row
         .unsupported_reason
@@ -298,17 +261,12 @@ fn sanitize_storage_row(
         value_type = "buffer".to_string();
     }
     let preview_limit = max_preview_chars.clamp(1, MAX_STORAGE_PREVIEW_CHARS);
-    let raw_preview = row.preview.clone();
-    let preview = if sensitive {
-        REDACTED.to_string()
-    } else {
-        let single_line: String = raw_preview
-            .chars()
-            .map(|ch| if ch.is_control() { ' ' } else { ch })
-            .collect();
-        let (bounded, _) = truncate_chars(&single_line, preview_limit);
-        redact_text_for_mode(&bounded, secrets, &[], reveal_sensitive_values)
-    };
+    let single_line: String = row
+        .preview
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let (preview, _) = truncate_chars(&single_line, preview_limit);
     Some(StorageKeyRow {
         key,
         value_type: match value_type.as_str() {
@@ -320,60 +278,40 @@ fn sanitize_storage_row(
         },
         size_bytes: row.size_bytes.min(1_000_000_000),
         preview,
-        masked: sensitive,
         truncated: row.truncated,
         unsupported_reason: unsupported_reason
             .and_then(|value| StorageUnsupportedReason::parse(&value)),
     })
 }
 
-fn redact_value_strings(value: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
+fn bound_value_strings(value: &mut JsonValue) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
-            let (bounded, _) = truncate_chars(&cleaned, MAX_STORAGE_VALUE_STRING_CHARS);
+            let (bounded, _) = truncate_chars(text, MAX_STORAGE_VALUE_STRING_CHARS);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             items.truncate(MAX_STORAGE_VALUE_ITEMS);
             for item in items {
-                redact_value_strings(item, secrets, reveal_sensitive_values);
+                bound_value_strings(item);
             }
         }
         JsonValue::Object(map) => {
             let keys: Vec<String> = map.keys().take(MAX_STORAGE_VALUE_ITEMS).cloned().collect();
             for key in keys {
-                if !reveal_sensitive_values && is_sensitive_key(&key) {
-                    map.insert(key, JsonValue::String(REDACTED.to_string()));
-                    continue;
-                }
                 let Some(mut item) = map.remove(&key) else {
                     continue;
                 };
-                redact_value_strings(&mut item, secrets, reveal_sensitive_values);
-                let safe_key = crate::redaction::redact_text_for_mode(
-                    &key,
-                    secrets,
-                    &[],
-                    reveal_sensitive_values,
-                );
-                map.entry(safe_key).or_insert(item);
+                bound_value_strings(&mut item);
+                map.entry(key).or_insert(item);
             }
         }
         _ => {}
     }
 }
 
-fn sanitize_storage_value(
-    mut value: JsonValue,
-    secrets: &[&str],
-    max_bytes: usize,
-    reveal_sensitive_values: bool,
-) -> (JsonValue, bool) {
-    if !reveal_sensitive_values {
-        redact_json_value(&mut value);
-    }
-    redact_value_strings(&mut value, secrets, reveal_sensitive_values);
+fn sanitize_storage_value(mut value: JsonValue, max_bytes: usize) -> (JsonValue, bool) {
+    bound_value_strings(&mut value);
     let size = serde_json::to_vec(&value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
@@ -389,17 +327,8 @@ fn sanitize_storage_value(
     }
 }
 
-fn row_from_protocol(
-    row: &StorageKeyRow,
-    secrets: &[&str],
-    config: &StorageConfig,
-) -> Option<StorageKeyRow> {
-    sanitize_storage_row(
-        row,
-        secrets,
-        config.max_storage_preview_chars,
-        config.reveal_sensitive_values,
-    )
+fn row_from_protocol(row: &StorageKeyRow, config: &StorageConfig) -> Option<StorageKeyRow> {
+    sanitize_storage_row(row, config.max_storage_preview_chars)
 }
 
 fn escape_like(search: &str) -> String {
@@ -553,11 +482,10 @@ pub(crate) fn apply_storage_list_page(
     session_id: &str,
     page: &StorageListPage,
     received_at_ms: u64,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let mut sanitized_rows: Vec<(StorageKeyRow, Option<JsonValue>)> = Vec::new();
     for row in &page.keys {
-        if let Some(clean) = row_from_protocol(row, secrets, config) {
+        if let Some(clean) = row_from_protocol(row, config) {
             sanitized_rows.push((clean, None));
         }
     }
@@ -581,19 +509,17 @@ pub(crate) fn apply_storage_list_page(
             .execute(
                 "INSERT INTO storage_keys (
                     session_id, provider_id, storage_key, value_type, size_bytes, preview,
-                    masked, truncated, unsupported_reason, value_json, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)
+                    truncated, unsupported_reason, value_json, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)
                  ON CONFLICT(session_id, provider_id, storage_key) DO UPDATE SET
                     value_type = excluded.value_type,
                     size_bytes = excluded.size_bytes,
                     preview = excluded.preview,
-                    masked = excluded.masked,
                     truncated = excluded.truncated,
                     unsupported_reason = excluded.unsupported_reason,
                     value_json = CASE
                         WHEN storage_keys.value_type = excluded.value_type
                          AND storage_keys.size_bytes = excluded.size_bytes
-                         AND storage_keys.masked = excluded.masked
                         THEN storage_keys.value_json
                         ELSE NULL
                     END,
@@ -605,7 +531,6 @@ pub(crate) fn apply_storage_list_page(
                     row.value_type.as_str(),
                     row.size_bytes.min(1_000_000_000) as i64,
                     row.preview,
-                    i64::from(row.masked),
                     i64::from(row.truncated),
                     row.unsupported_reason.map(|reason| reason.as_str()),
                     received_at,
@@ -672,34 +597,23 @@ pub(crate) fn apply_storage_value_detail(
     provider_id: &str,
     detail: &StorageValueDetail,
     received_at_ms: u64,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let raw_row = StorageKeyRow {
         key: detail.key.clone(),
         value_type: detail.value_type,
         size_bytes: detail.size_bytes,
         preview: detail.preview.clone(),
-        masked: detail.masked,
         truncated: detail.truncated,
         unsupported_reason: detail.unsupported_reason,
     };
-    let Some(mut row) = row_from_protocol(&raw_row, secrets, config) else {
+    let Some(mut row) = row_from_protocol(&raw_row, config) else {
         return Err(StorageError::InvalidQuery);
     };
-    let value = if row.masked {
-        JsonValue::String(REDACTED.to_string())
-    } else {
-        let (sanitized, truncated) = sanitize_storage_value(
-            detail.value.clone(),
-            secrets,
-            config.max_storage_value_bytes,
-            config.reveal_sensitive_values,
-        );
-        if truncated {
-            row.truncated = true;
-        }
-        sanitized
-    };
+    let (value, truncated) =
+        sanitize_storage_value(detail.value.clone(), config.max_storage_value_bytes);
+    if truncated {
+        row.truncated = true;
+    }
     let value_json = serde_json::to_string(&value).map_err(|_| StorageError::WriteFailed)?;
     let transaction = connection
         .transaction()
@@ -720,13 +634,12 @@ pub(crate) fn apply_storage_value_detail(
         .execute(
             "INSERT INTO storage_keys (
                 session_id, provider_id, storage_key, value_type, size_bytes, preview,
-                masked, truncated, unsupported_reason, value_json, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                truncated, unsupported_reason, value_json, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(session_id, provider_id, storage_key) DO UPDATE SET
                 value_type = excluded.value_type,
                 size_bytes = excluded.size_bytes,
                 preview = excluded.preview,
-                masked = excluded.masked,
                 truncated = excluded.truncated,
                 unsupported_reason = excluded.unsupported_reason,
                 value_json = excluded.value_json,
@@ -738,7 +651,6 @@ pub(crate) fn apply_storage_value_detail(
                 row.value_type.as_str(),
                 row.size_bytes.min(1_000_000_000) as i64,
                 row.preview,
-                i64::from(row.masked),
                 i64::from(row.truncated),
                 row.unsupported_reason.map(|reason| reason.as_str()),
                 value_json,
@@ -806,7 +718,7 @@ pub(crate) fn clear_storage_provider_keys(
     Ok(cleared)
 }
 
-const STORED_ROW_SELECT: &str = "storage_key, value_type, size_bytes, preview, masked, truncated,
+const STORED_ROW_SELECT: &str = "storage_key, value_type, size_bytes, preview, truncated,
     unsupported_reason";
 
 fn stored_row_from_db(
@@ -818,9 +730,8 @@ fn stored_row_from_db(
         value_type: row.get(offset + 1)?,
         size_bytes: row.get::<_, i64>(offset + 2)?.max(0) as u64,
         preview: row.get(offset + 3)?,
-        masked: row.get::<_, i64>(offset + 4)? != 0,
-        truncated: row.get::<_, i64>(offset + 5)? != 0,
-        unsupported_reason: row.get(offset + 6)?,
+        truncated: row.get::<_, i64>(offset + 4)? != 0,
+        unsupported_reason: row.get(offset + 5)?,
     })
 }
 
@@ -954,40 +865,29 @@ pub(crate) fn get_storage_key_detail(
 ) -> Result<Option<StorageKeyDetail>, StorageError> {
     let row = connection
         .query_row(
-            "SELECT storage_key, value_type, size_bytes, preview, masked, truncated,
+            "SELECT storage_key, value_type, size_bytes, preview, truncated,
                     unsupported_reason, value_json, updated_at_ms
              FROM storage_keys
              WHERE session_id = ?1 AND provider_id = ?2 AND storage_key = ?3",
             params![session_id, provider_id, key],
             |row| {
                 let mut stored = stored_row_from_db(row, 0)?;
-                let value_json: Option<String> = row.get(7)?;
-                let updated_at_ms = row.get::<_, i64>(8)?.max(0) as u64;
-                let masked = stored.masked;
-                let value = if masked {
-                    Some(JsonValue::String(REDACTED.to_string()))
-                } else {
-                    value_json
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok())
-                };
+                let value_json: Option<String> = row.get(6)?;
+                let updated_at_ms = row.get::<_, i64>(7)?.max(0) as u64;
+                let value = value_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok());
                 if let Some(parsed) = &value {
-                    if !masked {
-                        let (sanitized, truncated) = sanitize_storage_value(
-                            parsed.clone(),
-                            &[],
-                            config.max_storage_value_bytes,
-                            config.reveal_sensitive_values,
-                        );
-                        if truncated {
-                            stored.truncated = true;
-                        }
-                        return Ok(Some(StorageKeyDetail {
-                            row: stored,
-                            value: Some(sanitized),
-                            updated_at_ms,
-                        }));
+                    let (sanitized, truncated) =
+                        sanitize_storage_value(parsed.clone(), config.max_storage_value_bytes);
+                    if truncated {
+                        stored.truncated = true;
                     }
+                    return Ok(Some(StorageKeyDetail {
+                        row: stored,
+                        value: Some(sanitized),
+                        updated_at_ms,
+                    }));
                 }
                 Ok(Some(StorageKeyDetail {
                     row: stored,
@@ -1023,7 +923,7 @@ pub(crate) fn export_session_storage(
             let query_limit = remaining.min(500) as i64;
             let mut statement = connection
                 .prepare(
-                    "SELECT storage_key, value_type, size_bytes, preview, masked, truncated,
+                    "SELECT storage_key, value_type, size_bytes, preview, truncated,
                             unsupported_reason, value_json, updated_at_ms
                      FROM storage_keys
                      WHERE session_id = ?1 AND provider_id = ?2
@@ -1036,8 +936,8 @@ pub(crate) fn export_session_storage(
                     params![session_id, provider.provider_id, query_limit + 1],
                     |row| {
                         let stored = stored_row_from_db(row, 0)?;
-                        let value_json: Option<String> = row.get(7)?;
-                        let updated_at_ms = row.get::<_, i64>(8)?.max(0) as u64;
+                        let value_json: Option<String> = row.get(6)?;
+                        let updated_at_ms = row.get::<_, i64>(7)?.max(0) as u64;
                         Ok((stored, value_json, updated_at_ms))
                     },
                 )
@@ -1053,13 +953,9 @@ pub(crate) fn export_session_storage(
             }
             let mut details = Vec::new();
             for (stored, value_json, updated_at_ms) in collected {
-                let value = if stored.masked {
-                    Some(JsonValue::String(REDACTED.to_string()))
-                } else {
-                    value_json
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok())
-                };
+                let value = value_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok());
                 remaining = remaining.saturating_sub(1);
                 details.push(StorageKeyDetail {
                     row: stored,
@@ -1067,31 +963,9 @@ pub(crate) fn export_session_storage(
                     updated_at_ms,
                 });
             }
-            for detail in &mut details {
-                let row = &mut detail.row;
-                row.key = crate::redaction::redact_text(&row.key, &[]);
-                let sensitive = row.masked || storage_key_is_sensitive(&row.key);
-                if sensitive {
-                    row.masked = true;
-                    row.preview = REDACTED.to_string();
-                    detail.value = Some(JsonValue::String(REDACTED.to_string()));
-                } else {
-                    row.preview = crate::redaction::redact_text(&row.preview, &[]);
-                    if let Some(value) = &mut detail.value {
-                        redact_json_value(value);
-                        redact_value_strings(value, &[], false);
-                    }
-                }
-            }
             details
         };
         exported_providers.push(StorageProviderExport { provider, keys });
-    }
-    for exported in &mut exported_providers {
-        exported.provider.name = crate::redaction::redact_text(&exported.provider.name, &[]);
-        for key in &mut exported.provider.allowed_keys {
-            *key = crate::redaction::redact_text(key, &[]);
-        }
     }
     Ok(StorageExportDocument {
         format: "reactocrown.storage.v1",

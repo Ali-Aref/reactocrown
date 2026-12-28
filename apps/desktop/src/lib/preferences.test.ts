@@ -90,7 +90,6 @@ describe("preferences IPC adapter", () => {
           schemaVersion: 4,
           theme: "light",
           port: 9192,
-          revealSensitiveValues: true,
         }),
       },
       undefined,

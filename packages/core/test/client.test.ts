@@ -8,7 +8,6 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createReactoCrown,
-  createRedactor,
   isLoopbackWebSocketUrl,
   ReactoCrownError,
   safeSerialize,
@@ -126,7 +125,6 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
       appName: "ReactoCrown Playground",
     },
     capabilities: ["logs"],
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: true, minDelayMs: 500, maxDelayMs: 4000, maxAttempts: 3, jitter: 0 },
     ...overrides,
   };
@@ -147,80 +145,7 @@ async function connectWithFake(
   return fake;
 }
 
-describe("redaction and safe serialization", () => {
-  it("masks sensitive keys recursively, including headers, tokens, passwords and PINs", () => {
-    const redactor = createRedactor({
-      fields: ["customerEmail"],
-      headers: ["X-Custom-Auth"],
-      secrets: ["rc_secret_value"],
-    });
-    const value = safeSerialize(
-      {
-        authorization: "Bearer abc123",
-        Cookie: "session=secret",
-        nested: {
-          password: "hunter2",
-          PIN: "1234",
-          customerEmail: "customer@example.test",
-          xCustomAuth: "header-secret",
-          safe: "visible",
-        },
-        url: "http://demo.invalid/?token=abc&safe=1&pin=9999",
-        note: "sent Bearer abc123 and rc_secret_value password=hunter2",
-        list: [{ access_token: "t0k" }, "plain"],
-      },
-      { redactor },
-    );
-    const encoded = JSON.stringify(value);
-    for (const secret of [
-      "abc123",
-      "session=secret",
-      "hunter2",
-      "1234",
-      "customer@example.test",
-      "header-secret",
-      "t0k",
-      "rc_secret_value",
-      "9999",
-    ]) {
-      expect(encoded).not.toContain(secret);
-    }
-    expect(encoded).toContain("visible");
-    expect(encoded).toContain("[redacted]");
-    expect(encoded).toContain("safe=1");
-  });
-
-  it("sanitizes malformed and oversized redaction configuration safely", () => {
-    const malformed = {
-      fields: [" customerEmail ", "customerEmail", 42, "bad\nfield", "x".repeat(100)],
-      headers: "not-an-array",
-      queryParams: null,
-      secrets: ["", "valid-secret", null],
-    } as unknown as Parameters<typeof createRedactor>[0];
-    const redactor = createRedactor(malformed);
-    const value = safeSerialize(
-      {
-        customerEmail: "customer@example.test",
-        validSecret: "valid-secret",
-        safe: "visible",
-      },
-      { redactor },
-    );
-    const encoded = JSON.stringify(value);
-    expect(encoded).not.toContain("customer@example.test");
-    expect(encoded).not.toContain("valid-secret");
-    expect(encoded).toContain("visible");
-
-    const manyFields = Array.from({ length: 500 }, (_, index) => `field${index}`);
-    const bounded = createRedactor({
-      fields: manyFields,
-      secrets: Array.from({ length: 500 }, (_, index) => `secret-${index}`),
-    });
-    expect(bounded.isSensitiveKey("field0")).toBe(true);
-    expect(bounded.isSensitiveKey("field80")).toBe(false);
-    expect(bounded.redactString("secret-0 secret-80")).toContain("[redacted]");
-  });
-
+describe("safe serialization", () => {
   it("handles circular references, deep nesting, errors, large values and throwing getters", () => {
     const circular: Record<string, unknown> = { name: "root" };
     circular.self = circular;
@@ -250,7 +175,6 @@ describe("redaction and safe serialization", () => {
         items: Array.from({ length: 80 }, (_, index) => index),
       },
       {
-        redactor: createRedactor({ secrets: ["rc_secret_token"] }),
         maxStringChars: 64,
         maxArrayItems: 10,
       },
@@ -260,8 +184,7 @@ describe("redaction and safe serialization", () => {
     expect(encoded).toContain("[MaxDepth]");
     expect(encoded).toContain("[Function]");
     expect(encoded).toContain("[undefined]");
-    expect(encoded).toContain("[redacted]");
-    expect(encoded).not.toContain("rc_secret_token");
+    expect(encoded).toContain("rc_secret_token");
     expect(encoded).not.toContain("getter should not run");
     expect(encoded).toContain("[+70 items]");
     expect(truncateChars("abcdef", 3)).toBe("abc…[truncated]");
@@ -393,7 +316,7 @@ describe("connection lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("performs the v1 handshake, redacts logs and batches events", async () => {
+  it("performs the v1 handshake, sends logs and batches events", async () => {
     const { factory, transports } = createFakeFactory();
     const statuses: string[] = [];
     const client = createReactoCrown(
@@ -463,24 +386,16 @@ describe("connection lifecycle", () => {
       expect(event.type).toBe("log.entry");
       if (event.type === "log.entry") {
         expect(event.payload.level).toBe("info");
-        expect(event.payload.message).toContain("[redacted]");
+        expect(event.payload.message).toContain(TOKEN);
+        expect(event.payload.message).toContain("looptoken");
         const argsEncoded = JSON.stringify(event.payload.args);
-        for (const secret of [
-          "fake-auth",
-          "fake-cookie",
-          "fake-password",
-          "4321",
-          "fake-token",
-          TOKEN,
-          "looptoken",
-        ]) {
-          expect(argsEncoded).not.toContain(secret);
-          expect(event.payload.message).not.toContain(secret);
+        for (const secret of ["fake-auth", "fake-cookie", "fake-password", "4321", "fake-token"]) {
+          expect(argsEncoded).toContain(secret);
         }
         expect(argsEncoded).toContain("kept");
       }
     }
-    expect(fake.sent.slice(1).join("\n")).not.toContain(TOKEN);
+    expect(fake.sent.slice(1).join("\n")).toContain(TOKEN);
 
     client.error("render crashed");
     await vi.advanceTimersByTimeAsync(50);
@@ -808,7 +723,7 @@ describe("extensions", () => {
     vi.useRealTimers();
   });
 
-  it("registers capabilities, publishes redacted events and tears down cleanly", async () => {
+  it("registers capabilities, publishes events and tears down cleanly", async () => {
     const { factory, transports } = createFakeFactory();
     const cleanup = vi.fn();
     let seenContext: Parameters<NonNullable<ReactoCrownExtension["start"]>>[0] | null = null;
@@ -851,8 +766,8 @@ describe("extensions", () => {
       const event = batch.payload.events[0]!;
       expect(event.type).toBe("log.entry");
       if (event.type === "log.entry") {
-        expect(event.payload.message).toContain("[redacted]");
-        expect(JSON.stringify(event.payload.args)).not.toContain("secret-cookie");
+        expect(event.payload.message).toContain("rc_test_pairing_credential");
+        expect(JSON.stringify(event.payload.args)).toContain("secret-cookie");
       }
     }
     dispose();

@@ -1,13 +1,5 @@
 export { createReactoCrown, ReactoCrownError } from "./client";
 export { WebSocketTransport, defaultTransportFactory, isLoopbackWebSocketUrl } from "./transport";
-export {
-  createRedactor,
-  Redactor,
-  DEFAULT_SENSITIVE_KEYS,
-  REDACTED,
-  isDefaultSensitiveKey,
-  type RedactorOptions,
-} from "./redaction";
 export { safeSerialize, truncateChars, charLength, type SafeSerializeOptions } from "./serialize";
 export {
   normalizeNetworkCaptureConfig,
@@ -40,13 +32,11 @@ export {
   type StorageExtensionConfig,
   type StorageProviderAdapter,
   type StorageProviderMutations,
-  type StorageProviderSensitivity,
   type StorageReadOptions,
   type StorageWritableType,
 } from "./storage";
 export {
   buildQueryErrorMessage,
-  buildQueryRedactor,
   sanitizeMutationDetailPayload,
   sanitizeMutationMetadataPayload,
   sanitizeQueryDetailPayload,
@@ -58,7 +48,6 @@ export {
   type QueryBoundsConfig,
 } from "./queries";
 export {
-  buildNavigationRedactor,
   resolveNavigationBounds,
   sanitizeNavigationActionPayload,
   sanitizeNavigationIntegrationPayload,
@@ -92,7 +81,6 @@ export type {
   ExtensionActionRequest,
   ExtensionActionType,
   ExtensionContext,
-  ExtensionRedactionPolicy,
   LogEntryInput,
   NetworkCaptureConfig,
   PublishableEvent,
@@ -105,7 +93,6 @@ export type {
   ReactoCrownExtension,
   ReactoCrownStatus,
   ReconnectConfig,
-  RedactionConfig,
   ServerNegotiation,
   StateEditActionPayload,
   StateResyncActionPayload,

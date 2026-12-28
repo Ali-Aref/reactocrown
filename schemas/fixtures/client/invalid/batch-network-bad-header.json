@@ -15,7 +15,9 @@
           "method": "GET",
           "url": "http://127.0.0.1:7070/v1/tasks",
           "transport": "fetch",
-          "requestHeaders": { "x-test": "ok\nbad" }
+          "requestHeaders": {
+            "x-test": "ok\nbad"
+          }
         }
       }
     ]

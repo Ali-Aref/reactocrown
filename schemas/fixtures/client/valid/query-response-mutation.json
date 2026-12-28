@@ -20,7 +20,7 @@
       "hasError": false,
       "variables": {
         "title": "Synthetic created task",
-        "password": "[redacted]"
+        "password": "synthetic-fixture-value"
       },
       "variablesTruncated": false,
       "variablesBytes": 74,

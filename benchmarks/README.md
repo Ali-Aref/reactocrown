@@ -9,7 +9,7 @@ The script builds release Rust examples and SDK artifacts, then measures:
   events/second for 60 seconds with attached SQLite storage; reports accepted,
   rejected, duplicates, drops, ack latency percentiles, CPU/RSS and DB size.
 - SDK logging overhead: 20,000 log calls disabled vs enabled with a fake
-  transport (redaction/serialization/enqueue measured; transport I/O excluded).
+  transport (bounding/serialization/enqueue measured; transport I/O excluded).
 
 Useful options: `--seconds`, `--events-per-second`, `--clients`,
 `--storage-logs`, `--storage-queries`, `--sdk-iterations`, `--out <path>`.

@@ -1,5 +1,4 @@
 import type { LogLevel } from "@reactocrown/protocol";
-import type { Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
 import type { ConsoleCaptureConfig, LogEntryInput } from "./types";
 
@@ -147,13 +146,9 @@ function isErrorLike(value: unknown): value is Error {
 
 /**
  * Converts console arguments into a bounded structured log entry while
- * preserving the original values for the SDK's serializer/redactor.
+ * preserving the original values for the SDK's serializer.
  */
-export function consoleArgsToLog(
-  method: ConsoleMethod,
-  args: readonly unknown[],
-  redactor: Redactor,
-): LogEntryInput {
+export function consoleArgsToLog(method: ConsoleMethod, args: readonly unknown[]): LogEntryInput {
   const level = consoleMethodToLevel(method);
   const first = args[0];
   let message: string;
@@ -176,7 +171,6 @@ export function consoleArgsToLog(
     structured = [];
   } else {
     const serialized = safeSerialize(first, {
-      redactor,
       maxStringChars: 240,
       maxArrayItems: 12,
       maxObjectKeys: 12,
@@ -188,7 +182,7 @@ export function consoleArgsToLog(
     } catch {
       rendered = "[Unserializable console value]";
     }
-    message = truncateChars(redactor.redactString(rendered), 300);
+    message = truncateChars(rendered, 300);
     structured = [...args];
     const errorArg = args.find(isErrorLike);
     if (errorArg && typeof errorArg.stack === "string") {

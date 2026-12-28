@@ -59,10 +59,10 @@ argument, periodic flushes in chunks of 2,000, on the built SDK artifact.
 Bodies/network/console capture disabled; connection uses a no-op in-memory fake
 transport (transport I/O excluded).
 
-| Mode                                                         | Total    | Per call | Rate          |
-| ------------------------------------------------------------ | -------- | -------- | ------------- |
-| Disabled (`enabled: false` / `__DEV__` guard behavior)       | 8.56 ms  | 0.43 µs  | 2.34M calls/s |
-| Enabled connected SDK (serialize + redact + enqueue + batch) | 211.2 ms | 10.56 µs | 94.7k calls/s |
+| Mode                                                        | Total    | Per call | Rate          |
+| ----------------------------------------------------------- | -------- | -------- | ------------- |
+| Disabled (`enabled: false` / `__DEV__` guard behavior)      | 8.56 ms  | 0.43 µs  | 2.34M calls/s |
+| Enabled connected SDK (serialize + bound + enqueue + batch) | 211.2 ms | 10.56 µs | 94.7k calls/s |
 
 Enabled per-call cost is ~24.7× disabled in this synthetic microbenchmark but
 remains ~95k logs/s on this CPU; queue/batch bounds cap memory. This is a JS

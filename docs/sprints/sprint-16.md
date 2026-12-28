@@ -12,15 +12,15 @@
   objects instead of truncating at 2048 chars/50 items. Bodies over the
   configured/default cap are omitted as `too_large` rather than shown as a
   partial truncated value; unknown-length streams are omitted as `streaming` on
-  timeout instead of storing a partial preview. Redaction and pairing-credential
-  masking are unchanged.
+  timeout instead of storing a partial preview. Bounding and pairing-credential
+  bounding are unchanged.
 - **Protocol and transport ceilings raised:** event limit 64 KiB -> 32 MiB,
   batch limit 192 KiB -> 40 MiB, frame limit 256 KiB -> 48 MiB; network URL,
   header count, header value, body string and body item limits raised in the
   JSON Schemas and both TS/Rust validators. Capture policy `maxPayloadBytes`
   validation follows the new event ceiling; network body caps are controlled by
   SDK config and no longer clamped by desktop `maxPayloadBytes`.
-- **Storage:** second-pass network sanitization keeps URLs up to 65,536 chars,
+- **Storage:** second-pass network bounding keeps URLs up to 65,536 chars,
   up to 512 headers of 65,536 chars and body JSON up to 64 MiB without the old
   32 KiB truncation.
 - **Desktop inspector:** detail views already render full values; legacy
@@ -44,9 +44,9 @@
   8 hours. Settings select and welcome copy updated; `docs/architecture`
   (settings/privacy, protocol, desktop-shell) and desktop README updated.
 - **Copy cURL includes captured request headers:** Copy cURL now includes
-  captured authentication/cookie headers (and other request headers) unless
-  their values were masked as `[redacted]`; exports and imports remain
-  redacted. `network-format.test.ts` covers header inclusion/masking.
+  captured authentication/cookie headers (and other request headers); exports
+  and imports preserve captured values within bounds. `network-format.test.ts`
+  covers header inclusion.
 - **SDK packages bumped to `0.1.1`:** rebuilt tarballs pick up full-capture
   header limits (65,536 chars, no truncation) and the updated client version.
   Requests captured with npm `0.1.0` were truncated at 512 chars and must be
@@ -63,3 +63,8 @@
 - **SDK release:** all eight `@reactocrown` packages were published to npm as
   `0.1.2`. The updated desktop build is still needed for the new response
   capture behavior.
+- **Captured values cleanup:** removed the optional value-filtering controls,
+  preferences, capture-policy fields and engine passes so captured values are
+  always stored and displayed as emitted within configured bounds. Updated
+  SDK, protocol fixtures, desktop UI, playground, documentation and tests;
+  SQLite databases keep the unused legacy column without affecting queries.

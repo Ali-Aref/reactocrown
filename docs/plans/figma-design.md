@@ -579,7 +579,7 @@ Include the following tabs:
 - Request headers.
 - Response headers.
 - Search and copy.
-- Redacted sensitive headers.
+- Bounded sensitive headers.
 
 **Payload**
 
@@ -607,7 +607,7 @@ Include the following tabs:
 
 - Copy URL.
 - Copy request details.
-- Copy cURL command (includes captured request headers including authentication unless masked as `[redacted]`).
+- Copy cURL command (includes captured request headers including authentication unless bounded as `captured value`).
 - Export selected request.
 - Expand inspector to full workspace.
 
@@ -707,7 +707,7 @@ Right panel:
 - Add, edit and delete values when supported.
 - Clear selected storage instance with explicit confirmation.
 
-Sensitive keys must be masked by default.
+Sensitive keys must be bounded by default.
 
 Do not expose secure storage credentials or authentication tokens automatically.
 
@@ -882,10 +882,10 @@ Use a structured settings layout with category navigation.
 
 ### Privacy and security
 
-- Sensitive header redaction.
-- Sensitive JSON field redaction.
+- Sensitive header bounding.
+- Sensitive JSON field bounding.
 - Excluded endpoints.
-- Sensitive storage key masking.
+- Sensitive storage key bounding.
 - Local data deletion.
 - Export privacy settings.
 
@@ -1001,7 +1001,7 @@ Design realistic states for:
 - Paused capture.
 - Large response payload.
 - Truncated payload.
-- Redacted sensitive information.
+- Bounded sensitive information.
 - Historical read-only session.
 - Storage limit reached.
 - Internal application error.

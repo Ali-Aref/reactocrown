@@ -43,14 +43,14 @@ connected application:
   Navigation and Commands layouts are reused with historical/read-only
   indicators and blocked remote/edit/refetch actions.
 - Versioned portable archive format `reactocrown.session.v1` (`schemaVersion:
-1`) covering sanitized session metadata plus logs, network details, state
+1`) covering bounded session metadata plus logs, network details, state
   stores/changes, storage providers/keys, query/mutation metadata/details,
   navigation integration/state/history and command registry/execution history.
   Bounded streaming export (`BufWriter` + byte limit + atomic `0600` temp file
   rename) and bounded file read/import (metadata + hard read limit), strict
   format/version/root-field/count/id validation, import size limit (default
   64 MiB) and record cap, duplicate-import copy-id strategy (`<stem>-copy<n>`),
-  re-redaction with the current pairing credential, and read-only imported
+  re-bounding with the current pairing credential, and read-only imported
   sessions; partial failures clean up only the fresh session.
 - Native `.json` save/open dialogs run only in Rust through
   `tauri-plugin-dialog`; no dialog/filesystem capability is granted to the
@@ -103,7 +103,7 @@ deviations before acceptance.
 ### Storage, lifecycle and indexed search
 
 - New `crates/storage/src/sessions.rs`: session status parsing, recovery,
-  name sanitization/rename, cascade delete, disk-byte estimation across all
+  name bounding/rename, cascade delete, disk-byte estimation across all
   per-session tables, session library query/filter/pagination, real
   database/WAL/SHM usage DTO, session-count/byte-budget retention pruning,
   bounded `search_session_data` for palette log/network metadata hits, unique
@@ -119,17 +119,17 @@ deviations before acceptance.
   `exports_and_imports_versioned_session_archives_safely`.
 - New `crates/storage/src/archive.rs`: `SessionArchive`, `ArchiveQuery`,
   `ArchiveMutation`, `ImportSessionResult`, `SESSION_ARCHIVE_FORMAT`,
-  `SESSION_ARCHIVE_VERSION`, bounded parsing/validation, sanitized export
-  across all feature sections with current-secret redaction, fresh-session
-  import with per-section re-sanitization, duplicate copy ids, pending-request
+  `SESSION_ARCHIVE_VERSION`, bounded parsing/validation, bounded export
+  across all feature sections with current-secret bounding, fresh-session
+  import with per-section re-bounding, duplicate copy ids, pending-request
   interruption normalisation, partial-failure cleanup and archive result
   counters.
 - `crates/storage/src/network.rs`: FTS-backed network URL search filter with
-  short-term fallback; `import_network_details` second-pass sanitization and
-  direct historical import; `redact_detail` exposed `pub(crate)` for archive
+  short-term fallback; `import_network_details` second-pass bounding and
+  direct historical import; `bound_detail` exposed `pub(crate)` for archive
   export.
 - `crates/storage/src/state.rs`: `import_state_store_detail` re-applies state
-  sanitization and restores snapshot plus bounded recent changes for imported
+  bounding and restores snapshot plus bounded recent changes for imported
   sessions.
 
 ### Tauri backend and scoped native dialogs
@@ -143,7 +143,7 @@ deviations before acceptance.
 - `apps/desktop/src-tauri/src/server_manager.rs`:
   - manager methods for library listing/rename/delete/usage/search and archive
     export/import; delete rejects live connected sessions; export/import pass
-    the current pairing credential as an extra redaction secret.
+    the current pairing credential as an extra bounding secret.
   - Rust-only native `.json` save/open dialogs with `.json` filter; export
     uses a counting/limit writer into a temp file beside the chosen target,
     `0600` on Unix, atomic rename; import validates regular `.json` file,
@@ -299,7 +299,7 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    session retention values.
 4. **Export and import round trip.** Export a stored session with the download
    action, choose a `.json` path in the native save dialog, inspect the toast
-   and file (`reactocrown.session.v1`, sanitized metadata/details, no pairing
+   and file (`reactocrown.session.v1`, bounded metadata/details, no pairing
    credential/device alias/other session), then import it. Confirm the import
    result reports counts and duplicate copy id (`<stem>-copy<n>`), the imported
    session appears as **Imported** read-only, and Logs/Network/State/Storage/
@@ -357,8 +357,8 @@ Use only synthetic data. Start from repository root after `pnpm install`.
   preserved. Deleting a session cascades only its rows and clears session-
   scoped query caches; UI copy states deletion is not forensic erasure.
 - Pairing credentials are never put in archives or session names/metadata;
-  export/import re-apply sensitive-key/text redaction with the current pairing
-  credential as an extra literal secret, and sensitive JSON keys are masked in
+  export/import re-apply sensitive-key/text bounding with the current pairing
+  credential as an extra literal secret, and sensitive JSON keys are bounded in
   logs/network/state/storage/query/command data. Imported pending requests are
   marked interrupted and imported sessions are read-only historical sessions;
   all remote/edit/refetch paths still require a live connection + capability.

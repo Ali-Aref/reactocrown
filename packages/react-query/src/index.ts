@@ -1,6 +1,5 @@
 import {
   buildQueryErrorMessage,
-  buildQueryRedactor,
   sanitizeMutationDetailPayload,
   sanitizeMutationMetadataPayload,
   sanitizeQueryDetailPayload,
@@ -10,10 +9,8 @@ import {
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
-  type ExtensionRedactionPolicy,
   type QueryBoundsConfig,
   type ReactoCrownExtension,
-  type RedactionConfig,
 } from "@reactocrown/core";
 import {
   MAX_QUERY_FAILURE_COUNT,
@@ -79,7 +76,6 @@ interface ResolvedConfig {
   maxQueries: number;
   maxMutations: number;
   maxValueBytes: number;
-  redaction?: RedactionConfig;
 }
 
 type QueryCacheEvent = {
@@ -233,7 +229,6 @@ function validateConfig(config: ReactQueryExtensionConfig): ResolvedConfig {
       MAX_VALUE_BYTES_FLOOR,
       MAX_VALUE_BYTES_CEILING,
     ),
-    redaction: config.redaction,
   };
 }
 
@@ -282,19 +277,6 @@ function extractQueryConfig(query: Query): QueryConfigSummary {
  */
 export function createReactQueryExtension(config: ReactQueryExtensionConfig): ReactoCrownExtension {
   const resolved = validateConfig(config);
-  const redactor = buildQueryRedactor({
-    redaction: resolved.redaction,
-  });
-  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
-    redactor.configure({
-      fields: [...(resolved.redaction?.fields ?? []), ...policy.fields],
-      headers: [...(resolved.redaction?.headers ?? []), ...policy.headers],
-      queryParams: [...(resolved.redaction?.queryParams ?? []), ...policy.queryParams],
-      secrets: resolved.redaction?.secrets,
-      builtInDefaults: resolved.redaction?.builtInDefaults === true || policy.builtInDefaults,
-    });
-  };
-  let unsubscribeRedaction: (() => void) | null = null;
   const queryCache = resolved.client.getQueryCache();
   const mutationCache = resolved.client.getMutationCache();
 
@@ -321,7 +303,7 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
     queryWireHashes.set(wireId, query.queryHash);
     const raw: QueryMetadataPayload = {
       queryId: wireId,
-      queryKey: sanitizeQueryKeyValue(query.queryKey, redactor),
+      queryKey: sanitizeQueryKeyValue(query.queryKey),
       status: normalizeQueryStatus(query.state.status),
       fetchStatus: normalizeFetchStatus(query.state.fetchStatus),
       stale: query.isStale(),
@@ -340,7 +322,7 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
       hasData: query.state.data !== undefined,
       hasError: hasError(query),
     };
-    return sanitizeQueryMetadataPayload(raw, redactor);
+    return sanitizeQueryMetadataPayload(raw);
   }
 
   function mutationMetadata(mutation: Mutation): MutationMetadataPayload | null {
@@ -356,9 +338,9 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
       hasError: mutation.state.error !== null && mutation.state.error !== undefined,
     };
     if (mutation.options.mutationKey !== undefined) {
-      raw.mutationKey = sanitizeQueryKeyValue(mutation.options.mutationKey, redactor);
+      raw.mutationKey = sanitizeQueryKeyValue(mutation.options.mutationKey);
     }
-    return sanitizeMutationMetadataPayload(raw, redactor);
+    return sanitizeMutationMetadataPayload(raw);
   }
 
   function buildQueryDetail(query: Query, wireId: string): QueryDetail | null {
@@ -376,7 +358,7 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
       config: extractQueryConfig(query),
       capturedAtMs: Math.max(1, Date.now()),
     } as unknown as QueryDetail;
-    return sanitizeQueryDetailPayload(raw, redactor, resolved.maxValueBytes);
+    return sanitizeQueryDetailPayload(raw, resolved.maxValueBytes);
   }
 
   function buildMutationDetail(mutation: Mutation, wireId: string): MutationDetail | null {
@@ -396,18 +378,15 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
       errorTruncated: false,
       capturedAtMs: Math.max(1, Date.now()),
     } as unknown as MutationDetail;
-    return sanitizeMutationDetailPayload(raw, redactor, resolved.maxValueBytes);
+    return sanitizeMutationDetailPayload(raw, resolved.maxValueBytes);
   }
 
   function publishIntegration(context: ExtensionContext, force: boolean): void {
-    const payload = sanitizeQueryIntegrationPayload(
-      {
-        actions: resolved.allowedActions,
-        queriesTruncated: queryCache.getAll().length > resolved.maxQueries,
-        mutationsTruncated: mutationCache.getAll().length > resolved.maxMutations,
-      },
-      redactor,
-    );
+    const payload = sanitizeQueryIntegrationPayload({
+      actions: resolved.allowedActions,
+      queriesTruncated: queryCache.getAll().length > resolved.maxQueries,
+      mutationsTruncated: mutationCache.getAll().length > resolved.maxMutations,
+    });
     if (!payload) {
       return;
     }
@@ -730,8 +709,6 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
       return;
     }
     disposed = true;
-    unsubscribeRedaction?.();
-    unsubscribeRedaction = null;
     for (const unsubscribe of unsubscribers.splice(0)) {
       try {
         unsubscribe();
@@ -767,7 +744,7 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
   }
 
   function queryError(error: unknown, fallback: string): ExtensionActionOutcome {
-    return { ok: false, error: buildQueryErrorMessage(error, fallback, redactor) };
+    return { ok: false, error: buildQueryErrorMessage(error, fallback) };
   }
 
   async function handleDetail(
@@ -847,13 +824,12 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
     } catch (error) {
       ensurePublished();
       if (payload.action === "refetch") {
-        const message = buildQueryErrorMessage(error, "Query refetch failed.", redactor);
+        const message = buildQueryErrorMessage(error, "Query refetch failed.");
         return {
           ok: false,
           error: buildQueryErrorMessage(
             `Query refetch failed: ${message}`,
             "Query refetch failed.",
-            redactor,
           ),
         };
       }
@@ -890,14 +866,6 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
         return () => undefined;
       }
       contextRef = context;
-      if (typeof context.redaction === "function") {
-        applyRedactionPolicy(context.redaction());
-      }
-      unsubscribeRedaction?.();
-      unsubscribeRedaction =
-        typeof context.onRedactionChange === "function"
-          ? context.onRedactionChange(applyRedactionPolicy)
-          : null;
       unsubscribers.push(
         queryCache.subscribe((event) => handleQueryCacheEvent(event as QueryCacheEvent)),
       );
@@ -917,9 +885,6 @@ export function createReactQueryExtension(config: ReactQueryExtensionConfig): Re
         return;
       }
       contextRef = context;
-      if (typeof context.redaction === "function") {
-        applyRedactionPolicy(context.redaction());
-      }
       publishFullState(context);
     },
     handleAction(action, context) {
@@ -934,5 +899,4 @@ export type {
   ExtensionActionRequest,
   ExtensionContext,
   ReactoCrownExtension,
-  RedactionConfig,
 };

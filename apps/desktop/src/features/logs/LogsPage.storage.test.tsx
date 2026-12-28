@@ -286,7 +286,7 @@ describe("LogsPage persisted storage", () => {
     });
   });
 
-  it("exports a sanitized file and clears only the selected session after confirmation", async () => {
+  it("exports a file and clears only the selected session after confirmation", async () => {
     const user = userEvent.setup();
     const other = makeSession({
       sessionId: "sess_other",
@@ -304,7 +304,7 @@ describe("LogsPage persisted storage", () => {
       expect(mocks.exportSessionLogs).toHaveBeenCalledWith("sess_hist");
     });
     expect(await screen.findByText("Logs exported")).toBeInTheDocument();
-    expect(screen.getByText(/3 sanitized logs written to/)).toBeInTheDocument();
+    expect(screen.getByText(/3 logs written to/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear logs" }));
     const dialog = await screen.findByRole("dialog", { name: "Clear logs for this session?" });

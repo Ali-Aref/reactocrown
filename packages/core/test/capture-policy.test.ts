@@ -77,9 +77,6 @@ function policy(overrides: Partial<CapturePolicyPayload> = {}): ServerMessage {
       maxMessageChars: 300,
       maxQueueEvents: 2,
       maxPayloadBytes: 1024,
-      redactionFields: ["remoteSecret"],
-      redactionHeaders: ["x-tenant-secret"],
-      redactionQueryParams: ["shareToken"],
       excludedEndpoints: ["/v1/health"],
       allowNetworkBodies: false,
       ...overrides,
@@ -150,9 +147,9 @@ describe("server capture policy", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("narrows log length, queue bounds and adds redaction without widening client capture", async () => {
+  it("narrows log length and queue bounds without widening client capture", async () => {
     const { client, transport } = await connected(baseConfig());
-    transport.receive(policy({ revealSensitiveValues: false }));
+    transport.receive(policy());
 
     client.info(
       `remoteSecret=hidden ${"x".repeat(500)} shareToken=query-secret customerEmail=visible`,
@@ -162,10 +159,8 @@ describe("server capture policy", () => {
     const logs = collectEvents(transport.sent).filter((event) => event.type === "log.entry");
     expect(logs.length).toBe(1);
     const serialized = JSON.stringify(logs);
-    expect(serialized).not.toContain("hidden");
-    expect(serialized).not.toContain("query-secret");
-    expect(serialized).toContain("visible");
-    expect(serialized).toContain("[redacted]");
+    expect(serialized).toContain("remoteSecret=hidden");
+    expect(serialized).toContain("visible-arg");
     const message = (logs[0]?.payload as { message: string }).message;
     expect(Array.from(message).length).toBeLessThanOrEqual(300);
 
@@ -208,7 +203,7 @@ describe("server capture policy", () => {
     });
     await fetch("http://127.0.0.1:7070/v1/tasks?shareToken=query-secret", {
       method: "POST",
-      body: JSON.stringify({ customerEmail: "not-masked", note: "keep" }),
+      body: JSON.stringify({ customerEmail: "synthetic-email", note: "keep" }),
       headers: { "content-type": "application/json", "x-tenant-secret": "header-secret" },
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -224,8 +219,8 @@ describe("server capture policy", () => {
       requestBody?: unknown;
     };
     expect(start.url).toContain("/v1/tasks");
-    expect(start.url).not.toContain("query-secret");
-    expect(start.requestHeaders?.["x-tenant-secret"]).toBe("[redacted]");
+    expect(start.url).toContain("shareToken=query-secret");
+    expect(start.requestHeaders?.["x-tenant-secret"]).toBe("header-secret");
     expect(start.requestBodyOmitted).toBe("capture_disabled");
     expect(start.requestBody).toBeUndefined();
 
@@ -236,7 +231,7 @@ describe("server capture policy", () => {
     client.disconnect();
   });
 
-  it("reveals sensitive values by default and keeps the pairing credential masked", async () => {
+  it("captures raw application values including sensitive fields and the pairing credential", async () => {
     const { client, transport } = await connected(baseConfig());
     const token = "rc_test_policy_credential";
     client.info(`password=synthetic-password token=${token} remoteSecret=synthetic-remote`, {
@@ -252,74 +247,7 @@ describe("server capture policy", () => {
     expect(serialized).toContain("synthetic-remote");
     expect(serialized).toContain("raw-password");
     expect(serialized).toContain("raw@example.invalid");
-    expect(serialized).not.toContain(token);
-    expect(serialized).toContain("token=[redacted]");
-    client.disconnect();
-  });
-
-  it("honors explicit SDK redaction even while the server reveals sensitive values", async () => {
-    const { client, transport } = await connected(
-      baseConfig({
-        redaction: {
-          fields: ["customerEmail"],
-          headers: ["x-keep-secret"],
-          queryParams: ["keepToken"],
-          secrets: ["explicit-secret"],
-        },
-      }),
-    );
-    transport.receive(policy({ revealSensitiveValues: true }));
-    client.info("explicit-secret customerEmail=secret@example.invalid password=visible-password", {
-      customerEmail: "hidden-email",
-      password: "visible-password",
-    });
-    client.flush();
-    const logs = collectEvents(transport.sent).filter((event) => event.type === "log.entry");
-    expect(logs).toHaveLength(1);
-    const serialized = JSON.stringify(logs);
-    expect(serialized).not.toContain("explicit-secret");
-    expect(serialized).not.toContain("secret@example.invalid");
-    expect(serialized).not.toContain("hidden-email");
-    expect(serialized).toContain("visible-password");
-    expect(serialized).toContain("[redacted]");
-    client.disconnect();
-  });
-
-  it("notifies first-party extensions when capture redaction policy changes", async () => {
-    const { client, transport } = await connected(baseConfig());
-    const updates: Array<{ builtInDefaults: boolean; fields: string[] }> = [];
-    client.use({
-      name: "policy-observer",
-      start(context) {
-        const record = (policy: ReturnType<typeof context.redaction>) => {
-          updates.push({ builtInDefaults: policy.builtInDefaults, fields: [...policy.fields] });
-        };
-        record(context.redaction());
-        const unsubscribe = context.onRedactionChange(record);
-        return () => unsubscribe();
-      },
-    });
-    transport.receive(policy({ revealSensitiveValues: false }));
-    transport.receive(policy({ revealSensitiveValues: true }));
-    expect(updates[0]).toEqual({ builtInDefaults: false, fields: [] });
-    expect(updates[1]).toEqual({ builtInDefaults: true, fields: ["remoteSecret"] });
-    expect(updates[2]).toEqual({ builtInDefaults: false, fields: [] });
-    client.disconnect();
-  });
-
-  it("toggles response to capture policy updates live", async () => {
-    const { client, transport } = await connected(baseConfig());
-    transport.receive(policy({ revealSensitiveValues: true }));
-    client.info("password=live-visible-secret");
-    client.flush();
-    transport.receive(policy({ revealSensitiveValues: false }));
-    client.info("password=live-hidden-secret");
-    client.flush();
-    const logs = collectEvents(transport.sent).filter((event) => event.type === "log.entry");
-    const encoded = JSON.stringify(logs);
-    expect(encoded).toContain("live-visible-secret");
-    expect(encoded).not.toContain("live-hidden-secret");
-    expect(encoded).toContain("password=[redacted]");
+    expect(serialized).toContain(token);
     client.disconnect();
   });
 });

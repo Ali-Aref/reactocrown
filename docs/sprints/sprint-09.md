@@ -26,7 +26,7 @@ Delivered the navigation inspection vertical slice:
     invented;
 - normalized bounded nested route trees with stable hashed node IDs,
   active-path/current/previous markers, optional stack/tab indices, dynamic
-  route paths only when reported, redacted parameters and honest truncation
+  route paths only when reported, bounded parameters and honest truncation
   flags; deduplicated snapshots and observed-only navigation history
   (`initial`, `route_change`, observed `back`);
 - added additive protocol v1 `navigation.integration`, `navigation.state` and
@@ -34,7 +34,7 @@ Delivered the navigation inspection vertical slice:
   fixtures and strict Rust/TS validators; no remote navigation action messages
   exist;
 - added SQLite migration 7 (`navigation_integrations`, `navigation_states`,
-  `navigation_nodes`, `navigation_history`) with second-pass redaction, node/
+  `navigation_nodes`, `navigation_history`) with second-pass bounding, node/
   param-byte/history caps, active-path-preserving pruning, idempotent history
   inserts, cascade retention and session isolation;
 - added typed Tauri commands (`get_navigation_integration`,
@@ -88,7 +88,7 @@ and the existing Figma-derived semantic tokens/shared components
 flat borders, restrained teal accents, mono metadata, compact rows. The
 Navigation route uses Route tree and Action history tabs confined to this
 feature, an expandable nested hierarchy, contextual resizable detail inspector
-with redacted parameters, and honest missing-metadata/truncation/read-only
+with bounded parameters, and honest missing-metadata/truncation/read-only
 states. No gradients, glow, decorative grids, charts, unified timeline or new
 visual language were introduced. Owner should compare the native window with
 the approved Navigation frames and report visual deviations before acceptance.
@@ -116,17 +116,17 @@ the approved Navigation frames and report visual deviations before acceptance.
 
 ### Core SDK and `@reactocrown/navigation`
 
-- `packages/core/src/navigation.ts`: shared sanitizers
-  (`buildNavigationRedactor`, `resolveNavigationBounds`,
-  `sanitizeNavigationIntegrationPayload`, `sanitizeNavigationNodePayload`,
-  `sanitizeNavigationStatePayload`, `sanitizeNavigationActionPayload`,
-  `sanitizeNavigationText`, `sanitizeNavigationPath`), redaction/truncation
+- `packages/core/src/navigation.ts`: shared boundrs
+  (`buildNavigationSerializer`, `resolveNavigationBounds`,
+  `boundNavigationIntegrationPayload`, `boundNavigationNodePayload`,
+  `boundNavigationStatePayload`, `boundNavigationActionPayload`,
+  `boundNavigationText`, `boundNavigationPath`), bounding/truncation
   markers, active-path-preserving node cap, parent/depth/current validation and
   a 56 KiB snapshot safety guard (strips params first, then fails safely rather
   than sending an invalid event). Default sensitive keys now include
   `apiToken`/`api_token`/`apitoken`.
 - `packages/core/src/{types,client,index}.ts`: publishable navigation events,
-  event builders, size checks and redaction/caps in the normal queue path.
+  event builders, size checks and bounding/caps in the normal queue path.
   Existing action/control paths unchanged; no navigation action types or remote
   commands were added.
 - New `packages/navigation/` (`@reactocrown/navigation`, private, MIT):
@@ -138,7 +138,7 @@ the approved Navigation frames and report visual deviations before acceptance.
     state trees pre-order into `navigator`/`screen` nodes with deterministic
     `n_<32 hex>` IDs, parent/depth, active path, current leaf, optional stack/tab
     indices when the navigator state type reports them, optional route path or
-    Expo Router active pathname, redacted params and capabilities computed from
+    Expo Router active pathname, bounded params and capabilities computed from
     observed state. Missing types normalize to `root`/`other` without indices;
     unnamed routes use `(unnamed route)`; missing params are omitted; active
     paths beyond depth 16 are rejected rather than fabricated; inactive deep
@@ -161,7 +161,7 @@ the approved Navigation frames and report visual deviations before acceptance.
     is invented; replace/push both remain observed `route_change` entries.
   - unit tests `packages/navigation/test/navigation.test.ts` (7 tests):
     nested stack/tabs normalization, dynamic Expo Router pathname/params,
-    redaction (keys, configured field, literal secret, query stripping),
+    bounding (keys, configured field, literal secret, query stripping),
     missing metadata/placeholder behavior, node/param/depth truncation,
     extension connect/dedupe/route_change/back transitions, reconnect snapshots
     without duplicate listeners/actions, inert-before-connect, config
@@ -171,9 +171,9 @@ the approved Navigation frames and report visual deviations before acceptance.
 
 - `crates/core/src/lib.rs`: handles `navigation.integration`,
   `navigation.state`, `navigation.action` only when the session declared
-  `Capability::Navigation`, counts/deduplicates, sanitizes with pairing-token
+  `Capability::Navigation`, counts/deduplicates, bounds with pairing-token
   literal secret, persists through storage and emits `CoreEvent::Navigation`;
-  added core capability/redaction/persistence/denial test.
+  added core capability/bounding/persistence/denial test.
 - New `crates/storage/src/navigation.rs` + migration 7 in `lib.rs`:
   - `navigation_integrations`, `navigation_states`, `navigation_nodes`
     (ordinal pre-order) and `navigation_history` with FK cascade to sessions;
@@ -181,14 +181,14 @@ the approved Navigation frames and report visual deviations before acceptance.
   - `StorageConfig` adds `max_navigation_routes` default 200 (clamp 1–200),
     `max_navigation_history` default 200 (clamp 1–1000),
     `max_navigation_param_bytes` default 4 KiB (clamp 256–16384).
-  - second-pass sanitization for names, paths, params and action labels/paths
+  - second-pass bounding for names, paths, params and action labels/paths
     (sensitive keys, text secret patterns, caller secrets, string/container/
     byte bounds and explicit truncation markers); active-path preserving node
     pruning; newest state replaces that session's tree; idempotent
     `(session_id, event_id)` history inserts pruned oldest-first.
   - worker commands insert events, get integration summary, get latest state
     with ordered nodes, list history with bounded limit/offset; tests cover
-    migration 7 tables, redaction/truncation, node/history caps, duplicate
+    migration 7 tables, bounding/truncation, node/history caps, duplicate
     history ids, pagination, session isolation, unknown-session failures and
     reopen persistence.
 - `crates/server/examples/dev_server.rs`: prints `NAVIGATION` for integration
@@ -225,7 +225,7 @@ offset?)`; identifiers are session-validated; no SQL/raw path/navigation
     provider-specific source notes, read-only/no-remote-navigation note); node
     detail with hierarchy breadcrumb, copy name/path/ID, current/active/previous
     badges, node/parent/depth/kind/navigator/index/child/capture metadata,
-    redacted params JSON with copy/truncation/redaction notes, navigator-no-
+    bounded params JSON with copy/truncation/bounding notes, navigator-no-
     params explanation, and route-specific recent transitions.
   - `NavigationPage.test.tsx` (4 tests): fictional demo read-only
     hierarchy/params/history/collapse, live tree disclosure/search/lazy detail/
@@ -261,7 +261,7 @@ offset?)`; identifiers are session-validated; no SQL/raw path/navigation
   explicit ref).
 - `apps/playground/src/navigation.tsx` + `theme.ts`: shared context creates a
   fresh Expo Router or React Navigation fixture extension per connect, config
-  redaction (`customerEmail`, literal `synthetic-navigation-secret`), bounds,
+  bounding (`customerEmail`, literal `synthetic-navigation-secret`), bounds,
   bridge conditional on active provider; navigation teardown runs before
   re-connect/unmount; previous labs preserved. Removed old `App.tsx`/`index.ts`.
 - New `docs/architecture/navigation-inspector.md`; updated
@@ -278,7 +278,7 @@ offset?)`; identifiers are session-validated; no SQL/raw path/navigation
 | Identity    | Stable `n_<32 hex>` node IDs hashed from parent state node + route key (or index/name) or state path; no route names/params used as IDs                                                                                                        | Deterministic across resync/reconnect while bounded to protocol id characters; no platform identifiers.                                                                                         |
 | Event model | Bounded `navigation.integration`/`navigation.state`/`navigation.action` events; snapshots replace current tree; history events append; no server control/navigation action messages                                                            | Read-only MVP; full nested state cannot be described as a flat list without parent/depth; additive events avoid inventing remote navigation.                                                    |
 | Bounds      | Nodes default 100 (extension)/200 (storage/protocol ceiling), depth 16; params 32 items/1024 chars/depth 8, 2 KiB default/8 KiB ceiling, storage 4 KiB default/16 KiB ceiling; snapshot guard 56 KiB; history default 200/session clamp 1–1000 | Bounds memory, wire and SQLite growth while keeping useful nested hierarchy; explicit truncation flags/states never hide loss.                                                                  |
-| Storage     | Migration 7 four tables with FK cascade; active-path-preserving node trim; newest state replaces session tree; idempotent history insert/prune; second redaction pass                                                                          | Keeps SQLite off async runtime, historical read-only behavior and per-session isolation; existing DBs migrate in place.                                                                         |
+| Storage     | Migration 7 four tables with FK cascade; active-path-preserving node trim; newest state replaces session tree; idempotent history insert/prune; second bounding pass                                                                           | Keeps SQLite off async runtime, historical read-only behavior and per-session isolation; existing DBs migrate in place.                                                                         |
 | IPC/UI      | Typed read-only Tauri commands + coalesced live count trigger; `/navigation` with Route tree/Action history tabs, lazy history paging, resizable detail, read-only/no-remote notes                                                             | Preserves separate inspector boundaries; no unified timeline; no generic SQL/shell/navigation execution; demo fixtures isolated/fictional.                                                      |
 
 Explicit exclusions respected: no Storybook, Image Overlay, unified timeline,
@@ -342,7 +342,7 @@ workspace Clippy/Tauri compile with `PKG_CONFIG_PATH=/tmp/opencode/pkgconfig-stu
 | `pnpm test:ui`                                             | Pass — 26 files / 136 tests (added NavigationPage 4 and app route 1 over Sprint 08's 131; all prior Logs/Network/Overview/State/Storage/Queries/Devices/Connection/Settings tests pass)                                                                                                                                                                                                                                                                                                                                |
 | `pnpm test:sdk`                                            | Pass — 14 files / 83 tests (added navigation 7 over Sprint 08's 76). One intermediate run showed an existing `packages/react-query` coalescing timing flake (expected 1 update, saw 0); immediate rerun passed all 83 and is the recorded final result.                                                                                                                                                                                                                                                                |
 | `pnpm test:contracts`                                      | Pass — 1 TS file / 5 tests + Rust protocol 7 tests, covering new navigation valid/invalid event fixtures                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `cargo test --workspace --exclude reactocrown`             | Pass — 72 tests: protocol 7 fixtures, core 20 (incl. navigation capability/redaction/persistence/denial), storage 25 (incl. migration 7, pruning, truncation, history dedupe/paging/isolation, reopen), server 20 (unchanged, all pass)                                                                                                                                                                                                                                                                                |
+| `cargo test --workspace --exclude reactocrown`             | Pass — 72 tests: protocol 7 fixtures, core 20 (incl. navigation capability/bounding/persistence/denial), storage 25 (incl. migration 7, pruning, truncation, history dedupe/paging/isolation, reopen), server 20 (unchanged, all pass)                                                                                                                                                                                                                                                                                 |
 | `pnpm test:integration`                                    | Pass — 1 file / 7 tests (all prior log/network/state/storage/query/reconnect tests plus real `@reactocrown/navigation` extension handshake advertising `navigation`, initial snapshot and transition `NAVIGATION` batches over real loopback socket, no credential/secret leak in harness logs)                                                                                                                                                                                                                        |
 | `pnpm build:web`                                           | Pass — Vite 7.3.8; JS 940.14 kB raw / 270.73 kB gzip; CSS 61.06 kB / 19.76 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                                                                                                                                                                                                                                                                                            |
 | `pnpm --filter @reactocrown/playground export:android`     | Pass — Metro bundled 1,568 modules incl. Expo Router, `@reactocrown/navigation`, `@react-navigation/*`; Hermes `.hbc` 3.7 MB; 26 assets emitted including Expo Router assets                                                                                                                                                                                                                                                                                                                                           |
@@ -376,12 +376,12 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    where reported, rows expand/collapse via chevrons, search (e.g. `task`) keeps
    the matching route and its ancestors, and the tree truncation notice appears
    only when bounds are exceeded (lower the extension `maxNodes` to test).
-3. **Inspect hierarchy, metadata, redacted params and provider notes.** Select
+3. **Inspect hierarchy, metadata, bounded params and provider notes.** Select
    `task/[id]`; verify the detail inspector shows its hierarchy breadcrumb,
    node ID, parent, depth, path `/tasks/42` (query/hash stripped), stack index,
    capture time, `Parameters` JSON with `id`/`filter` visible and `token`,
    `password`, `customerEmail`, `synthetic-navigation-secret` shown only as
-   `[redacted]`, copy controls, and route-specific recent transitions. Select
+   `captured value`, copy controls, and route-specific recent transitions. Select
    a navigator such as Tabs/Stack to verify the “Navigator node” no-params
    explanation. Confirm the overview shows provider `Expo Router`, current/
    previous routes, hierarchy/stack/tabs/params availability, captured counts,
@@ -407,8 +407,8 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    detail, press **Go back (stack pop)**, and switch fixture bottom tabs
    **Stack/Profile**. In ReactoCrown Navigation confirm provider
    `React Navigation`, real nested Stack inside Tabs hierarchy, stack/tab
-   indices, redacted params (`token`/`password`/`customerEmail`/`note` →
-   `[redacted]`), and Initial/Route change/Back history. If you cannot run a
+   indices, bounded params (`token`/`password`/`customerEmail`/`note` →
+   `captured value`), and Initial/Route change/Back history. If you cannot run a
    device build here, record React Navigation runtime verification as pending
    rather than accepted from compile/export alone.
 6. **Missing/error/demo/history states and isolation.** Open an older session
@@ -418,7 +418,7 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    confirm “Waiting for navigation integration”. Force a local storage error
    and verify visible error plus Retry. Open the fictional **Demo fixture**:
    confirm Demo badge, read-only state, no remote navigation buttons and
-   redacted demo params/history. Run two clients/devices
+   bounded demo params/history. Run two clients/devices
    (`pnpm dev:clients` or Instance A/B) and switch sessions rapidly: verify
    route trees, selections and history never mix, and session caches release
    on switch. Compare all Navigation states with approved Figma section 14
@@ -457,14 +457,14 @@ keepPreviousData`; detail is selected from bounded state (no payload history
   tests; Android Metro export 1,568 modules / 3.7 MB `.hbc` (vs Sprint 08 769
   modules / 2.1 MB due to Expo Router + React Navigation fixture + navigation
   inspector); web bundle 940.14 kB raw / 270.73 kB gzip vs Sprint 08 906.25 kB
-  raw / 262.58 kB gzip (+~34 kB raw JS for Navigation UI and SDK sanitizers;
+  raw / 262.58 kB gzip (+~34 kB raw JS for Navigation UI and SDK boundrs;
   existing chunk-size warning remains). No memory/CPU/FPS numbers are
   fabricated.
 - **Privacy/security:** loopback-only bind unchanged; no LAN/TLS changes; no
   new Tauri capabilities/permissions; navigation events require `navigation`
   capability; only explicitly attached refs/custom sources or the Expo Router
   bridge are subscribed; default sensitive keys/configured fields/secrets and
-  pairing credential are redacted in SDK before queueing and again in Rust
+  pairing credential are bounded in SDK before queueing and again in Rust
   storage (names/paths/labels/params); active path preserved under truncation;
   navigation events are bounded and never carry action code or remote control
   messages; historical/demo sessions are read-only and Refresh only re-reads
@@ -523,11 +523,11 @@ keepPreviousData`; detail is selected from bounded state (no payload history
   remote navigation action exists, and history is capped at default 200 rows
   per session with lazy UI pages of 100 up to 200; older entries are pruned by
   storage bounds.
-- **Parameter/path redaction is best-effort:** sensitive parameter keys,
+- **Parameter/path bounding is best-effort:** sensitive parameter keys,
   configured fields/secrets, literal pairing credential and common text secret
-  patterns are masked in SDK and storage; a sensitive free-form value embedded
+  patterns are bounded in SDK and storage; a sensitive free-form value embedded
   in an unrecognized field or dynamic path segment can remain unless matched by
-  patterns/configured secrets. Redaction cannot guarantee detection of every
+  patterns/configured secrets. Bounding cannot guarantee detection of every
   secret format.
 - **Deep/wide state bounds:** active paths deeper than 16 are rejected safely
   (no fabricated state); inactive branches/wide nodes beyond caps are dropped

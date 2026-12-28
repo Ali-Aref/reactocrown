@@ -34,7 +34,7 @@
             "title": "Synthetic task"
           }
         ],
-        "password": "[redacted]",
+        "password": "synthetic-fixture-value",
         "total": 1
       },
       "dataTruncated": false,

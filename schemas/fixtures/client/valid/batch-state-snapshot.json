@@ -15,10 +15,18 @@
           "name": "Cart Store",
           "revision": 1,
           "snapshot": {
-            "items": [{ "sku": "demo-1", "quantity": 2 }],
+            "items": [
+              {
+                "sku": "demo-1",
+                "quantity": 2
+              }
+            ],
             "total": 24.5,
-            "password": "[redacted]",
-            "checkout": { "step": "cart", "coupon": null }
+            "password": "synthetic-fixture-value",
+            "checkout": {
+              "step": "cart",
+              "coupon": null
+            }
           },
           "editable": true,
           "allowedPaths": ["items.0.quantity", "checkout.step"],

@@ -161,7 +161,7 @@ unavailable` and `Sprint 02` preview badges. The Figma "Restart server"
 - `features/network/`: Figma-derived Network Requests shell with derived fixture
   summary, collapsible summary strip, working search, method/status/type
   filters, table, detail inspector with Overview/Headers/Payload/Response/Timing
-  tabs, pending/failed/cancelled/304/redacted/large-preview states, copy URL,
+  tabs, pending/failed/cancelled/304/bounded/large-preview states, copy URL,
   disabled cURL/export with Sprint 04 tooltips, dock/resize/close.
 - `features/settings/SettingsPage.tsx`: Appearance (theme cards, sidebar switch,
   inspector position/size reset), Connection (port + derived address), About
@@ -178,7 +178,7 @@ unavailable` and `Sprint 02` preview badges. The Figma "Restart server"
   Commands (10) and Sessions (11) with links to the working demo shells.
 - `features/demo/`: synthetic fixtures (14 logs covering all levels incl. stack
   traces/nested data; 10 requests covering 200/201/304/422/500, failed, pending,
-  cancelled, fetch/XHR, redacted values, truncated preview note), pure filters,
+  cancelled, fetch/XHR, bounded values, truncated preview note), pure filters,
   summary math and fixture labels.
 - `app/`: hash router, preference store (guarded hydration, normalized updates,
   error toasts), Toaster, App bootstrap/splash, keyboard shortcut hook.
@@ -315,7 +315,7 @@ summary math, formatting/theme helpers, ResizableInspector keyboard/pointer/dock
 behavior, JsonView safe rendering, PortField validation and toasts, welcome copy
 and truthfulness checks, Logs search/source/level/selection/copy/Escape/dock,
 Network summary collapse/search/method/status/type/tab states/pending/failed/
-redacted/304/copy/Escape/dock, Settings theme live-system switching/sidebar/
+bounded/304/copy/Escape/dock, Settings theme live-system switching/sidebar/
 inspector/port/about/planned states, and App integration for first-launch →
 demo, separate Logs/Network routes, device dialog/workspace switching, theme and
 layout persistence across remount, keyboard shortcuts, command palette and live
@@ -370,8 +370,8 @@ unavailable` statuses. Confirm there is no Timeline, Image Overlay or
    filters, empty state + `Clear filters`, and select different rows. Inspect
    all tabs (Overview, Headers, Payload, Response, Timing); verify pending
    (`/v1/recommendations?limit=4`), failed network request
-   (`DELETE /v1/cart/items/17`), 304/XHR (`/v1/profile/theme`), redacted
-   `[redacted]` values in payload, truncated-preview note on the catalog
+   (`DELETE /v1/cart/items/17`), 304/XHR (`/v1/profile/theme`), bounded
+   `captured value` values in payload, truncated-preview note on the catalog
    response, copy URL, and that `Copy cURL`/`Export` are disabled with Sprint
    04 labels.
 7. **Theme and layout in Settings.** Open Settings → Appearance. Switch between
@@ -460,7 +460,7 @@ work and are not measurable in Sprint 01; no benchmark claims are made.
   installed. CSP blocks remote scripts, frames, objects and non-loopback
   connections; demo JSON is rendered as text nodes only.
 - Demo fixtures are stored only in source under `features/demo/`; values that
-  look like auth tokens/headers use the literal `[redacted]`/`[redacted fixture]`
+  look like auth tokens/headers use the literal `captured value`/`synthetic fixture`
   placeholders and no real endpoint (`api.demo.invalid`).
 - The approved Figma Reactotron compatibility content and insecure LAN setup
   were audited and removed; tests assert absence of Reactotron, Storybook,

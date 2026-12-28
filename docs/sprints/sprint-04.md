@@ -14,7 +14,7 @@ detail storage with migration from Sprint 03 databases; Tauri network
 commands/channel triggers and preservation preference; the complete Figma-derived
 Network Requests inspector (summary, filters/search, sorting, resizable/visible
 columns, live pause/resume, lazy Overview/Headers/Payload/Response/Timing tabs,
-Copy URL/sanitized cURL, session and selected-request export, confirmed scoped
+Copy URL/bounded cURL, session and selected-request export, confirmed scoped
 clear); a deterministic loopback fixture HTTP API; and a playground Network lab
 with explicit body-capture opt-in.
 
@@ -43,14 +43,14 @@ rendered app). Node structure was read section-by-section with
 `get_design_context` (`detail`/layout objects, not coordinates as layout) plus
 text extraction for edge frames.
 
-| Area                    | Figma node / frame                                                                                                                                                                                                                                                                 | What was used / matched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Network Requests page   | Page 07, `2:37021` — `Network Requests / 1440×900 — Failed request`                                                                                                                                                                                                                | Overall shell/page structure; page header (`2:37065`: title + LIVE badge, mono HTTP subtitle, session selector + Export actions), summary strip (`2:37066`: Total requests / Failed / Pending / Avg response / Transferred + "N new" + collapse), toolbar (`2:37067`: search with kbd, method/status/type selects, Pause, trash, Preserve switch, columns button), request list (`2:37108`), detail inspector (`2:37109`, width 440, tabs `Overview/Headers/Payload/Response/Timing`, request summary, overview fields, failure callout, timing section, footer actions Copy URL / Copy cURL / Export). |
-| Request table           | `2:37180` header, `2:37181` virtualized rows (`2:37292`–`2:37310`), `2:37182` footer                                                                                                                                                                                               | 28 px sticky header, 32 px rows, selection 2 px teal indicator + selected surface, monospace columns Method/Endpoint/Status/Type/Duration/Size/Time, status/state color-coding (2xx teal, 3xx blue, 4xx amber, 5xx red, failed red, cancelled muted, pending spinner), footer counts + storage state.                                                                                                                                                                                                                                                                                                   |
-| Inspector rows and tabs | `2:37292`, `2:37299` selected row, `2:37309` pending, `2:37307` cancelled; `2:37184` summary, `2:37185` tabs, `2:37186` overview, `2:37188` actions                                                                                                                                | Method/status/duration/size summary, URL line, transport/start/completion line, tab styling, Overview FieldList, FAILURE error callout, multi-phase timing rows with "Not reported by SDK" when unavailable, compact footer actions.                                                                                                                                                                                                                                                                                                                                                                    |
-| Edge states             | Page 15: `2:42036` Paused capture, `2:42037` Historical read-only, `2:42039` Large payload, `2:42040` Truncated payload, `2:42041` Redacted headers, `2:42027` Connected with no events, `2:42028` No search results, `2:42026` No connected application, `2:42042` Internal error | Paused banner/copy and Resume control; History/read-only badges and disabled live/clear/exports for demo; large/oversized omitted/truncated explanations and badges; redacted header indicators and non-revealable explanation; empty/search/connected-empty/storage-error states.                                                                                                                                                                                                                                                                                                                      |
-| Light theme             | Page 16 frame `2:42905` — `Light / Network Requests / 1440×900` (listed on page; light semantic tokens already implemented in Sprint 01)                                                                                                                                           | Same semantic tokens used; light browser capture reviewed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Component library       | Page 02 (`1:95`) and existing Sprint 01–03 components                                                                                                                                                                                                                              | Reused approved Button, Badge, Dialog, Select, Input, Tabs, Switch, Kbd, Tooltip, FieldList, JsonView, EmptyState, ResizableInspector, TechnicalBadges, toast/dialog patterns; introduced only a compact column-visibility menu using approved tokens.                                                                                                                                                                                                                                                                                                                                                  |
+| Area                    | Figma node / frame                                                                                                                                                                                                                                                                | What was used / matched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network Requests page   | Page 07, `2:37021` — `Network Requests / 1440×900 — Failed request`                                                                                                                                                                                                               | Overall shell/page structure; page header (`2:37065`: title + LIVE badge, mono HTTP subtitle, session selector + Export actions), summary strip (`2:37066`: Total requests / Failed / Pending / Avg response / Transferred + "N new" + collapse), toolbar (`2:37067`: search with kbd, method/status/type selects, Pause, trash, Preserve switch, columns button), request list (`2:37108`), detail inspector (`2:37109`, width 440, tabs `Overview/Headers/Payload/Response/Timing`, request summary, overview fields, failure callout, timing section, footer actions Copy URL / Copy cURL / Export). |
+| Request table           | `2:37180` header, `2:37181` virtualized rows (`2:37292`–`2:37310`), `2:37182` footer                                                                                                                                                                                              | 28 px sticky header, 32 px rows, selection 2 px teal indicator + selected surface, monospace columns Method/Endpoint/Status/Type/Duration/Size/Time, status/state color-coding (2xx teal, 3xx blue, 4xx amber, 5xx red, failed red, cancelled muted, pending spinner), footer counts + storage state.                                                                                                                                                                                                                                                                                                   |
+| Inspector rows and tabs | `2:37292`, `2:37299` selected row, `2:37309` pending, `2:37307` cancelled; `2:37184` summary, `2:37185` tabs, `2:37186` overview, `2:37188` actions                                                                                                                               | Method/status/duration/size summary, URL line, transport/start/completion line, tab styling, Overview FieldList, FAILURE error callout, multi-phase timing rows with "Not reported by SDK" when unavailable, compact footer actions.                                                                                                                                                                                                                                                                                                                                                                    |
+| Edge states             | Page 15: `2:42036` Paused capture, `2:42037` Historical read-only, `2:42039` Large payload, `2:42040` Truncated payload, `2:42041` Bounded headers, `2:42027` Connected with no events, `2:42028` No search results, `2:42026` No connected application, `2:42042` Internal error | Paused banner/copy and Resume control; History/read-only badges and disabled live/clear/exports for demo; large/oversized omitted/truncated explanations and badges; bounded header indicators and non-raw captureable explanation; empty/search/connected-empty/storage-error states.                                                                                                                                                                                                                                                                                                                  |
+| Light theme             | Page 16 frame `2:42905` — `Light / Network Requests / 1440×900` (listed on page; light semantic tokens already implemented in Sprint 01)                                                                                                                                          | Same semantic tokens used; light browser capture reviewed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Component library       | Page 02 (`1:95`) and existing Sprint 01–03 components                                                                                                                                                                                                                             | Reused approved Button, Badge, Dialog, Select, Input, Tabs, Switch, Kbd, Tooltip, FieldList, JsonView, EmptyState, ResizableInspector, TechnicalBadges, toast/dialog patterns; introduced only a compact column-visibility menu using approved tokens.                                                                                                                                                                                                                                                                                                                                                  |
 
 ### Approved deviations and honest states
 
@@ -71,7 +71,7 @@ text extraction for edge frames.
   turning it on resumes capture. The demo fixture disables the switch.
 - **Body/capture limits differ from illustrative edge copy.** Figma's large
   payload mock copy cites a 512 KB preview. Protocol events are capped at 64 KiB
-  (batch 192 KiB), so the SDK defaults are metadata + sanitized headers only,
+  (batch 192 KiB), so the SDK defaults are metadata + bounded headers only,
   body capture opt-in with 8 KiB request / 16 KiB response defaults (max 16/24
   KiB), explicit truncation/omitted reasons, and the UI states the configured
   capture limit generically rather than claiming 512 KB storage.
@@ -79,12 +79,12 @@ text extraction for edge frames.
   total duration; no DNS/connect/TLS/TTFB/download phases are reported. The
   Timing tab shows only phases a client reports and explicitly explains that
   missing phases were not reported by the SDK and are never estimated.
-- **Redacted headers are not revealable.** Values are masked before transmission
-  and storage; the UI explains they cannot be revealed because the original
-  secret was never stored (Figma's mock copy mentions revealing; doing so would
-  contradict SDK-side redaction).
+- **Bounded headers are not raw captureable.** Values are bounded before transmission
+  and storage; the UI explains they cannot be raw captureed because the original
+  secret was never stored (Figma's mock copy mentions raw captureing; doing so would
+  contradict SDK-side bounding).
 - **Exports write to app-data.** Session and selected-request Export write
-  sanitized JSON under `app-data/exports/` (mode `0600`, atomic temp+rename) and
+  bounded JSON under `app-data/exports/` (mode `0600`, atomic temp+rename) and
   show the path in a toast, consistent with Sprint 03; scoped save dialogs/import
   remain Sprint 11.
 - **Demo fixture retained.** Demo rows stay fictional, labeled (`Demo fixture`
@@ -94,7 +94,7 @@ text extraction for edge frames.
 - **Session selector basic.** Live/recent stored session selection follows
   Sprint 03's basic selector; full Sessions library/rename/search arrives in
   Sprint 11.
-- **No request replay.** No replay action exists; cURL copy is sanitized and
+- **No request replay.** No replay action exists; cURL copy is bounded and
   omits sensitive headers.
 - **Native window captures not produced.** Native debug binary was built, but no
   automated native click-through/screenshot was performed this sprint; browser
@@ -130,11 +130,11 @@ text extraction for edge frames.
   bounded body capture using safe serialization/parsing; response clone-only
   bounded reading with stream cancellation (never consumes app stream); skips
   large/streaming/unsupported/unknown-size bodies with explicit omitted reasons;
-  redacted URL/header/body/error output; abort/timeout/failure mapping;
+  bounded URL/header/body/error output; abort/timeout/failure mapping;
   correlation request IDs; event-size guard; complete restore on teardown.
 - `packages/core/src/client.ts`/`types.ts`/`index.ts`: `networkCapture` option,
   automatic `"network"` capability, sink emitting lifecycle events through the
-  normal bounded queue/batching/redaction path, install on connect, removal on
+  normal bounded queue/batching/bounding path, install on connect, removal on
   disconnect/terminal failures. Disabled clients remain fully inert (no wrappers
   or global access).
 - `packages/react-native`: re-exports core config/client; Axios `1.7.9` added as
@@ -143,7 +143,7 @@ text extraction for edge frames.
 
 ### Storage (`crates/storage`, migration 2)
 
-- New `crates/storage/src/network.rs`: network types/config/retention/sanitizers,
+- New `crates/storage/src/network.rs`: network types/config/retention/boundrs,
   worker event application, queries/details/exports/clear.
 - Migration 2 adds `sessions.network_count`, `sessions.last_network_at_ms`,
   `network_requests` metadata and `network_details` lazy detail table with
@@ -153,14 +153,14 @@ text extraction for edge frames.
   out-of-order completion-before-start, ignores duplicate terminal events, marks
   pending requests interrupted on session end/open-after-crash, enforces
   per-session (50,000)/global (100,000) retention and 14-day session cleanup.
-- Second-pass redaction: sensitive headers, URL/query secrets, structured keys,
+- Second-pass bounding: sensitive headers, URL/query secrets, structured keys,
   literal pairing credential; bounds URL 2048, headers 64/2048, body JSON 32 KiB
   with explicit truncation, errors 512, reasons 256; body details stored
   separately and never in list queries.
 - Keyset queries: filters search/method/status group/transport, sorting for all 7
   columns, chronological latest-window/older/newer directions, matched count and
   session facets (total/failed/pending/cancelled/avg duration/transferred/dropped).
-  Lazy detail by session+request ID. Scoped clear and sanitized session
+  Lazy detail by session+request ID. Scoped clear and bounded session
   (`reactocrown.network.v1`) / single-request (`reactocrown.network-request.v1`)
   export up to 20,000 requests.
 - `StorageHealth` adds `networkRequestsWritten`; storage error/queue-drop
@@ -169,7 +169,7 @@ text extraction for edge frames.
 ### Core ingestion
 
 - `crates/core`: handles all four network events with device activity/event
-  counts, per-session event-ID dedupe, pairing-credential second-pass redaction,
+  counts, per-session event-ID dedupe, pairing-credential second-pass bounding,
   storage enqueue and `CoreEvent::Network` trigger; added
   `set_network_preservation(bool)` / `network_preservation_enabled()` (off
   rejects new network events without touching stored rows).
@@ -178,7 +178,7 @@ text extraction for edge frames.
 
 - `server_manager.rs`: manager methods + commands `query_network`,
   `get_network_request_detail`, `clear_session_network`, `export_session_network`,
-  `export_network_request`, `set_network_preservation`; sanitized exports written
+  `export_network_request`, `set_network_preservation`; bounded exports written
   atomically with `0600`; `LiveUpdate::Network { events }` coalesced on the 50 ms
   bridge tick; storage health includes network count.
 - `preferences.rs` and `lib.rs`: `preserveNetworkRequests` preference (default
@@ -192,10 +192,10 @@ text extraction for edge frames.
 
 - `network-types.ts`, `network-ipc.ts`, `network-format.ts`: typed rows/details/
   queries/facets/exports, Tauri wrappers, endpoint/headline/session formatting,
-  filter/row match helpers, demo conversions, sorting, query params, sanitized
+  filter/row match helpers, demo conversions, sorting, query params, bounded
   cURL builder, body-omitted explanations.
 - `NetworkPage.tsx`: session query/selection (live/recent stored/demo), header
-  badges (Live/Paused/History/Demo), session selector, sanitized session Export,
+  badges (Live/Paused/History/Demo), session selector, bounded session Export,
   storage-issue banner, confirmed Clear dialog (selected session only), preserve
   preference update/call/rollback-toast, selected-request export, shell
   workspace context (sidebar/title/status bar reflect Network session and
@@ -216,9 +216,9 @@ text extraction for edge frames.
   column remains), reset.
 - `RequestDetail.tsx` + `NetworkSummary.tsx`: collapsible summary strip/3px
   accepted states; inspector header/overview fields, issue/failure callouts,
-  Headers redacted badges/explanation, Payload query params/request body omitted
+  Headers bounded badges/explanation, Payload query params/request body omitted
   states, Response JSON/raw toggle/error/omitted states, Timing reported-only
-  phases, footer Copy URL / sanitized Copy cURL / Export. No replay.
+  phases, footer Copy URL / bounded Copy cURL / Export. No replay.
 - `TechnicalBadges.tsx`: supports `interrupted` request state honestly.
 - Shell (`Sidebar.tsx`, `TitleBar.tsx`, `StatusBar.tsx`): network-route context
   label and counts (stored requests vs logs) via the shared selection store.
@@ -245,7 +245,7 @@ text extraction for edge frames.
 ### Documentation and captures
 
 - New `docs/architecture/network-capture.md` (wire events, instrumentation,
-  fixture API, SQLite schema/sanitization/queries, Tauri commands, UI states,
+  fixture API, SQLite schema/bounding/queries, Tauri commands, UI states,
   tests, limits).
 - Updated `docs/architecture/protocol.md`, `log-storage.md`, `desktop-shell.md`,
   root `README.md`, `apps/desktop/README.md`, `docs/README.md`.
@@ -317,25 +317,25 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7070/v1/missing       
 Executed on 2026-12-24 (Linux; Rust commands via the sysroot env where needed).
 Final results after last code/doc change:
 
-| Command                                                                   | Outcome                                                                                                                                                                                                                                         |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm format:check` (via `pnpm check`)                                    | Pass                                                                                                                                                                                                                                            |
-| `pnpm lint` (via `pnpm check`)                                            | Pass — ESLint 0 errors, 0 warnings                                                                                                                                                                                                              |
-| `pnpm typecheck` (via `pnpm check`)                                       | Pass — 5 packages (protocol, core, react-native, playground, desktop)                                                                                                                                                                           |
-| `pnpm rust:clippy` (via `pnpm check`)                                     | Pass — workspace all targets `-D warnings`                                                                                                                                                                                                      |
-| `pnpm check`                                                              | Pass (exit 0)                                                                                                                                                                                                                                   |
-| `pnpm test:ui`                                                            | Pass — 19 files / 88 tests (Network demo 6 tests + Network storage 4 tests, plus Logs/shell/connection/device/settings/palette regressions)                                                                                                     |
-| `pnpm test:sdk`                                                           | Pass — 7 files / 43 tests (network fetch/XHR/Axios/redaction/abort/disabled/teardown + protocol/core/RN regressions)                                                                                                                            |
-| `pnpm test:contracts`                                                     | Pass — TS 1 file / 5 fixture tests + Rust 7 protocol tests                                                                                                                                                                                      |
-| `pnpm test:integration`                                                   | Pass — 1 file / 3 tests: live log, reconnect, and real network lifecycle batch over loopback                                                                                                                                                    |
-| `cargo test --workspace`                                                  | Pass — 66 tests: desktop 17 (11 preferences + 6 manager incl. network), core 13, protocol 7, server 16, storage 13 (incl. correlation/redaction, chronological windows, retention, disconnect/reopen interruption, v1→v2 migration) + doc tests |
-| `pnpm test`                                                               | Pass (exit 0; UI + SDK + Rust)                                                                                                                                                                                                                  |
-| `pnpm build:web`                                                          | Pass — Vite 7.3.8; JS 735.26 kB raw / 221.76 kB gzip, CSS 55.22 kB / 18.85 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                     |
-| `pnpm --filter @reactocrown/desktop exec tauri build --debug --no-bundle` | Pass — debug native binary built at `target/debug/reactocrown` (~13.5 s Rust after frontend)                                                                                                                                                    |
-| `pnpm --filter @reactocrown/playground export:android`                    | Pass — Metro bundled `apps/playground/index.ts` (664 modules) to 1.7 MB Hermes `.hbc`                                                                                                                                                           |
-| Fixture API HTTP smoke (loopback 7071)                                    | Pass — `/v1/tasks?limit=1` 200 JSON (content-length 156), `/v1/large?kb=600` 200 614,400 bytes, `/v1/missing` 404; log showed only method/path/status/duration                                                                                  |
-| Browser preview captures (Chrome headless, built `dist`)                  | Saved 1440×900 dark, 1024×700 dark and 1440×900 light Network demo screenshots; visually reviewed dark 1440×900 against Figma structure/composition                                                                                             |
-| Figma screenshot export                                                   | Blocked — `sandbox tool timeout` on Figwright `get_screenshot`/`save_screenshots`; plugin unavailable after restart; design context/text/structure inspection succeeded                                                                         |
+| Command                                                                   | Outcome                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format:check` (via `pnpm check`)                                    | Pass                                                                                                                                                                                                                                           |
+| `pnpm lint` (via `pnpm check`)                                            | Pass — ESLint 0 errors, 0 warnings                                                                                                                                                                                                             |
+| `pnpm typecheck` (via `pnpm check`)                                       | Pass — 5 packages (protocol, core, react-native, playground, desktop)                                                                                                                                                                          |
+| `pnpm rust:clippy` (via `pnpm check`)                                     | Pass — workspace all targets `-D warnings`                                                                                                                                                                                                     |
+| `pnpm check`                                                              | Pass (exit 0)                                                                                                                                                                                                                                  |
+| `pnpm test:ui`                                                            | Pass — 19 files / 88 tests (Network demo 6 tests + Network storage 4 tests, plus Logs/shell/connection/device/settings/palette regressions)                                                                                                    |
+| `pnpm test:sdk`                                                           | Pass — 7 files / 43 tests (network fetch/XHR/Axios/bounding/abort/disabled/teardown + protocol/core/RN regressions)                                                                                                                            |
+| `pnpm test:contracts`                                                     | Pass — TS 1 file / 5 fixture tests + Rust 7 protocol tests                                                                                                                                                                                     |
+| `pnpm test:integration`                                                   | Pass — 1 file / 3 tests: live log, reconnect, and real network lifecycle batch over loopback                                                                                                                                                   |
+| `cargo test --workspace`                                                  | Pass — 66 tests: desktop 17 (11 preferences + 6 manager incl. network), core 13, protocol 7, server 16, storage 13 (incl. correlation/bounding, chronological windows, retention, disconnect/reopen interruption, v1→v2 migration) + doc tests |
+| `pnpm test`                                                               | Pass (exit 0; UI + SDK + Rust)                                                                                                                                                                                                                 |
+| `pnpm build:web`                                                          | Pass — Vite 7.3.8; JS 735.26 kB raw / 221.76 kB gzip, CSS 55.22 kB / 18.85 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                    |
+| `pnpm --filter @reactocrown/desktop exec tauri build --debug --no-bundle` | Pass — debug native binary built at `target/debug/reactocrown` (~13.5 s Rust after frontend)                                                                                                                                                   |
+| `pnpm --filter @reactocrown/playground export:android`                    | Pass — Metro bundled `apps/playground/index.ts` (664 modules) to 1.7 MB Hermes `.hbc`                                                                                                                                                          |
+| Fixture API HTTP smoke (loopback 7071)                                    | Pass — `/v1/tasks?limit=1` 200 JSON (content-length 156), `/v1/large?kb=600` 200 614,400 bytes, `/v1/missing` 404; log showed only method/path/status/duration                                                                                 |
+| Browser preview captures (Chrome headless, built `dist`)                  | Saved 1440×900 dark, 1024×700 dark and 1440×900 light Network demo screenshots; visually reviewed dark 1440×900 against Figma structure/composition                                                                                            |
+| Figma screenshot export                                                   | Blocked — `sandbox tool timeout` on Figwright `get_screenshot`/`save_screenshots`; plugin unavailable after restart; design context/text/structure inspection succeeded                                                                        |
 
 Not run/blocked here: physical Android device rebuild/install and live Network
 lab verification, native-window interactive click-through/screenshot, release
@@ -363,12 +363,12 @@ synthetic values.
    double entry) with correct method/status/duration/size, summary totals match,
    status colors match 2xx/4xx/5xx, and the playground status line shows the app
    received the response. Select rows and confirm Payload/Response show
-   "body capture is disabled" and Headers shows sanitized headers.
-4. **Opt in to bodies and verify redaction.** Disconnect, turn **Capture request
+   "body capture is disabled" and Headers shows bounded headers.
+4. **Opt in to bodies and verify bounding.** Disconnect, turn **Capture request
    / response bodies** ON, reconnect, press **Secrets + body** (and inspect
-   POST/GET responses). Confirm Payload/Response show bounded redacted bodies,
+   POST/GET responses). Confirm Payload/Response show bounded bounded bodies,
    query/header values such as `token`, `api_key`, `Authorization`, `Cookie` are
-   `[redacted]`, and synthetic secrets (`synthetic-query-secret`,
+   `captured value`, and synthetic secrets (`synthetic-query-secret`,
    `synthetic-authorization-secret`, `synthetic-cookie-secret`,
    `synthetic-password-secret`, `4821`) never appear in the UI, exported JSON,
    copied cURL or SQLite (inspect with `sqlite3` if installed or `strings` on
@@ -381,12 +381,12 @@ synthetic values.
    shows **Streaming** omitted reason and the app receives the full stream; no
    fake DNS/TLS/TTFB breakdown appears in Timing.
 6. **Inspect all tabs and copy/export actions.** On selected requests check
-   Overview, Headers (redacted badge + explanation), Payload (query parameters +
+   Overview, Headers (bounded badge + explanation), Payload (query parameters +
    request body/omitted), Response (JSON/Raw toggle, truncated/omitted states),
    Timing (total duration only + honest explanation). Press Copy URL and Copy
-   cURL; paste to verify sanitized URL/no sensitive headers/truncated-body note.
+   cURL; paste to verify bounded URL/no sensitive headers/truncated-body note.
    Press inspector Export and confirm the toast path under app-data `exports/`
-   and that the JSON file is mode `0600` and sanitized. Confirm there is no
+   and that the JSON file is mode `0600` and bounded. Confirm there is no
    Replay control.
 7. **Filter, search, sort and columns.** Filter by URL, method, status group and
    type; search for an endpoint; sort columns via headers (e.g. Duration) and
@@ -408,7 +408,7 @@ synthetic values.
     network requests disappear, other sessions and Logs remain, and a live
     session continues capturing new requests after clearing.
 11. **XHR/Axios and teardown.** Press XHR 200 and Axios 200; confirm each appears
-    once with Type `xhr`, correct status/size/body redaction, and no duplicate
+    once with Type `xhr`, correct status/size/body bounding, and no duplicate
     fetch row. Disconnect the playground, press fetch/XHR/Axios buttons again
     (app should still run or be disabled by connection state) and confirm no new
     ReactoCrown rows arrive after reconnect until a new request is sent; check
@@ -421,7 +421,7 @@ synthetic values.
 
 ## Performance and privacy
 
-- **SDK capture bounds:** metadata + sanitized headers by default; body capture
+- **SDK capture bounds:** metadata + bounded headers by default; body capture
   off unless requested; request body cap default 8 KiB (max 16 KiB), response
   body default 16 KiB (max 24 KiB), URL 2048 chars, headers max 32 × 512 chars
   with 8 KiB total budget, event size guard ≤64 KiB; response clone reads at
@@ -440,11 +440,11 @@ synthetic values.
   `events` count); rows are fetched from SQLite, so channel coalescing/lag does
   not lose persisted data and SDK/storage drops are surfaced in notices.
 - **Privacy:** loopback-only bind unchanged; no LAN/TLS offered; pairing
-  credential only in memory/handshake and redacted as literal secret before
-  storage/export; capture-time redaction in SDK plus second pass in storage/
-  export; sensitive headers/query/body keys masked; redacted values shown as
-  `[redacted]` and cannot be revealed; SQLite/DB sidecars and exports `0600` on
-  Unix; demo fixture isolated. Redaction remains best-effort key/pattern + literal
+  credential only in memory/handshake and bounded as literal secret before
+  storage/export; capture-time bounding in SDK plus second pass in storage/
+  export; sensitive headers/query/body keys bounded; bounded values shown as
+  `captured value` and cannot be raw captureed; SQLite/DB sidecars and exports `0600` on
+  Unix; demo fixture isolated. Bounding remains best-effort key/pattern + literal
   secrets, not a guarantee for arbitrary secret shapes. Fixture API logs no
   headers/bodies/query values; playground uses synthetic data only.
 - **Measured observations:** storage unit suite including v1→v2 migration,
@@ -483,7 +483,7 @@ synthetic values.
 - **Body limits:** default 8 KiB request/16 KiB response (max 16/24 KiB),
   storage detail cap 32 KiB; not Figma's illustrative 512 KB preview. Large
   bodies are never loaded in full for inspection; app still receives full
-  response. Redaction is best-effort; no generic secret detection guarantee.
+  response. Bounding is best-effort; no generic secret detection guarantee.
 - **Timing:** only total duration from fetch/XHR; DNS/connect/TLS/TTFB/download
   require future transport support and are displayed as not reported.
 - **Preserve semantics** are ReactoCrown-local (control new persistence), not

@@ -1,13 +1,5 @@
 # Navigation inspector (Sprint 09)
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 Status: implemented on Linux with automated SDK/Rust/UI tests, loopback
 integration, web bundle and Android Metro export verification. Figma visual
 acceptance remains blocked (no Figma connection/exports in this environment);
@@ -34,7 +26,7 @@ import { ExpoRouterNavigationBridge } from "@reactocrown/navigation/expo-router"
 // Expo Router (hooks-backed, render once in the root layout):
 const expoExtension = createExpoRouterNavigationExtension({
   name: "playground-expo-router", // optional, unique per client
-  redaction: { fields: ["customerEmail"], secrets: ["synthetic-navigation-secret"] },
+  bounding: { fields: ["customerEmail"], secrets: ["synthetic-navigation-secret"] },
   maxNodes: 80,       // default 100, ceiling 200
   maxParamBytes: 2048 // default 2048, ceiling 8192
 });
@@ -44,7 +36,7 @@ const expoExtension = createExpoRouterNavigationExtension({
 const ref = createNavigationContainerRef();
 const rnExtension = createReactNavigationExtension({
   navigationRef: ref, // or a structural ref exposing isReady/getRootState/addListener("state")
-  redaction: { ... },
+  bounding: { ... },
 });
 <NavigationContainer ref={ref} onReady={() => rnExtension.report()}>
 ```
@@ -73,12 +65,12 @@ the explicit placeholder `(unnamed route)`.
 - Public state is normalized into a pre-order tree of `navigator` and `screen`
   nodes with stable 128-bit hashed IDs (`n_<32 hex>`), parent/depth hierarchy
   (depth cap 16), active-path markers, optional stack/tab indices and optional
-  redacted params. Active route = deepest focused screen. A cap-satisfying tree
+  bounded params. Active route = deepest focused screen. A cap-satisfying tree
   always preserves the active path and current route.
 - IDs are derived deterministically from parent state node and route key/index,
   so unchanged states re-normalize identically. Duplicate identical fingerprints
   are suppressed; a real snapshot change increments `stateRevision`.
-- Params are bounded/redacted with the extension redactor plus default
+- Params are bounded/bounded with the extension serializer plus default
   sensitive keys (including token/password/API tokens/cookies/authorization and
   newly added `apiToken`), configured fields/secrets and the SDK pairing token.
   Containers cap at 32 items, strings at 1024 chars, depth at 8, serialized
@@ -86,7 +78,7 @@ the explicit placeholder `(unnamed route)`.
   explicit marker with `paramsTruncated`. Snapshot size is kept below 56 KiB;
   oversize snapshots strip params and then reject safely instead of sending an
   invalid event.
-- Route names/paths are collapsed single-line printable text and redacted.
+- Route names/paths are collapsed single-line printable text and bounded.
 - `report()`/observations are cached while disconnected and published on
   `start`/`onConnect` (including reconnect/new sessions). Identical states do
   not duplicate events. A new session resets revision/history dedupe so the
@@ -128,7 +120,7 @@ The newest state snapshot replaces the session's route tree (active-path and
 bounded nodes retained, overflow marks `routesTruncated`). History inserts are
 idempotent by `(session_id, event_id)`, ordered newest-first and pruned beyond
 the per-session cap. Names, paths, params and action labels/paths get a second
-redaction pass (sensitive keys, common text secret patterns, literal secrets in
+bounding pass (sensitive keys, common text secret patterns, literal secrets in
 core) plus bounds/truncation markers. Session deletion/retention cascades all
 navigation rows. Unknown sessions fail visibly; sessions stay isolated.
 
@@ -158,7 +150,7 @@ Logs/Network/State/Storage/Queries. It includes:
   stack depth, route selection and lazy load-older paging up to 200 rows;
 - resizable right/bottom detail inspector (`NavigationDetail.tsx`) with
   overview (provider capabilities, current/previous, counts) or selected node
-  metadata (kind, parent, depth, path, indices, copy controls), redacted param
+  metadata (kind, parent, depth, path, indices, copy controls), bounded param
   JSON with copy/truncation notes, route-specific recent transitions and
   provider-accurate notes; no remote navigation controls ever appear.
 

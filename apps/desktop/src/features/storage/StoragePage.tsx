@@ -233,10 +233,9 @@ function KeyRow({
       </td>
       <td className="whitespace-nowrap px-2 py-1.5 align-middle">
         <div className="flex flex-wrap items-center gap-1">
-          {row.masked ? <Badge tone="warning">masked</Badge> : null}
           {row.truncated ? <Badge tone="warning">truncated</Badge> : null}
           {row.type === "unsupported" ? <Badge tone="error">unsupported</Badge> : null}
-          {!row.masked && !row.truncated && row.type !== "unsupported" ? (
+          {!row.truncated && row.type !== "unsupported" ? (
             <span className="font-mono text-[9px] text-muted">—</span>
           ) : null}
         </div>
@@ -607,7 +606,7 @@ export function StoragePage() {
         variant: "info",
       });
     } catch (error) {
-      const message = describeError(error, "The sanitized storage export could not be written.");
+      const message = describeError(error, "The storage export could not be written.");
       setPageError(message);
       pushToast({ title: "Storage export failed", description: message, variant: "error" });
     } finally {

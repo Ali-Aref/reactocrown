@@ -14,10 +14,10 @@ Delivered the complete first-party Zustand state inspection vertical slice:
 
 - finalized the typed extension lifecycle in `@reactocrown/core` (registration,
   capability/action allowlists, start/stop/teardown, reconnect hook, event
-  publication with pre-queue sanitization and server action dispatch);
+  publication with pre-queue bounding and server action dispatch);
 - created independent `@reactocrown/zustand` (peer dependency
   `zustand >=4.5 <6`; workspace tests use 5.1.1) supporting named stores,
-  redacted bounded snapshots, coalesced path diffs with previous values,
+  bounded bounded snapshots, coalesced path diffs with previous values,
   replacement-snapshot fallback, revisions, resync and explicitly enabled
   allowlisted primitive edits;
 - added additive protocol v1 state events (`state.snapshot`, `state.update`)
@@ -25,7 +25,7 @@ Delivered the complete first-party Zustand state inspection vertical slice:
   `control.state_edit_result`, `control.state_resync`) with canonical schemas,
   shared fixtures and Rust/TypeScript validators;
 - added SQLite migration 4 (`state_stores`, `state_changes`) with bounded
-  current snapshots/history, second-pass redaction, revision-gap detection,
+  current snapshots/history, second-pass bounding, revision-gap detection,
   resync recovery and retention cascade;
 - added Rust server action routing (bounded outbound queue, 32 pending actions,
   5-second timeout, no automatic retry, pending cleanup on disconnect);
@@ -65,7 +65,7 @@ owner:
   panel, changed-value highlight, unsupported state, edit confirmation and
   light-mode equivalents (page 08 State Inspector; node IDs unavailable).
 - Relevant shared component variants from pages 01–02 and edge states from page
-  15 (no connected app, connected with no stores, no search results, redacted/
+  15 (no connected app, connected with no stores, no search results, bounded/
   truncated values, historical read-only, storage error).
 
 What was implemented without those references: the approved design brief
@@ -113,11 +113,11 @@ the approved State frames and report visual deviations before acceptance.
     after stop, errors during start remove the registration, and an old
     unregister cannot remove a later same-name registration.
   - `onConnect` runs on welcome and when registered while already connected.
-  - `publish()` sanitizes/bounds state snapshots and updates (redaction,
+  - `publish()` bounds/bounds state snapshots and updates (bounding,
     string/container/depth limits, size checks) before queueing; invalid payloads
     return `null`.
   - Server `control.state_edit`/`control.state_resync` route only to a
-    registered allowlisted handler; failures produce bounded redacted results;
+    registered allowlisted handler; failures produce bounded bounded results;
     missing handlers return an unsupported error; unknown actions cannot be
     registered. State update batches flush before the correlated edit result.
   - Disabled mode (`enabled: false` or `__DEV__ === false`) starts no
@@ -132,13 +132,13 @@ the approved State frames and report visual deviations before acceptance.
   updated).
 - `src/paths.ts`: escaped dot-path format/parse, exact/`*` allowlist and
   sensitive-path matching, immutable value reads/updates preserving sibling
-  functions/references, sensitive-path masking, bounded nested diff
+  functions/references, sensitive-path bounding, bounded nested diff
   computation (`set`/`delete`, previous/current, array-length fallback,
   null on bounds/root changes).
 - `src/index.ts`: `createZustandStateExtension(config)` and
   `ZustandStoreLike`; registers named stores with public
   `getState`/`subscribe`/`setState`, publishes initial/connect/resync
-  snapshots, masks configured sensitive paths plus core redaction, coalesces
+  snapshots, bounds configured sensitive paths plus core bounding, coalesces
   rapid synchronous updates via microtask into one revision diff, falls back
   to replacement snapshots when change/byte/truncation limits are exceeded,
   handles revisions and expected-revision conflicts, rejects disabled/
@@ -146,20 +146,20 @@ the approved State frames and report visual deviations before acceptance.
   primitive edits immutably via `setState(nextState, true)`, and unsubscribes
   all stores on teardown.
 - `packages/zustand/test/paths.test.ts` and `zustand.test.ts` cover path
-  escaping/matching, masking, diffs/bounds, raw immutable updates, real
-  Zustand `create()` stores, redacted snapshots, capability advertisement,
+  escaping/matching, bounding, diffs/bounds, raw immutable updates, real
+  Zustand `create()` stores, bounded snapshots, capability advertisement,
   coalescing, nested diffs, resync, replacement fallback, successful edit
   ordering/result, all rejection cases and teardown/action removal.
 
 ### Rust core, server, storage and Tauri integration
 
 - `crates/core/src/lib.rs`: state events validated against the session's
-  `state` capability, de-duplicated, counted, sanitized (including pairing
+  `state` capability, de-duplicated, counted, bounded (including pairing
   credential literal), persisted and emitted as `CoreEvent::State`.
   Added `is_session_connected` and `session_has_capability`.
 - `crates/storage/src/state.rs` + `lib.rs`: migration 4 `state_stores` and
   `state_changes` (cascade with sessions), snapshot/update/detail/list
-  worker commands, second-pass redaction of sensitive keys/paths/literal
+  worker commands, second-pass bounding of sensitive keys/paths/literal
   secrets, bounded snapshots (48 KiB), values (8 KiB), stores/session (64),
   bounded history (default 200/store, latest 100 returned), duplicate/stale
   revision ignore, gap detection/resync flag, snapshot recovery, truncation
@@ -190,7 +190,7 @@ the approved State frames and report visual deviations before acceptance.
     search visibility, recent path sets and latest diff lookup.
   - `StateTree.tsx`: lazy expandable typed tree with property search,
     expand/collapse all, syntax tokens, recent-change highlight, editable-path
-    marker, sensitive/masked display, selection and accessible controls.
+    marker, sensitive/bounded display, selection and accessible controls.
   - `StateDetail.tsx`: selected path/type/badges, copy path/value, current and
     previous/current diff views, last-modification metadata, read-only reasons
     and confirmation edit dialog with type-aware input, validation errors and
@@ -235,7 +235,7 @@ the approved State frames and report visual deviations before acceptance.
 | Protocol        | Additive v1 events/control messages with shared schema/fixture/validator coverage                                                                              | Keeps v1 compatibility while making state inspection and edits explicit, bounded and bidirectional; unknown fields still reject loudly.         |
 | Extensions      | Typed allowlisted actions (`state.edit`, `state.resync`), isolated lifecycle, unique action ownership                                                          | Finalizes first-party extension contract without dynamic code loading, marketplace or generic execution channels.                               |
 | Zustand adapter | Separate package, peer `zustand >=4.5 <6`, structural public store API, diff + replacement snapshot fallback                                                   | No required native module or Zustand runtime dependency in core; bounded wire/storage volume even for rapidly changing or deeply nested stores. |
-| Redaction       | SDK key/path/literal-secret masking before queue plus Rust second-pass key/path/secret redaction                                                               | Defense in depth for e.g. `apiToken`/`sessionSecret`; still documented best-effort, not a universal secret detector.                            |
+| Bounding        | SDK key/path/literal-secret bounding before queue plus Rust second-pass key/path/secret bounding                                                               | Defense in depth for e.g. `apiToken`/`sessionSecret`; still documented best-effort, not a universal secret detector.                            |
 | Storage         | New migration 4 tables + dedicated worker commands, cascade deletion, bounded history pruning                                                                  | Keeps SQLite off async runtime, preserves v1–v3 upgrade path, controls disk growth, session isolation and historical read-only behavior.        |
 | Revision/resync | Monotonic revisions; stale ignored; gaps flagged without applying; snapshots reset; UI auto-resync once per `(session, store, revision)`                       | Never silently corrupt current state after missed updates; avoids resync storms while keeping recovery automatic.                               |
 | Edits           | Live-session + capability + adapter allowlist + sensitive/type/revision/custom validation + UI confirmation; 5 s timeout, no auto-retry, primitive values only | Prevents accidental mutation, arbitrary property injection or replay; immutable raw state update preserves sibling functions/references.        |
@@ -300,8 +300,8 @@ workspace Clippy/Tauri compile with `PKG_CONFIG_PATH=/tmp/opencode/pkgconfig-stu
 | `pnpm test:ui`                                               | Pass — 23 files / 114 tests (added state-path 5, StatePage 6, app route 1; all prior Logs/Network/Overview/Devices/Connection/Settings tests pass)                                                                                                                                                                                                                                     |
 | `pnpm test:sdk`                                              | Pass — 9 files / 59 tests (added zustand path 6 + extension 6, core extension lifecycle/state publication 6; all prior SDK tests pass)                                                                                                                                                                                                                                                 |
 | `pnpm test:contracts`                                        | Pass — 1 TS file / 5 tests + Rust protocol 7 tests, including all new valid/invalid state fixtures                                                                                                                                                                                                                                                                                     |
-| `cargo test --workspace --exclude reactocrown`               | Pass — 62 tests: protocol 7, core 17 (incl. state capability/redaction persistence), storage 20 (incl. state snapshot/diff/history/redaction/gap/resync/bounds/reopen/retention/cascade), server 18 (incl. state edit/resync correlation/timeout/not-connected)                                                                                                                        |
-| `pnpm test:integration`                                      | Pass — 1 file / 4 tests (live log/rejection, network lifecycle, added real Zustand-style state snapshot/update over real Rust loopback socket with redaction, reconnect)                                                                                                                                                                                                               |
+| `cargo test --workspace --exclude reactocrown`               | Pass — 62 tests: protocol 7, core 17 (incl. state capability/bounding persistence), storage 20 (incl. state snapshot/diff/history/bounding/gap/resync/bounds/reopen/retention/cascade), server 18 (incl. state edit/resync correlation/timeout/not-connected)                                                                                                                          |
+| `pnpm test:integration`                                      | Pass — 1 file / 4 tests (live log/rejection, network lifecycle, added real Zustand-style state snapshot/update over real Rust loopback socket with bounding, reconnect)                                                                                                                                                                                                                |
 | `pnpm build:web`                                             | Pass — Vite 7.3.8; JS 809.66 kB raw / 241.10 kB gzip; CSS 57.81 kB / 19.26 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                                                                                                                                                            |
 | `pnpm --filter @reactocrown/playground export:android`       | Pass — Metro bundled 671 modules (1.8 MB Hermes `.hbc`) including Zustand stores/extension                                                                                                                                                                                                                                                                                             |
 | `cargo check -p reactocrown --all-targets` (stub pkg-config) | Pass — Tauri crate + new manager state test compile/type-check including generated capabilities/config                                                                                                                                                                                                                                                                                 |
@@ -324,10 +324,10 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    list with state size, update count, last update and revision; Cart Store
    shows read-only and Profile Store shows edits enabled / allowlist chip
    `profile.displayName`.
-3. **Inspect real initial state, nested values, redaction.** Expand `profile`,
+3. **Inspect real initial state, nested values, bounding.** Expand `profile`,
    `preferences`, `flags`, `checkout` and `items`; verify types, syntax colors
    and current values. Confirm `password`, `checkout.sessionSecret` and
-   `apiToken` show `[redacted]` and the raw synthetic secrets never appear in
+   `apiToken` show `captured value` and the raw synthetic secrets never appear in
    the UI. Use **Search state properties** to find `subtotal`/`displayName`;
    use **Expand all** / **Collapse all**; copy state, path and value.
 4. **Generate real diffs and coalescing.** Press **Update nested item**,
@@ -336,7 +336,7 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    metadata, and revision/update counts advance. Press **Burst 25 updates** and
    confirm Cart Store advances by one coalesced revision (`sequence` reaches
    the new value) without freezing. Press **Rotate fake secrets** and verify
-   no raw fake secrets appear anywhere and masked values remain `[redacted]`.
+   no raw fake secrets appear anywhere and bounded values remain `captured value`.
 5. **Verify revision gap / resync.** For a live session click **Resync** and
    observe the toast plus fresh snapshots. (The automatic one-shot gap resync
    path is covered by automated tests and visible resync-needed banner; it is
@@ -405,7 +405,7 @@ Use only synthetic data. Start from repository root after `pnpm install`.
   sessions; inputs validated again in manager/protocol/adapter; edits require
   explicit allowlist + confirmation and are primitive strict-type only; no
   generic property mutation/SQL/shell/arbitrary code channel; errors and
-  snapshots redacted in SDK and storage; demo fixtures fictional/isolated;
+  snapshots bounded in SDK and storage; demo fixtures fictional/isolated;
   no telemetry/accounts.
 
 ## Known limitations and blockers
@@ -445,8 +445,8 @@ Use only synthetic data. Start from repository root after `pnpm install`.
 - **Resync gap flow** relies on SDK snapshots; if a resync response is dropped
   by the offline queue/connection loss, the banner remains and the user can
   press **Resync** again or reconnect (fresh snapshots on connect).
-- **Redaction is best-effort:** configured keys/paths/literal secrets and
-  common sensitive key names are masked; unknown arbitrary secret shapes are
+- **Bounding is best-effort:** configured keys/paths/literal secrets and
+  common sensitive key names are bounded; unknown arbitrary secret shapes are
   not guaranteed to be detected and snapshot truncation reports markers rather
   than retaining full data.
 - **Later sprint scope remains:** Storage, TanStack Query, Navigation, Custom

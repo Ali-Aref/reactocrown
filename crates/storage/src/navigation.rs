@@ -1,9 +1,8 @@
 //! Captured navigation integration metadata, bounded route snapshots and
 //! navigation-specific history.
 //!
-//! The SDK redacts and bounds route names, paths and params before
-//! transmission; this module applies a second redaction pass, enforces storage
-//! caps and keeps every lookup scoped to one session.
+//! The SDK bounds route names, paths and params before transmission; this
+//! module enforces storage caps and keeps every lookup scoped to one session.
 
 use reactocrown_protocol::{
     MAX_NAVIGATION_DEPTH, MAX_NAVIGATION_LABEL_CHARS, MAX_NAVIGATION_NAME_CHARS,
@@ -14,7 +13,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{truncate_chars, StorageConfig, StorageError};
 
 pub const DEFAULT_MAX_NAVIGATION_ROUTES: usize = 200;
@@ -210,14 +208,8 @@ fn is_valid_action_kind(value: &str) -> bool {
     matches!(value, "initial" | "route_change" | "back")
 }
 
-fn clean_text(
-    value: &str,
-    secrets: &[&str],
-    max_chars: usize,
-    reveal_sensitive_values: bool,
-) -> String {
-    let redacted = redact_text_for_mode(value, secrets, &[], reveal_sensitive_values);
-    let cleaned: String = redacted
+fn clean_text(value: &str, max_chars: usize) -> String {
+    let cleaned: String = value
         .chars()
         .map(|ch| {
             let code = ch as u32;
@@ -232,42 +224,25 @@ fn clean_text(
     truncate_chars(&collapsed, max_chars).0
 }
 
-fn redact_query_strings(
-    value: &mut JsonValue,
-    secrets: &[&str],
-    max_chars: usize,
-    reveal_sensitive_values: bool,
-) {
+fn bound_query_strings(value: &mut JsonValue, max_chars: usize) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
-            let (bounded, _) = truncate_chars(&cleaned, max_chars);
+            let (bounded, _) = truncate_chars(text, max_chars);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             for item in items {
-                redact_query_strings(item, secrets, max_chars, reveal_sensitive_values);
+                bound_query_strings(item, max_chars);
             }
         }
         JsonValue::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                let safe_key = truncate_chars(
-                    &redact_text_for_mode(&key, secrets, &[], reveal_sensitive_values),
-                    128,
-                )
-                .0;
-                if !reveal_sensitive_values && is_sensitive_key(&key) {
-                    if safe_key != key {
-                        map.remove(&key);
-                    }
-                    map.insert(safe_key, JsonValue::String(REDACTED.to_string()));
-                    continue;
-                }
+                let safe_key = truncate_chars(&key, 128).0;
                 let Some(mut entry) = map.remove(&key) else {
                     continue;
                 };
-                redact_query_strings(&mut entry, secrets, max_chars, reveal_sensitive_values);
+                bound_query_strings(&mut entry, max_chars);
                 map.entry(safe_key).or_insert(entry);
             }
         }
@@ -332,21 +307,8 @@ fn contains_oversized_strings(value: &JsonValue, max_chars: usize) -> bool {
     }
 }
 
-fn sanitize_params(
-    value: &mut JsonValue,
-    secrets: &[&str],
-    max_bytes: usize,
-    reveal_sensitive_values: bool,
-) -> bool {
-    if !reveal_sensitive_values {
-        redact_json_value(value);
-    }
-    redact_query_strings(
-        value,
-        secrets,
-        MAX_NAVIGATION_PARAM_STRING_CHARS,
-        reveal_sensitive_values,
-    );
+fn sanitize_params(value: &mut JsonValue, max_bytes: usize) -> bool {
+    bound_query_strings(value, MAX_NAVIGATION_PARAM_STRING_CHARS);
     let mut truncated = trim_container(value, MAX_NAVIGATION_PARAM_ITEMS);
     truncated |= contains_oversized_strings(value, MAX_NAVIGATION_PARAM_STRING_CHARS);
     let size = serde_json::to_vec(value)
@@ -362,14 +324,11 @@ fn sanitize_params(
     }
 }
 
-/// Applies a second redaction and bounds pass to a captured navigation event
-/// before persistence.
+/// Applies a bounds pass to a captured navigation event before persistence.
 pub fn sanitize_captured_navigation_event(
     event: &mut CapturedNavigationEvent,
     config: &StorageConfig,
-    secrets: &[&str],
 ) {
-    let reveal = config.reveal_sensitive_values;
     match event {
         CapturedNavigationEvent::Integration(integration) => {
             if !is_valid_provider(&integration.provider) {
@@ -383,7 +342,7 @@ pub fn sanitize_captured_navigation_event(
                 if !is_valid_node_kind(&node.kind) {
                     node.kind = "screen".to_string();
                 }
-                let name = clean_text(&node.name, secrets, MAX_NAVIGATION_NAME_CHARS, reveal);
+                let name = clean_text(&node.name, MAX_NAVIGATION_NAME_CHARS);
                 node.name = if name.is_empty() {
                     "Unnamed route".to_string()
                 } else {
@@ -401,7 +360,7 @@ pub fn sanitize_captured_navigation_event(
                     None
                 };
                 if let Some(path) = &mut node.path {
-                    let cleaned = clean_text(path, secrets, MAX_NAVIGATION_PATH_CHARS, reveal);
+                    let cleaned = clean_text(path, MAX_NAVIGATION_PATH_CHARS);
                     if cleaned.is_empty() {
                         node.path = None;
                     } else {
@@ -409,8 +368,7 @@ pub fn sanitize_captured_navigation_event(
                     }
                 }
                 if let Some(params) = &mut node.params {
-                    let truncated =
-                        sanitize_params(params, secrets, config.max_navigation_param_bytes, reveal);
+                    let truncated = sanitize_params(params, config.max_navigation_param_bytes);
                     node.params_truncated |= truncated;
                 }
                 if let Some(stack_index) = node.stack_index {
@@ -421,7 +379,7 @@ pub fn sanitize_captured_navigation_event(
                 }
             }
             if !state.current_route_id.is_empty() {
-                state.current_route_id = clean_text(&state.current_route_id, secrets, 64, reveal);
+                state.current_route_id = clean_text(&state.current_route_id, 64);
             }
             if let Some(previous) = &state.previous_route_id {
                 if previous.is_empty() {
@@ -438,7 +396,7 @@ pub fn sanitize_captured_navigation_event(
                 };
             }
             if let Some(from_label) = &action.from_label {
-                let cleaned = clean_text(from_label, secrets, MAX_NAVIGATION_LABEL_CHARS, reveal);
+                let cleaned = clean_text(from_label, MAX_NAVIGATION_LABEL_CHARS);
                 action.from_label = if cleaned.is_empty() {
                     Some("Unknown route".to_string())
                 } else {
@@ -446,26 +404,21 @@ pub fn sanitize_captured_navigation_event(
                 };
             }
             if let Some(from_path) = &action.from_path {
-                let cleaned = clean_text(from_path, secrets, MAX_NAVIGATION_PATH_CHARS, reveal);
+                let cleaned = clean_text(from_path, MAX_NAVIGATION_PATH_CHARS);
                 action.from_path = if cleaned.is_empty() {
                     None
                 } else {
                     Some(cleaned)
                 };
             }
-            let to_label = clean_text(
-                &action.to_label,
-                secrets,
-                MAX_NAVIGATION_LABEL_CHARS,
-                reveal,
-            );
+            let to_label = clean_text(&action.to_label, MAX_NAVIGATION_LABEL_CHARS);
             action.to_label = if to_label.is_empty() {
                 "Unnamed route".to_string()
             } else {
                 to_label
             };
             if let Some(to_path) = &action.to_path {
-                let cleaned = clean_text(to_path, secrets, MAX_NAVIGATION_PATH_CHARS, reveal);
+                let cleaned = clean_text(to_path, MAX_NAVIGATION_PATH_CHARS);
                 action.to_path = if cleaned.is_empty() {
                     None
                 } else {

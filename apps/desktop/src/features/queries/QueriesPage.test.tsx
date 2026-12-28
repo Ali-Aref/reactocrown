@@ -188,7 +188,7 @@ function makeQueries(): QuerySummary[] {
     makeQuery(),
     makeQuery({
       queryId: "q_profile",
-      queryKey: ["profile", { token: "[redacted]" }],
+      queryKey: ["profile", { token: "demo-query-token-4c1d" }],
       stale: true,
       invalidated: true,
       active: true,
@@ -275,7 +275,7 @@ function makeQueryDetail(overrides: Partial<QueryDetailRecord> = {}): QueryDetai
     hasError: false,
     data: {
       tasks: [{ id: "demo-1", title: "Synthetic task" }],
-      password: "[redacted]",
+      password: "demo-password-2026",
       total: 1,
     },
     dataTruncated: false,
@@ -307,7 +307,7 @@ function makeMutationDetail(overrides: Partial<MutationDetailRecord> = {}): Muta
     hasVariables: true,
     hasData: true,
     hasError: false,
-    variables: { title: "Synthetic created task", password: "[redacted]" },
+    variables: { title: "Synthetic created task", password: "demo-password-2026" },
     variablesTruncated: false,
     variablesBytes: 52,
     data: { id: "demo-2", title: "Synthetic created task" },

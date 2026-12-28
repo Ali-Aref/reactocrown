@@ -45,10 +45,6 @@ describe("preferences schema", () => {
       maxImportMb: 64,
       sdkMaxQueueEvents: 20_000,
       allowNetworkBodyCapture: true,
-      revealSensitiveValues: true,
-      redactionFields: [],
-      redactionHeaders: [],
-      redactionQueryParams: [],
       excludedEndpoints: [],
       shortcutsEnabled: true,
       shortcutPalette: "k",
@@ -64,9 +60,9 @@ describe("preferences schema", () => {
     expect(normalizePreferences("dark")).toEqual(DEFAULT_PREFERENCES);
     expect(normalizePreferences([1, 2])).toEqual(DEFAULT_PREFERENCES);
     const fallback = normalizePreferences(null);
-    fallback.redactionFields.push("mutated");
-    expect(DEFAULT_PREFERENCES.redactionFields).toEqual([]);
-    expect(normalizePreferences(null).redactionFields).toEqual([]);
+    fallback.excludedEndpoints.push("mutated");
+    expect(DEFAULT_PREFERENCES.excludedEndpoints).toEqual([]);
+    expect(normalizePreferences(null).excludedEndpoints).toEqual([]);
   });
 
   it("normalizes invalid enum and boolean values", () => {
@@ -126,23 +122,20 @@ describe("preferences schema", () => {
     expect(migrated.port).toBe(9150);
     expect(migrated.autoStartServer).toBe(true);
     expect(migrated.maxSessions).toBe(200);
-    expect(migrated.revealSensitiveValues).toBe(true);
     expect(migrated.pairingTtlMinutes).toBe(480);
   });
 
-  it("migrates schema v2 preferences to reveal sensitive values by default", () => {
+  it("migrates schema v2 preferences and drops unknown legacy keys", () => {
     const migrated = normalizePreferences({
       schemaVersion: 2,
       theme: "light",
       allowNetworkBodyCapture: false,
+      legacyUnknownRule: ["ignored"],
     });
     expect(migrated.schemaVersion).toBe(4);
     expect(migrated.theme).toBe("light");
     expect(migrated.allowNetworkBodyCapture).toBe(false);
-    expect(migrated.revealSensitiveValues).toBe(true);
-
-    const explicit = normalizePreferences({ schemaVersion: 4, revealSensitiveValues: false });
-    expect(explicit.revealSensitiveValues).toBe(false);
+    expect(migrated).not.toHaveProperty("legacyUnknownRule");
   });
 
   it("migrates the legacy 30-minute pairing default to 8 hours", () => {
@@ -171,9 +164,6 @@ describe("preferences schema", () => {
       maxPayloadKb: 999,
       maxImportMb: 999,
       sdkMaxQueueEvents: 1,
-      redactionFields: [" customerEmail ", "customerEmail", "", "bad\nfield"],
-      redactionHeaders: ["x-tenant-secret"],
-      redactionQueryParams: ["shareToken", "shareToken"],
       excludedEndpoints: [" /v1/health ", "/v1/health"],
       shortcutPalette: "p",
       shortcutSidebar: "z",
@@ -194,9 +184,6 @@ describe("preferences schema", () => {
     expect(normalized.maxPayloadKb).toBe(64);
     expect(normalized.maxImportMb).toBe(256);
     expect(normalized.sdkMaxQueueEvents).toBe(10);
-    expect(normalized.redactionFields).toEqual(["customerEmail"]);
-    expect(normalized.redactionHeaders).toEqual(["x-tenant-secret"]);
-    expect(normalized.redactionQueryParams).toEqual(["shareToken"]);
     expect(normalized.excludedEndpoints).toEqual(["/v1/health"]);
     expect(normalized.shortcutPalette).toBe("p");
     expect(normalized.shortcutSidebar).toBe("b");

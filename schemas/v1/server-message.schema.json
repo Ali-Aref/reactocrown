@@ -364,9 +364,6 @@
                 "maxMessageChars",
                 "maxQueueEvents",
                 "maxPayloadBytes",
-                "redactionFields",
-                "redactionHeaders",
-                "redactionQueryParams",
                 "excludedEndpoints",
                 "allowNetworkBodies"
               ],
@@ -386,22 +383,10 @@
                   "minimum": 1024,
                   "maximum": 65536
                 },
-                "redactionFields": {
-                  "$ref": "#/$defs/capturePolicyList"
-                },
-                "redactionHeaders": {
-                  "$ref": "#/$defs/capturePolicyList"
-                },
-                "redactionQueryParams": {
-                  "$ref": "#/$defs/capturePolicyList"
-                },
                 "excludedEndpoints": {
                   "$ref": "#/$defs/captureEndpointList"
                 },
                 "allowNetworkBodies": {
-                  "type": "boolean"
-                },
-                "revealSensitiveValues": {
                   "type": "boolean"
                 }
               }

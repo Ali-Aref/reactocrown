@@ -5,7 +5,7 @@
 //! and validation; the Tauri crate adapts this core to desktop IPC. Keeping the
 //! core free of Tauri makes it testable without a desktop window.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -17,7 +17,6 @@ use reactocrown_protocol::{
     MAX_CONNECTIONS,
 };
 use reactocrown_storage::{
-    redact_json_value_literals, redact_json_value_with, redact_text_for_mode, redact_text_literals,
     sanitize_captured_command_registry, sanitize_captured_log, sanitize_captured_navigation_event,
     sanitize_captured_network_cancel, sanitize_captured_network_complete,
     sanitize_captured_network_failure, sanitize_captured_network_start,
@@ -78,7 +77,7 @@ impl fmt::Display for PairingInfo {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "PairingInfo {{ token: [redacted], expires_at_ms: {} }}",
+            "PairingInfo {{ expires_at_ms: {} }}",
             self.expires_at_ms
         )
     }
@@ -233,20 +232,7 @@ struct State {
     revoked_identities: HashSet<String>,
 }
 
-/// Desktop privacy/capture rules applied in the engine before anything reaches
-/// SQLite. When `reveal_sensitive_values` is true, built-in and desktop
-/// redaction rules are skipped for new captures; pairing-credential masking,
-/// bounds and endpoint exclusions still apply.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RedactionPolicy {
-    pub fields: Vec<String>,
-    pub headers: Vec<String>,
-    pub query_params: Vec<String>,
-    pub excluded_endpoints: Vec<String>,
-    pub reveal_sensitive_values: bool,
-}
-
-fn normalize_redaction_list(values: Vec<String>, max_chars: usize) -> Vec<String> {
+fn normalize_endpoint_list(values: Vec<String>, max_chars: usize) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     for raw in values {
         let cleaned = raw.trim();
@@ -271,7 +257,7 @@ pub struct Core {
     events: broadcast::Sender<CoreEvent>,
     storage: Option<Storage>,
     network_preservation: AtomicBool,
-    redaction_policy: Mutex<RedactionPolicy>,
+    excluded_endpoints: Mutex<Vec<String>>,
     capture_policy: Mutex<CapturePolicyPayload>,
     storage_config: Mutex<StorageConfig>,
 }
@@ -374,7 +360,7 @@ impl Core {
             events,
             storage,
             network_preservation: AtomicBool::new(true),
-            redaction_policy: Mutex::new(RedactionPolicy::default()),
+            excluded_endpoints: Mutex::new(Vec::new()),
             capture_policy: Mutex::new(CapturePolicyPayload::default()),
             storage_config: Mutex::new(StorageConfig::default()),
         }
@@ -393,23 +379,17 @@ impl Core {
             .unwrap_or_default()
     }
 
-    pub fn set_redaction_policy(&self, policy: RedactionPolicy) {
-        let normalized = RedactionPolicy {
-            fields: normalize_redaction_list(policy.fields, 64),
-            headers: normalize_redaction_list(policy.headers, 64),
-            query_params: normalize_redaction_list(policy.query_params, 64),
-            excluded_endpoints: normalize_redaction_list(policy.excluded_endpoints, 256),
-            reveal_sensitive_values: policy.reveal_sensitive_values,
-        };
-        if let Ok(mut current) = self.redaction_policy.lock() {
+    pub fn set_excluded_endpoints(&self, endpoints: Vec<String>) {
+        let normalized = normalize_endpoint_list(endpoints, 256);
+        if let Ok(mut current) = self.excluded_endpoints.lock() {
             *current = normalized;
         }
     }
 
-    pub fn redaction_policy(&self) -> RedactionPolicy {
-        self.redaction_policy
+    pub fn excluded_endpoints(&self) -> Vec<String> {
+        self.excluded_endpoints
             .lock()
-            .map(|policy| policy.clone())
+            .map(|endpoints| endpoints.clone())
             .unwrap_or_default()
     }
 
@@ -857,10 +837,6 @@ impl Core {
                 return;
             }
         }
-        let pairing_token = self.pairing_info().token;
-        let redaction_policy = self.redaction_policy();
-        let mut storage_config = self.storage_config();
-        storage_config.reveal_sensitive_values = redaction_policy.reveal_sensitive_values;
         let mut record = CommandExecutionRecord {
             session_id: input.session_id,
             request_id: input.request_id,
@@ -875,7 +851,7 @@ impl Core {
             started_at_ms: input.started_at_ms,
             executed_at_ms: input.executed_at_ms,
         };
-        sanitize_command_execution(&mut record, &storage_config, &[pairing_token.as_str()]);
+        sanitize_command_execution(&mut record);
         if let Some(storage) = &self.storage {
             storage.insert_command_executions(vec![record]);
         }
@@ -906,9 +882,8 @@ impl Core {
     ) -> Result<BatchOutcome, CoreError> {
         let now = now_ms();
         let preserve_network = self.network_preservation_enabled();
-        let redaction_policy = self.redaction_policy();
-        let mut storage_config = self.storage_config();
-        storage_config.reveal_sensitive_values = redaction_policy.reveal_sensitive_values;
+        let excluded_endpoints = self.excluded_endpoints();
+        let storage_config = self.storage_config();
         let mut state = self.inner.lock().expect("core state lock");
         let device_index = state
             .devices
@@ -917,7 +892,6 @@ impl Core {
                 device.session_id == session_id && device.status == DeviceStatus::Connected
             })
             .ok_or(CoreError::UnknownSession)?;
-        let pairing_token = state.pairing.token.clone();
 
         let mut accepted = 0usize;
         let mut rejected = 0usize;
@@ -963,18 +937,9 @@ impl Core {
                         now,
                         payload,
                         &storage_config,
-                        &pairing_token,
                     );
-                    captured_logs.push(apply_redaction_policy_to_log(
-                        captured,
-                        &redaction_policy,
-                        &pairing_token,
-                    ));
-                    previews.push(apply_redaction_policy_to_preview(
-                        preview,
-                        &redaction_policy,
-                        &pairing_token,
-                    ));
+                    captured_logs.push(captured);
+                    previews.push(preview);
                 }
                 Event::DeviceInfo { payload, .. } => {
                     accepted += 1;
@@ -1011,8 +976,7 @@ impl Core {
                         rejected += 1;
                         continue;
                     }
-                    if matches_excluded_endpoint(&payload.url, &redaction_policy.excluded_endpoints)
-                    {
+                    if matches_excluded_endpoint(&payload.url, &excluded_endpoints) {
                         mark_excluded_request(
                             state
                                 .sessions
@@ -1041,16 +1005,7 @@ impl Core {
                         request_body_omitted: payload.request_body_omitted,
                         request_size_bytes: payload.request_size_bytes,
                     };
-                    sanitize_captured_network_start(
-                        &mut captured,
-                        &storage_config,
-                        &[&pairing_token],
-                    );
-                    apply_redaction_policy_to_network_start(
-                        &mut captured,
-                        &redaction_policy,
-                        &pairing_token,
-                    );
+                    sanitize_captured_network_start(&mut captured);
                     captured_network.push(CapturedNetworkEvent::Start(captured));
                 }
                 Event::NetworkComplete {
@@ -1090,16 +1045,7 @@ impl Core {
                         response_size_bytes: payload.response_size_bytes,
                         timing: payload.timing,
                     };
-                    sanitize_captured_network_complete(
-                        &mut captured,
-                        &storage_config,
-                        &[&pairing_token],
-                    );
-                    apply_redaction_policy_to_network_complete(
-                        &mut captured,
-                        &redaction_policy,
-                        &pairing_token,
-                    );
+                    sanitize_captured_network_complete(&mut captured);
                     captured_network.push(CapturedNetworkEvent::Complete(captured));
                 }
                 Event::NetworkFailure {
@@ -1133,16 +1079,7 @@ impl Core {
                         error_message: payload.error_message,
                         timed_out: payload.timed_out.unwrap_or(false),
                     };
-                    sanitize_captured_network_failure(
-                        &mut captured,
-                        &storage_config,
-                        &[&pairing_token],
-                    );
-                    captured.error_message = redact_policy_text(
-                        &captured.error_message,
-                        &[&pairing_token],
-                        &redaction_policy,
-                    );
+                    sanitize_captured_network_failure(&mut captured);
                     captured_network.push(CapturedNetworkEvent::Failure(captured));
                 }
                 Event::NetworkCancel {
@@ -1175,18 +1112,7 @@ impl Core {
                         duration_ms: payload.duration_ms,
                         reason: payload.reason,
                     };
-                    sanitize_captured_network_cancel(
-                        &mut captured,
-                        &storage_config,
-                        &[&pairing_token],
-                    );
-                    if let Some(reason) = &captured.reason {
-                        captured.reason = Some(redact_policy_text(
-                            reason,
-                            &[&pairing_token],
-                            &redaction_policy,
-                        ));
-                    }
+                    sanitize_captured_network_cancel(&mut captured);
                     captured_network.push(CapturedNetworkEvent::Cancel(captured));
                 }
                 Event::StateSnapshot {
@@ -1220,7 +1146,7 @@ impl Core {
                     };
                     let config = &storage_config;
                     let mut event = CapturedStateEvent::Snapshot(captured);
-                    sanitize_captured_state_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_state_event(&mut event, config);
                     captured_state.push(event);
                 }
                 Event::StateUpdate {
@@ -1263,7 +1189,7 @@ impl Core {
                     };
                     let config = &storage_config;
                     let mut event = CapturedStateEvent::Update(captured);
-                    sanitize_captured_state_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_state_event(&mut event, config);
                     captured_state.push(event);
                 }
                 Event::StorageProvider {
@@ -1290,7 +1216,7 @@ impl Core {
                         &payload,
                     );
                     let config = &storage_config;
-                    sanitize_captured_storage_provider(&mut captured, config, &[&pairing_token]);
+                    sanitize_captured_storage_provider(&mut captured, config);
                     captured_storage.push(captured);
                 }
                 Event::QueryIntegration {
@@ -1322,8 +1248,7 @@ impl Core {
                         queries_truncated: payload.queries_truncated,
                         mutations_truncated: payload.mutations_truncated,
                     });
-                    let config = &storage_config;
-                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_query_event(&mut event);
                     captured_query.push(event);
                 }
                 Event::QueryMetadata {
@@ -1361,8 +1286,7 @@ impl Core {
                         has_data: payload.has_data,
                         has_error: payload.has_error,
                     });
-                    let config = &storage_config;
-                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_query_event(&mut event);
                     captured_query.push(event);
                 }
                 Event::MutationMetadata {
@@ -1396,8 +1320,7 @@ impl Core {
                         has_data: payload.has_data,
                         has_error: payload.has_error,
                     });
-                    let config = &storage_config;
-                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_query_event(&mut event);
                     captured_query.push(event);
                 }
                 Event::QueryRemoved {
@@ -1427,8 +1350,7 @@ impl Core {
                         },
                         target_id: payload.target_id,
                     });
-                    let config = &storage_config;
-                    sanitize_captured_query_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_query_event(&mut event);
                     captured_query.push(event);
                 }
                 Event::NavigationIntegration {
@@ -1460,7 +1382,7 @@ impl Core {
                             params: payload.params,
                         });
                     let config = &storage_config;
-                    sanitize_captured_navigation_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_navigation_event(&mut event, config);
                     captured_navigation.push(event);
                 }
                 Event::NavigationState {
@@ -1522,7 +1444,7 @@ impl Core {
                         nodes,
                     });
                     let config = &storage_config;
-                    sanitize_captured_navigation_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_navigation_event(&mut event, config);
                     captured_navigation.push(event);
                 }
                 Event::NavigationAction {
@@ -1557,7 +1479,7 @@ impl Core {
                         action_timestamp_ms: payload.timestamp_ms,
                     });
                     let config = &storage_config;
-                    sanitize_captured_navigation_event(&mut event, config, &[&pairing_token]);
+                    sanitize_captured_navigation_event(&mut event, config);
                     captured_navigation.push(event);
                 }
                 Event::CommandRegistry {
@@ -1592,11 +1514,7 @@ impl Core {
                         truncated: payload.truncated,
                         commands: payload.commands,
                     };
-                    sanitize_captured_command_registry(
-                        &mut registry,
-                        &storage_config,
-                        &[&pairing_token],
-                    );
+                    sanitize_captured_command_registry(&mut registry);
                     captured_commands.push(registry);
                 }
             }
@@ -1787,123 +1705,6 @@ fn matches_excluded_endpoint(url: &str, excluded: &[String]) -> bool {
     })
 }
 
-fn policy_text_keys(policy: &RedactionPolicy) -> Vec<String> {
-    policy
-        .query_params
-        .iter()
-        .chain(policy.fields.iter())
-        .cloned()
-        .collect()
-}
-
-fn redact_policy_text(text: &str, secrets: &[&str], policy: &RedactionPolicy) -> String {
-    redact_text_for_mode(
-        text,
-        secrets,
-        &policy_text_keys(policy),
-        policy.reveal_sensitive_values,
-    )
-}
-
-fn redact_headers_policy(
-    headers: &mut Option<BTreeMap<String, String>>,
-    policy: &RedactionPolicy,
-    secrets: &[&str],
-) {
-    let Some(map) = headers else {
-        return;
-    };
-    for (key, value) in map.iter_mut() {
-        if policy.reveal_sensitive_values {
-            *value = redact_text_literals(value, secrets);
-            continue;
-        }
-        if policy
-            .headers
-            .iter()
-            .any(|item| item.eq_ignore_ascii_case(key.trim()))
-        {
-            *value = "[redacted]".to_string();
-        } else {
-            *value = redact_policy_text(value, secrets, policy);
-        }
-    }
-}
-
-fn apply_redaction_policy_to_preview(
-    mut preview: LogPreview,
-    policy: &RedactionPolicy,
-    pairing_token: &str,
-) -> LogPreview {
-    preview.message = redact_policy_text(&preview.message, &[pairing_token], policy);
-    if let Some(source) = &preview.source {
-        preview.source = Some(redact_policy_text(source, &[pairing_token], policy));
-    }
-    preview
-}
-
-fn apply_redaction_policy_to_log(
-    mut log: CapturedLog,
-    policy: &RedactionPolicy,
-    pairing_token: &str,
-) -> CapturedLog {
-    log.message = redact_policy_text(&log.message, &[pairing_token], policy);
-    if let Some(source) = &log.source {
-        log.source = Some(redact_policy_text(source, &[pairing_token], policy));
-    }
-    if let Some(stack) = &log.stack {
-        log.stack = Some(redact_policy_text(stack, &[pairing_token], policy));
-    }
-    if let Some(args) = &mut log.args {
-        for arg in args.iter_mut() {
-            if policy.reveal_sensitive_values {
-                redact_json_value_literals(arg, &[pairing_token]);
-            } else {
-                redact_json_value_with(arg, &policy.fields, &policy.query_params);
-            }
-        }
-    }
-    log
-}
-
-fn apply_redaction_policy_to_network_start(
-    captured: &mut CapturedNetworkStart,
-    policy: &RedactionPolicy,
-    pairing_token: &str,
-) {
-    if policy.reveal_sensitive_values {
-        if let Some(body) = &mut captured.request_body {
-            redact_json_value_literals(&mut body.value, &[pairing_token]);
-        }
-        return;
-    }
-    captured.url = redact_policy_text(&captured.url, &[pairing_token], policy);
-    redact_headers_policy(&mut captured.request_headers, policy, &[pairing_token]);
-    if let Some(body) = &mut captured.request_body {
-        redact_json_value_with(&mut body.value, &policy.fields, &policy.query_params);
-    }
-}
-
-fn apply_redaction_policy_to_network_complete(
-    captured: &mut CapturedNetworkComplete,
-    policy: &RedactionPolicy,
-    pairing_token: &str,
-) {
-    if policy.reveal_sensitive_values {
-        if let Some(body) = &mut captured.response_body {
-            redact_json_value_literals(&mut body.value, &[pairing_token]);
-        }
-        return;
-    }
-    if let Some(status_text) = &captured.status_text {
-        captured.status_text = Some(redact_policy_text(status_text, &[pairing_token], policy));
-    }
-    redact_headers_policy(&mut captured.response_headers, policy, &[pairing_token]);
-    if let Some(body) = &mut captured.response_body {
-        redact_json_value_with(&mut body.value, &policy.fields, &policy.query_params);
-    }
-}
-
 fn device_session_metadata(device: &DeviceSnapshot) -> SessionMetadata {
     SessionMetadata {
         session_id: device.session_id.clone(),
@@ -1935,7 +1736,6 @@ fn build_captured_log(
     received_at_ms: u64,
     payload: LogEntryPayload,
     config: &StorageConfig,
-    pairing_token: &str,
 ) -> CapturedLog {
     let mut log = CapturedLog {
         event_id: event_id.to_string(),
@@ -1951,7 +1751,7 @@ fn build_captured_log(
         args_truncated: false,
         stack_truncated: false,
     };
-    sanitize_captured_log(&mut log, config, &[pairing_token]);
+    sanitize_captured_log(&mut log, config);
     log
 }
 
@@ -2216,7 +2016,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persists_sanitized_logs_through_attached_storage() {
+    async fn persists_bounded_logs_through_attached_storage() {
         use reactocrown_protocol::{LogLevel, MAX_TEXT_CHARS};
         use reactocrown_storage::{LogQuery, PageDirection, StorageConfig};
 
@@ -2272,12 +2072,12 @@ mod tests {
             .expect("detail")
             .expect("stored detail");
         assert!(detail.message.chars().count() <= MAX_TEXT_CHARS);
-        assert!(!detail.message.contains("hunter2"));
-        assert!(!detail.message.contains(&token));
+        assert!(detail.message.contains("hunter2"));
+        assert!(detail.message.contains(&token));
         let encoded = serde_json::to_string(&detail.args).unwrap();
-        assert!(!encoded.contains("hunter2"));
-        assert!(!encoded.contains("abc.def"));
-        assert!(!encoded.contains("session-secret"));
+        assert!(encoded.contains("hunter2"));
+        assert!(encoded.contains("abc.def"));
+        assert!(encoded.contains("session-secret"));
         assert!(encoded.contains("visible"));
         assert_eq!(detail.stack.as_deref(), Some("Error: synthetic stack"));
 
@@ -2344,7 +2144,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persists_sanitized_network_events_and_honors_preservation() {
+    async fn persists_bounded_network_events_and_honors_preservation() {
         use reactocrown_protocol::{
             HttpMethod, NetworkBody, NetworkCancelPayload, NetworkCompletePayload,
             NetworkStartPayload, NetworkTransport,
@@ -2451,12 +2251,12 @@ mod tests {
             .expect("stored detail");
         assert_eq!(detail.request.state, NetworkRequestState::Success);
         let encoded = serde_json::to_string(&detail).expect("serialize detail");
-        assert!(!encoded.contains("secret-query"));
-        assert!(!encoded.contains("secret-core-token"));
-        assert!(!encoded.contains("secret-body"));
-        assert!(!encoded.contains("secret-cookie"));
-        assert!(!encoded.contains("secret-response"));
-        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("secret-query"));
+        assert!(encoded.contains("secret-core-token"));
+        assert!(encoded.contains("secret-body"));
+        assert!(encoded.contains("secret-cookie"));
+        assert!(encoded.contains("secret-response"));
+        assert!(encoded.contains(&token));
         assert!(encoded.contains("visible"));
 
         // Turning preservation off skips new network events without deleting
@@ -2621,7 +2421,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persists_state_events_with_capability_check_and_redaction() {
+    async fn persists_state_events_with_capability_check() {
         let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
         let core = Core::with_storage(storage.clone());
         let token = core.pairing_info().token;
@@ -2699,10 +2499,13 @@ mod tests {
         assert_eq!(detail.store.revision, 2);
         assert!(detail.store.editable);
         assert_eq!(detail.snapshot["profile"]["displayName"], "New");
-        assert_eq!(detail.snapshot["profile"]["password"], "[redacted]");
+        assert_eq!(
+            detail.snapshot["profile"]["password"],
+            "raw-password-secret-2"
+        );
         let encoded = serde_json::to_string(&detail).expect("serialize detail");
-        assert!(!encoded.contains("raw-password-secret"));
-        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("raw-password-secret-2"));
+        assert!(encoded.contains(&token));
         assert!(encoded.contains("New"));
 
         // State events from a session that did not declare the capability are rejected.
@@ -2752,7 +2555,7 @@ mod tests {
         assert!(!core.session_has_capability(&session_id, Capability::State));
     }
     #[tokio::test]
-    async fn persists_storage_provider_metadata_with_capability_and_redaction() {
+    async fn persists_storage_provider_metadata_with_capability() {
         use reactocrown_protocol::{
             StorageAdapter, StorageProviderPayload, StorageValueType, StorageWritableType,
         };
@@ -2816,8 +2619,7 @@ mod tests {
         assert_eq!(providers[0].provider_id, "playground-mmkv");
         assert!(providers[0].mutations_enabled);
         let encoded = serde_json::to_string(&providers).expect("serialize providers");
-        assert!(!encoded.contains(&token));
-        assert!(encoded.contains("[redacted]"));
+        assert!(encoded.contains(&token));
         assert!(encoded.contains("playground.note"));
 
         // A session that did not declare storage cannot persist provider events.
@@ -2869,7 +2671,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persists_query_metadata_with_capability_redaction_and_events() {
+    async fn persists_query_metadata_with_capability_and_events() {
         use reactocrown_protocol::{
             MutationMetadataPayload, QueryAction, QueryFetchStatus, QueryIntegrationPayload,
             QueryMetadataPayload, QueryMutationStatus, QueryStatus,
@@ -2963,15 +2765,15 @@ mod tests {
         assert_eq!(queries.len(), 1);
         assert_eq!(queries[0].query_id, "q_core_query");
         let serialized_queries = serde_json::to_string(&queries).expect("serialize");
-        assert!(!serialized_queries.contains("raw-query-password"));
-        assert!(!serialized_queries.contains(&token));
+        assert!(serialized_queries.contains("raw-query-password"));
+        assert!(serialized_queries.contains(&token));
         let mutations = storage
             .list_mutations(&session_id)
             .await
             .expect("mutations");
         assert_eq!(mutations.len(), 1);
         let serialized_mutations = serde_json::to_string(&mutations).expect("serialize");
-        assert!(!serialized_mutations.contains("raw-mutation-token"));
+        assert!(serialized_mutations.contains("raw-mutation-token"));
 
         // Sessions without the queries capability are rejected and not stored.
         let (logs_only, _, _) = core
@@ -3022,7 +2824,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persists_navigation_metadata_with_capability_redaction_and_events() {
+    async fn persists_navigation_metadata_with_capability_and_events() {
         use reactocrown_protocol::{
             NavigationActionKind, NavigationActionPayload, NavigationIntegrationPayload,
             NavigationNavigatorType, NavigationNodeKind, NavigationNodePayload, NavigationProvider,
@@ -3146,11 +2948,10 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].kind, "initial");
         let encoded_state = serde_json::to_string(&state).expect("serialize state");
-        assert!(!encoded_state.contains("raw-navigation-password"));
-        assert!(!encoded_state.contains(&token));
-        assert!(encoded_state.contains("[redacted]"));
+        assert!(encoded_state.contains("raw-navigation-password"));
+        assert!(encoded_state.contains(&token));
         let encoded_history = serde_json::to_string(&history).expect("serialize history");
-        assert!(!encoded_history.contains(&token));
+        assert!(encoded_history.contains("Task detail"));
 
         // Sessions without the navigation capability are rejected.
         let (logs_only, _, _) = core
@@ -3193,7 +2994,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persists_command_registry_history_redaction_and_capability_enforcement() {
+    async fn persists_command_registry_history_and_capability_enforcement() {
         use reactocrown_protocol::{
             CommandDescriptorPayload, CommandParameterPayload, CommandParameterType,
             CommandRegistryPayload,
@@ -3268,11 +3069,10 @@ mod tests {
             .expect("history");
         assert_eq!(history.len(), 1);
         let encoded = serde_json::to_string(&history).expect("serialize history");
-        assert!(!encoded.contains("raw-password"));
-        assert!(!encoded.contains("raw-api-token"));
-        assert!(!encoded.contains(&token));
+        assert!(encoded.contains("raw-password"));
+        assert!(encoded.contains("raw-api-token"));
+        assert!(encoded.contains(&token));
         assert!(encoded.contains("Synthetic result"));
-        assert!(encoded.contains("[redacted]"));
 
         // Sessions without the commands capability reject registry events.
         let (logs_only, _, _) = core

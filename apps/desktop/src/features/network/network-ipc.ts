@@ -10,7 +10,7 @@ import type {
 
 /**
  * Typed adapter for local network capture commands. No SQL or file access is
- * exposed to the webview; responses and exports stay bounded and sanitized.
+ * exposed to the webview; responses and exports stay bounded.
  */
 export async function fetchNetworkPage(query: NetworkQuery): Promise<NetworkPage> {
   return invoke<NetworkPage>("query_network", { query });

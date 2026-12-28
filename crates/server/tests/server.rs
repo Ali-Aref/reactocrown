@@ -1028,7 +1028,6 @@ async fn storage_requests_correlate_validate_mismatches_timeout_and_disconnect()
             value_type: StorageValueType::String,
             size_bytes: 7,
             preview: "updated".to_string(),
-            masked: false,
             truncated: false,
             unsupported_reason: None,
         }],
@@ -1624,12 +1623,8 @@ async fn capture_policy_is_sent_after_welcome_and_broadcast_to_clients() {
         max_message_chars: 2048,
         max_queue_events: 250,
         max_payload_bytes: 8192,
-        redaction_fields: vec!["customerEmail".to_string()],
-        redaction_headers: vec!["x-tenant-secret".to_string()],
-        redaction_query_params: vec!["shareToken".to_string()],
         excluded_endpoints: vec!["/v1/health".to_string()],
         allow_network_bodies: false,
-        reveal_sensitive_values: true,
     };
     core.set_capture_policy(custom_policy.clone());
 

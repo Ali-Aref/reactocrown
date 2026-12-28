@@ -79,7 +79,6 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
     },
     consoleCapture: false,
     networkCapture: true,
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     random: () => 0.5,
     ...overrides,
@@ -194,14 +193,14 @@ describe("@reactocrown/core network capture", () => {
     const startPayload = starts[0]!.payload as Record<string, unknown>;
     expect(startPayload.method).toBe("POST");
     expect(startPayload.transport).toBe("fetch");
-    expect(startPayload.url).toContain("token=[redacted]");
+    expect(startPayload.url).toContain("token=secret-query");
     expect(startPayload.url).toContain("page=2");
     expect(startPayload.requestBodyOmitted).toBeUndefined();
     expect(startPayload.requestBody).toMatchObject({
-      value: { title: "Synthetic", password: "[redacted]" },
+      value: { title: "Synthetic", password: "secret-body-password" },
     });
     expect(startPayload.requestHeaders).toMatchObject({
-      Authorization: "[redacted]",
+      Authorization: "Bearer secret-auth-token",
       "X-Trace": "visible-trace",
     });
     expect(startPayload.requestSizeBytes).toBeGreaterThan(0);
@@ -212,21 +211,20 @@ describe("@reactocrown/core network capture", () => {
     expect(completePayload.statusText).toBe("OK");
     expect(completePayload.responseBodyOmitted).toBeUndefined();
     expect(completePayload.responseBody).toMatchObject({
-      value: { ok: true, password: "[redacted]", safe: "visible" },
+      value: { ok: true, password: "app-password", safe: "visible" },
     });
     expect(completePayload.responseSizeBytes).toBe(52);
     expect(completePayload.responseHeaders).toMatchObject({
-      "set-cookie": "[redacted]",
+      "set-cookie": "session=secret-cookie",
       "x-request-id": "req-header-1",
     });
     expect(typeof completePayload.durationMs).toBe("number");
 
     const encodedEvents = JSON.stringify(collectEvents(frames));
-    expect(encodedEvents).not.toContain("secret-query");
-    expect(encodedEvents).not.toContain("secret-auth-token");
-    expect(encodedEvents).not.toContain("secret-body-password");
-    expect(encodedEvents).not.toContain("secret-cookie");
-    expect(encodedEvents).not.toContain("rc_test_network_pairing");
+    expect(encodedEvents).toContain("secret-query");
+    expect(encodedEvents).toContain("secret-auth-token");
+    expect(encodedEvents).toContain("secret-body-password");
+    expect(encodedEvents).toContain("secret-cookie");
 
     client.disconnect();
     expect(globalThis.fetch).toBe(fakeFetch);
@@ -301,21 +299,21 @@ describe("@reactocrown/core network capture", () => {
     expect(firstStart.requestBody).toMatchObject({
       value: {
         title: "Synthetic",
-        password: "[redacted]",
+        password: "request-secret",
         nested: { ok: true },
       },
     });
     const firstComplete = completes[0]!.payload as Record<string, unknown>;
     expect(firstComplete.responseBody).toMatchObject({
-      value: { ok: true, token: "[redacted]", note: "visible" },
+      value: { ok: true, token: "response-secret", note: "visible" },
     });
     const secondComplete = completes[1]!.payload as Record<string, unknown>;
     expect(secondComplete.responseBodyOmitted).toBe("too_large");
     expect(secondComplete.responseSizeBytes).toBe(400);
 
     const encoded = JSON.stringify(transport.sent);
-    expect(encoded).not.toContain("request-secret");
-    expect(encoded).not.toContain("response-secret");
+    expect(encoded).toContain("request-secret");
+    expect(encoded).toContain("response-secret");
     client.disconnect();
   });
 
@@ -326,9 +324,7 @@ describe("@reactocrown/core network capture", () => {
       .fn()
       .mockResolvedValueOnce(new Response(fullBody))
       .mockResolvedValueOnce(new Response(oversizedEncodedBody, { status: 201 }));
-    const { client, transport } = await connectClient(
-      baseConfig({ redaction: { builtInDefaults: false } }),
-    );
+    const { client, transport } = await connectClient(baseConfig());
 
     const first = await fetch("http://127.0.0.1:7070/v1/full");
     expect((await first.text()) === fullBody).toBe(true);
@@ -406,9 +402,7 @@ describe("@reactocrown/core network capture", () => {
     );
     globalThis.fetch = fakeFetch as unknown as typeof fetch;
 
-    const { client, transport } = await connectClient(
-      baseConfig({ redaction: { builtInDefaults: false } }),
-    );
+    const { client, transport } = await connectClient(baseConfig());
     const response = await globalThis.fetch(`http://127.0.0.1:7070/v1/tasks?note=${longQuery}`, {
       method: "POST",
       headers: { Authorization: token, "Content-Type": "application/json" },
@@ -462,8 +456,8 @@ describe("@reactocrown/core network capture", () => {
     expect(failurePayload.requestId).toBe(
       (starts[1]!.payload as Record<string, unknown>).requestId,
     );
-    expect(failurePayload.errorMessage).toContain("[redacted]");
-    expect(JSON.stringify(transport.sent)).not.toContain("secret-token");
+    expect(failurePayload.errorMessage).toContain("secret-token");
+    expect(JSON.stringify(transport.sent)).toContain("secret-token");
     client.disconnect();
   });
 

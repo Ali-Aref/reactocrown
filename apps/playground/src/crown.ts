@@ -117,9 +117,6 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
       captureRequestBodies: config.captureNetworkBodies ?? true,
       captureResponseBodies: config.captureNetworkBodies ?? true,
     },
-    redaction: {
-      fields: ["demoSecret", "customerEmail"],
-    },
     queue: {
       // Bounded but large enough for the controlled 10,000-log burst test.
       maxEvents: 20_000,

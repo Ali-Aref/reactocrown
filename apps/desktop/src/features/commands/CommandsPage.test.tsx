@@ -214,7 +214,7 @@ function makeExecutionResult(
     commandName: "Refresh demo config",
     status: "success",
     ok: true,
-    result: { scope: "demo", apiToken: "[redacted]" },
+    result: { scope: "demo", apiToken: "demo-api-token-8b2e" },
     resultTruncated: false,
     durationMs: 9,
     executedAtMs: 1_766_500_055_000,

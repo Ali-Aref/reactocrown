@@ -7,9 +7,6 @@
     "maxMessageChars": 128,
     "maxQueueEvents": 500,
     "maxPayloadBytes": 16384,
-    "redactionFields": [],
-    "redactionHeaders": [],
-    "redactionQueryParams": [],
     "excludedEndpoints": [],
     "allowNetworkBodies": false
   }

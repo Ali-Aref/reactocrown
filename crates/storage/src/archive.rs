@@ -1,11 +1,10 @@
 //! Versioned portable session archive (`reactocrown.session.v1`) with bounded
-//! export/import across every captured inspector plus careful re-sanitization.
+//! export/import across every captured inspector.
 //!
-//! Archives contain sanitized session metadata and captured details only.
-//! Pairing credentials, device aliases and cross-session secrets are never
-//! exported. Imports are validated, size-limited, re-redacted and always land
-//! in a fresh read-only historical session; duplicate imports receive a copy
-//! session id instead of overwriting existing data.
+//! Archives contain session metadata and captured details only. Device aliases
+//! are never exported. Imports are validated, size-limited, re-bounded and
+//! always land in a fresh read-only historical session; duplicate imports
+//! receive a copy session id instead of overwriting existing data.
 
 use std::collections::HashMap;
 
@@ -29,8 +28,7 @@ use crate::navigation::{
     NavigationStateRecord,
 };
 use crate::network::{
-    export_session_network, import_network_details, redact_detail, NetworkDetail,
-    NetworkExportDocument,
+    export_session_network, import_network_details, NetworkDetail, NetworkExportDocument,
 };
 use crate::query_inspector::{
     apply_mutation_detail, apply_query_detail, apply_query_events, get_query_integration,
@@ -39,7 +37,6 @@ use crate::query_inspector::{
     MutationDetailRecord, MutationSummary, QueryDetailRecord, QueryIntegrationSummary,
     QuerySummary,
 };
-use crate::redaction::{redact_json_value, redact_text};
 use crate::sessions::{clean_import_text, delete_session, resolve_import_session_id};
 use crate::state::{
     get_state_store_detail, import_state_store_detail, list_state_stores, StateStoreDetail,
@@ -261,170 +258,53 @@ pub fn parse_session_archive(
     Ok(archive)
 }
 
-fn redact_json_strings(value: &mut serde_json::Value, secrets: &[&str]) {
-    match value {
-        serde_json::Value::String(text) => {
-            *text = redact_text(text, secrets);
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                redact_json_strings(item, secrets);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            let keys: Vec<String> = map.keys().cloned().collect();
-            for key in keys {
-                let Some(mut entry) = map.remove(&key) else {
-                    continue;
-                };
-                redact_json_value(&mut entry);
-                redact_json_strings(&mut entry, secrets);
-                let safe_key = redact_text(&key, secrets);
-                map.insert(safe_key, entry);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn redact_json_with_secrets(value: &mut serde_json::Value, secrets: &[&str]) {
-    redact_json_value(value);
-    redact_json_strings(value, secrets);
-}
-
-fn sanitize_state_export(detail: &mut StateStoreDetail, secrets: &[&str]) {
-    redact_json_with_secrets(&mut detail.snapshot, secrets);
-    detail.store.name = redact_text(&detail.store.name, secrets);
-    detail.store.allowed_paths = detail
-        .store
-        .allowed_paths
-        .iter()
-        .map(|path| redact_text(path, secrets))
-        .collect();
-    for change in &mut detail.changes {
-        change.path = redact_text(&change.path, secrets);
-        if let Some(previous) = &mut change.previous {
-            redact_json_with_secrets(previous, secrets);
-        }
-        if let Some(current) = &mut change.current {
-            redact_json_with_secrets(current, secrets);
-        }
-    }
-}
-
-/// Builds a sanitized portable archive for one session. Every section is
-/// bounded by the configured export caps and exported `truncated` is true if
-/// any section reached its cap.
+/// Builds a portable archive for one session. Every section is bounded by the
+/// configured export caps and exported `truncated` is true if any section
+/// reached its cap.
 pub(crate) fn export_session_archive(
     connection: &Connection,
     config: &StorageConfig,
     session_id: &str,
-    secrets: &[&str],
 ) -> Result<SessionArchive, StorageError> {
-    let mut session =
+    let session =
         get_session_summary(connection, session_id)?.ok_or(StorageError::SessionNotFound)?;
-    session.client_name = redact_text(&session.client_name, secrets);
-    session.client_version = redact_text(&session.client_version, secrets);
-    session.capabilities = session
-        .capabilities
-        .iter()
-        .map(|item| redact_text(item, secrets))
-        .collect();
-    if let Some(name) = &mut session.name {
-        *name = redact_text(name, secrets);
-    }
-    for text in [
-        &mut session.app_name,
-        &mut session.app_version,
-        &mut session.platform,
-        &mut session.device_name,
-        &mut session.device_id,
-        &mut session.os_version,
-        &mut session.runtime_version,
-        &mut session.identity_key,
-        &mut session.device_alias,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        *text = redact_text(text, secrets);
-    }
     let mut truncated = false;
 
     let log_document = crate::export_session(connection, config, session_id)?;
     truncated |= log_document.truncated;
-    let mut logs = log_document.logs;
-    for log in &mut logs {
-        log.message = redact_text(&log.message, secrets);
-        if let Some(source) = &mut log.source {
-            *source = redact_text(source, secrets);
-        }
-        if let Some(stack) = &mut log.stack {
-            *stack = redact_text(stack, secrets);
-        }
-        if let Some(args) = &mut log.args {
-            redact_json_with_secrets(args, secrets);
-        }
-    }
+    let logs = log_document.logs;
 
     let NetworkExportDocument {
         truncated: network_truncated,
-        mut requests,
+        requests,
         ..
     } = export_session_network(connection, config, session_id)?;
     truncated |= network_truncated;
-    for request in &mut requests {
-        redact_detail(request, secrets);
-    }
     let network = requests;
 
     let mut state_stores = Vec::new();
     for summary in list_state_stores(connection, session_id)? {
-        if let Some(mut detail) = get_state_store_detail(connection, session_id, &summary.store_id)?
-        {
+        if let Some(detail) = get_state_store_detail(connection, session_id, &summary.store_id)? {
             if detail.store.change_count > detail.changes.len() as u64 {
                 truncated = true;
             }
-            sanitize_state_export(&mut detail, secrets);
             state_stores.push(detail);
         }
     }
 
     let StorageExportDocument {
         truncated: storage_truncated,
-        mut providers,
+        providers,
         ..
     } = export_session_storage(connection, config, session_id)?;
     truncated |= storage_truncated;
-    for provider in &mut providers {
-        provider.provider.name = redact_text(&provider.provider.name, secrets);
-        provider.provider.allowed_keys = provider
-            .provider
-            .allowed_keys
-            .iter()
-            .map(|key| redact_text(key, secrets))
-            .collect();
-        for key in &mut provider.keys {
-            key.row.key = redact_text(&key.row.key, secrets);
-            key.row.preview = redact_text(&key.row.preview, secrets);
-            if let Some(value) = &mut key.value {
-                redact_json_with_secrets(value, secrets);
-            }
-        }
-    }
     let storage_providers = providers;
 
     let query_integration = get_query_integration(connection, session_id)?;
     let mut queries = Vec::new();
     for summary in list_queries(connection, session_id)? {
         let detail = if summary.has_detail {
-            let mut detail = get_stored_query_detail(connection, session_id, &summary.query_id)?;
-            if let Some(detail) = &mut detail {
-                redact_json_with_secrets(&mut detail.query_key, secrets);
-                redact_json_with_secrets(&mut detail.data, secrets);
-                redact_json_with_secrets(&mut detail.error, secrets);
-            }
-            detail
+            get_stored_query_detail(connection, session_id, &summary.query_id)?
         } else {
             None
         };
@@ -436,17 +316,7 @@ pub(crate) fn export_session_archive(
     let mut mutations = Vec::new();
     for summary in list_mutations(connection, session_id)? {
         let detail = if summary.has_detail {
-            let mut detail =
-                get_stored_mutation_detail(connection, session_id, &summary.mutation_id)?;
-            if let Some(detail) = &mut detail {
-                if let Some(key) = &mut detail.mutation_key {
-                    redact_json_with_secrets(key, secrets);
-                }
-                redact_json_with_secrets(&mut detail.variables, secrets);
-                redact_json_with_secrets(&mut detail.data, secrets);
-                redact_json_with_secrets(&mut detail.error, secrets);
-            }
-            detail
+            get_stored_mutation_detail(connection, session_id, &summary.mutation_id)?
         } else {
             None
         };
@@ -505,8 +375,8 @@ pub(crate) fn export_session_archive(
     })
 }
 
-fn clean_optional(value: Option<&str>, max_chars: usize, secrets: &[&str]) -> Option<String> {
-    let cleaned = clean_import_text(value.unwrap_or(""), max_chars, secrets);
+fn clean_optional(value: Option<&str>, max_chars: usize) -> Option<String> {
+    let cleaned = clean_import_text(value.unwrap_or(""), max_chars);
     if cleaned.is_empty() {
         None
     } else {
@@ -518,14 +388,13 @@ fn insert_imported_session(
     connection: &Connection,
     archive: &SessionArchive,
     session_id: &str,
-    secrets: &[&str],
 ) -> Result<(), StorageError> {
     let source = &archive.session;
     let capabilities: Vec<String> = source
         .capabilities
         .iter()
         .take(32)
-        .map(|item| clean_import_text(item, 32, secrets))
+        .map(|item| clean_import_text(item, 32))
         .filter(|item| !item.is_empty())
         .collect();
     let capabilities_json =
@@ -545,7 +414,7 @@ fn insert_imported_session(
     let name = source
         .name
         .as_deref()
-        .and_then(|value| clean_optional(Some(value), 80, secrets));
+        .and_then(|value| clean_optional(Some(value), 80));
     connection
         .execute(
             "INSERT INTO sessions (
@@ -558,16 +427,16 @@ fn insert_imported_session(
                 0, ?14, NULL, 0, NULL, ?15, ?16, 'imported', 1)",
             params![
                 session_id,
-                clean_import_text(&source.client_name, 64, secrets),
-                clean_import_text(&source.client_version, 32, secrets),
+                clean_import_text(&source.client_name, 64),
+                clean_import_text(&source.client_version, 32),
                 capabilities_json,
-                clean_optional(source.app_name.as_deref(), 128, secrets),
-                clean_optional(source.app_version.as_deref(), 64, secrets),
-                clean_optional(source.platform.as_deref(), 32, secrets),
-                clean_optional(source.device_name.as_deref(), 128, secrets),
-                clean_optional(source.device_id.as_deref(), 128, secrets),
-                clean_optional(source.os_version.as_deref(), 64, secrets),
-                clean_optional(source.runtime_version.as_deref(), 64, secrets),
+                clean_optional(source.app_name.as_deref(), 128),
+                clean_optional(source.app_version.as_deref(), 64),
+                clean_optional(source.platform.as_deref(), 32),
+                clean_optional(source.device_name.as_deref(), 128),
+                clean_optional(source.device_id.as_deref(), 128),
+                clean_optional(source.os_version.as_deref(), 64),
+                clean_optional(source.runtime_version.as_deref(), 64),
                 started_at_ms,
                 ended_at_ms,
                 source.dropped_reported.min(1_000_000_000) as i64,
@@ -583,7 +452,6 @@ fn log_detail_to_captured(
     detail: &LogDetail,
     session_id: &str,
     config: &StorageConfig,
-    secrets: &[&str],
 ) -> CapturedLog {
     let args = match &detail.args {
         None | Some(serde_json::Value::Null) => None,
@@ -604,7 +472,7 @@ fn log_detail_to_captured(
         args_truncated: detail.args_truncated,
         stack_truncated: detail.stack_truncated,
     };
-    sanitize_captured_log(&mut log, config, secrets);
+    sanitize_captured_log(&mut log, config);
     log
 }
 
@@ -613,7 +481,6 @@ fn import_storage_section(
     config: &StorageConfig,
     session_id: &str,
     providers: &[StorageProviderExport],
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let mut truncated = false;
     for provider in providers {
@@ -635,7 +502,7 @@ fn import_storage_section(
             can_delete: summary.can_delete,
             can_clear: summary.can_clear,
         };
-        sanitize_captured_storage_provider(&mut captured, config, secrets);
+        sanitize_captured_storage_provider(&mut captured, config);
         let applied = apply_storage_provider(connection, config, &captured)
             .map_err(|_| StorageError::WriteFailed)?;
         if !applied {
@@ -653,7 +520,6 @@ fn import_storage_section(
                 value_type,
                 size_bytes: key.row.size_bytes,
                 preview: key.row.preview.clone(),
-                masked: key.row.masked,
                 truncated: key.row.truncated,
                 unsupported_reason: key
                     .row
@@ -674,14 +540,7 @@ fn import_storage_section(
             keys_truncated: provider.provider.keys_truncated,
             refreshed_at_ms,
         };
-        if !apply_storage_list_page(
-            connection,
-            config,
-            session_id,
-            &page,
-            refreshed_at_ms,
-            secrets,
-        )? {
+        if !apply_storage_list_page(connection, config, session_id, &page, refreshed_at_ms)? {
             truncated = true;
             continue;
         }
@@ -697,7 +556,6 @@ fn import_storage_section(
                 value_type: row.value_type,
                 size_bytes: key.row.size_bytes,
                 preview: key.row.preview.clone(),
-                masked: key.row.masked,
                 truncated: key.row.truncated,
                 unsupported_reason: row.unsupported_reason,
                 value: value.clone(),
@@ -710,7 +568,6 @@ fn import_storage_section(
                 &summary.provider_id,
                 &detail,
                 updated_at,
-                secrets,
             )? {
                 truncated = true;
             }
@@ -724,7 +581,6 @@ fn import_queries_section(
     config: &StorageConfig,
     session_id: &str,
     archive: &SessionArchive,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let mut truncated = false;
     let mut events = Vec::new();
@@ -824,7 +680,6 @@ fn import_queries_section(
             session_id,
             &payload,
             detail.updated_at_ms.max(1),
-            secrets,
         )?;
         if !applied {
             truncated = true;
@@ -867,7 +722,6 @@ fn import_queries_section(
             session_id,
             &payload,
             detail.updated_at_ms.max(1),
-            secrets,
         )?;
         if !applied {
             truncated = true;
@@ -881,7 +735,6 @@ fn import_navigation_section(
     config: &StorageConfig,
     session_id: &str,
     archive: &SessionArchive,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let mut events = Vec::new();
     if let Some(integration) = &archive.navigation_integration {
@@ -948,7 +801,7 @@ fn import_navigation_section(
         }));
     }
     for event in &mut events {
-        sanitize_captured_navigation_event(event, config, secrets);
+        sanitize_captured_navigation_event(event, config);
     }
     let expected = events.len() as u64;
     let applied = apply_navigation_events(connection, config, events)
@@ -961,7 +814,6 @@ fn import_commands_section(
     config: &StorageConfig,
     session_id: &str,
     archive: &SessionArchive,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let mut truncated = false;
     if let Some(registry) = &archive.command_registry {
@@ -975,7 +827,7 @@ fn import_commands_section(
             truncated: registry.truncated,
             commands: registry.commands.clone(),
         };
-        sanitize_captured_command_registry(&mut captured, config, secrets);
+        sanitize_captured_command_registry(&mut captured);
         truncated |= captured.truncated;
         apply_command_registries(connection, config, vec![captured])
             .map_err(|_| StorageError::WriteFailed)?;
@@ -986,7 +838,7 @@ fn import_commands_section(
         .cloned()
         .map(|mut execution| {
             execution.session_id = session_id.to_string();
-            sanitize_command_execution(&mut execution, config, secrets);
+            sanitize_command_execution(&mut execution);
             execution
         })
         .collect();
@@ -1008,30 +860,24 @@ pub(crate) fn import_session_archive(
     connection: &mut Connection,
     config: &StorageConfig,
     archive: &SessionArchive,
-    secrets: &[&str],
     session_counts: &mut HashMap<String, i64>,
     total_count: &mut i64,
     network_session_counts: &mut HashMap<String, i64>,
     network_total_count: &mut i64,
 ) -> Result<ImportSessionResult, StorageError> {
-    let import_config = StorageConfig {
-        reveal_sensitive_values: false,
-        ..config.clone()
-    };
-    let config = &import_config;
     validate_archive(archive, config)?;
     let (new_session_id, duplicate) =
         resolve_import_session_id(connection, &archive.session.session_id)?;
     let _ = total_count;
     let _ = network_total_count;
     let result = (|| -> Result<ImportSessionResult, StorageError> {
-        insert_imported_session(connection, archive, &new_session_id, secrets)?;
+        insert_imported_session(connection, archive, &new_session_id)?;
         let mut truncated = archive.truncated;
 
         let mut logs: Vec<CapturedLog> = archive
             .logs
             .iter()
-            .map(|log| log_detail_to_captured(log, &new_session_id, config, secrets))
+            .map(|log| log_detail_to_captured(log, &new_session_id, config))
             .collect();
         if logs.len() > config.max_logs_per_session {
             logs.truncate(config.max_logs_per_session);
@@ -1049,10 +895,10 @@ pub(crate) fn import_session_archive(
         } else {
             &archive.network[..]
         };
-        import_network_details(connection, config, &new_session_id, network_slice, secrets)?;
+        import_network_details(connection, &new_session_id, network_slice)?;
 
         for store in &archive.state_stores {
-            if !import_state_store_detail(connection, config, &new_session_id, store, secrets)? {
+            if !import_state_store_detail(connection, config, &new_session_id, store)? {
                 truncated = true;
             }
         }
@@ -1061,13 +907,10 @@ pub(crate) fn import_session_archive(
             config,
             &new_session_id,
             &archive.storage_providers,
-            secrets,
         )?;
-        truncated |= import_queries_section(connection, config, &new_session_id, archive, secrets)?;
-        truncated |=
-            import_navigation_section(connection, config, &new_session_id, archive, secrets)?;
-        truncated |=
-            import_commands_section(connection, config, &new_session_id, archive, secrets)?;
+        truncated |= import_queries_section(connection, config, &new_session_id, archive)?;
+        truncated |= import_navigation_section(connection, config, &new_session_id, archive)?;
+        truncated |= import_commands_section(connection, config, &new_session_id, archive)?;
 
         connection
             .execute(

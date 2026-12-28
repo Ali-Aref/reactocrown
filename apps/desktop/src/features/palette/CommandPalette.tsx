@@ -251,7 +251,7 @@ function PaletteContent({
   ]);
 
   const normalizedQuery = query.trim().toLowerCase();
-  const filteredActions = useMemo(() => {
+  const visibleActions = useMemo(() => {
     if (!normalizedQuery) {
       return actions;
     }
@@ -264,16 +264,16 @@ function PaletteContent({
 
   const groupedActions = useMemo(() => {
     const groups = new Map<string, Array<{ action: PaletteAction; index: number }>>();
-    filteredActions.forEach((action, index) => {
+    visibleActions.forEach((action, index) => {
       const entries = groups.get(action.group) ?? [];
       entries.push({ action, index });
       groups.set(action.group, entries);
     });
     return Array.from(groups.entries());
-  }, [filteredActions]);
+  }, [visibleActions]);
 
-  const safeActiveIndex = filteredActions.length === 0 ? 0 : activeIndex % filteredActions.length;
-  const activeAction = filteredActions[safeActiveIndex];
+  const safeActiveIndex = visibleActions.length === 0 ? 0 : activeIndex % visibleActions.length;
+  const activeAction = visibleActions[safeActiveIndex];
 
   useEffect(() => {
     if (!activeAction) {
@@ -294,13 +294,13 @@ function PaletteContent({
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (filteredActions.length > 0) {
-        setActiveIndex((safeActiveIndex + 1) % filteredActions.length);
+      if (visibleActions.length > 0) {
+        setActiveIndex((safeActiveIndex + 1) % visibleActions.length);
       }
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (filteredActions.length > 0) {
-        setActiveIndex((safeActiveIndex - 1 + filteredActions.length) % filteredActions.length);
+      if (visibleActions.length > 0) {
+        setActiveIndex((safeActiveIndex - 1 + visibleActions.length) % visibleActions.length);
       }
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -310,7 +310,7 @@ function PaletteContent({
       setActiveIndex(0);
     } else if (event.key === "End") {
       event.preventDefault();
-      setActiveIndex(Math.max(0, filteredActions.length - 1));
+      setActiveIndex(Math.max(0, visibleActions.length - 1));
     }
   };
 
@@ -356,7 +356,7 @@ function PaletteContent({
           aria-label="Commands"
           className="min-h-0 flex-1 overflow-y-auto py-1.5"
         >
-          {filteredActions.length === 0 ? (
+          {visibleActions.length === 0 ? (
             <div className="px-4 py-8 text-center">
               <p className="text-[13px] font-medium text-secondary">No matching commands</p>
               <p className="mt-1 text-[12px] text-muted">

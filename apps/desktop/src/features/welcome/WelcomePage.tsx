@@ -458,13 +458,13 @@ export function WelcomePage() {
             <p className="text-[12px] leading-[17px] text-secondary">
               The server binds to 127.0.0.1, requires the generated pairing credential for every
               handshake, rejects incompatible protocol versions, rate-limits failed attempts and
-              enforces frame, batch and connection limits. The SDK redacts configured headers,
-              fields and the pairing credential before events enter its bounded queue.
+              enforces frame, batch and connection limits. The SDK captures events into a bounded
+              queue before sending them to the desktop app.
             </p>
             <p className={HELPER_CLASS}>
-              Live events are sanitized before capture and persisted in a bounded local SQLite log
-              store; the Logs inspector filters, inspects, exports and clears per session. No
-              telemetry · no account · no cloud sync.
+              Live events are persisted in a bounded local SQLite log store; the Logs inspector
+              filters, inspects, exports and clears per session. No telemetry · no account · no
+              cloud sync.
             </p>
           </section>
 

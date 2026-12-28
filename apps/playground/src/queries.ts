@@ -41,10 +41,6 @@ export function createPlaygroundQueryExtension(
           allowed: ["refetch", "invalidate", "reset", "remove"],
         }
       : { enabled: false, allowed: [] },
-    redaction: {
-      fields: ["customerEmail"],
-      secrets: ["synthetic-query-secret"],
-    },
     maxQueries: 50,
     maxMutations: 25,
   });

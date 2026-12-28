@@ -7,7 +7,9 @@
     "requestId": "edit-bad-1",
     "storeId": "cart-store",
     "path": "items.0",
-    "value": { "sku": "injected" },
+    "value": {
+      "sku": "injected"
+    },
     "expectedRevision": 2
   }
 }

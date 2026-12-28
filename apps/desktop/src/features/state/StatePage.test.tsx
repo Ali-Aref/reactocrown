@@ -150,7 +150,7 @@ function makeStoreDetail(overrides: Partial<StateStoreDetail> = {}): StateStoreD
         preferences: { theme: "dark", density: "comfortable" },
       },
       flags: { experimentalSync: false },
-      apiToken: "[redacted]",
+      apiToken: "demo-state-token-42",
     },
     changes: [
       {

@@ -76,7 +76,7 @@ export const ROUTES: readonly RouteMeta[] = [
     icon: Globe,
     shortcut: "3",
     summary:
-      "Request and response inspection with headers, payloads, available timing and sanitized export.",
+      "Request and response inspection with headers, payloads, available timing and file export.",
   },
   {
     id: "state",
@@ -112,7 +112,7 @@ export const ROUTES: readonly RouteMeta[] = [
     group: "Inspectors",
     icon: Navigation,
     summary:
-      "Current route, hierarchy, redacted parameters and navigation-specific action history.",
+      "Current route, hierarchy, captured parameters and navigation-specific action history.",
   },
   {
     id: "commands",

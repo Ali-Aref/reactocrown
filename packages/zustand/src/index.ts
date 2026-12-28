@@ -1,13 +1,9 @@
 import {
-  createRedactor,
-  isDefaultSensitiveKey,
   safeSerialize,
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
-  type ExtensionRedactionPolicy,
   type ReactoCrownExtension,
-  type RedactionConfig,
 } from "@reactocrown/core";
 import {
   MAX_STATE_ALLOWED_PATHS,
@@ -21,9 +17,7 @@ import {
   computeStateChanges,
   formatStatePath,
   isValidAllowedPathPattern,
-  isValidSensitivePathPattern,
   jsonValuesEqual,
-  maskSensitivePaths,
   parseStatePath,
   pathMatchesPattern,
   readValueAtSegments,
@@ -65,8 +59,6 @@ export interface ZustandStoreConfig {
   storeId: string;
   name?: string;
   store: ZustandStoreLike;
-  /** Escaped dot-paths masked before leaving the application. */
-  sensitivePaths?: string[];
   edits?: ZustandStoreEdits;
   maxSnapshotBytes?: number;
   maxChangesPerUpdate?: number;
@@ -76,8 +68,6 @@ export interface ZustandStateExtensionConfig {
   /** Defaults to "zustand-state". */
   name?: string;
   stores: ZustandStoreConfig[];
-  /** Client-side redaction rules applied in addition to core defaults. */
-  redaction?: RedactionConfig;
 }
 
 interface StoreRuntime {
@@ -86,7 +76,6 @@ interface StoreRuntime {
   name: string;
   allowedPatterns: string[];
   allowedPathPatterns: PathPattern[];
-  sensitivePathPatterns: PathPattern[];
   editsEnabled: boolean;
   maxSnapshotBytes: number;
   maxChanges: number;
@@ -154,7 +143,6 @@ function parsePatternList(
 function validateStoreConfigs(config: ZustandStateExtensionConfig): {
   name: string;
   stores: StoreRuntime[];
-  redactor: ReturnType<typeof createRedactor>;
 } {
   const name =
     typeof config.name === "string" && config.name.trim().length > 0
@@ -166,13 +154,6 @@ function validateStoreConfigs(config: ZustandStateExtensionConfig): {
   if (!Array.isArray(config.stores)) {
     throw new Error("A Zustand extension requires a list of stores.");
   }
-  const redactor = createRedactor({
-    fields: config.redaction?.fields,
-    headers: config.redaction?.headers,
-    queryParams: config.redaction?.queryParams,
-    secrets: config.redaction?.secrets,
-    builtInDefaults: config.redaction?.builtInDefaults === true,
-  });
   const seenIds = new Set<string>();
   const stores: StoreRuntime[] = [];
   for (const storeConfig of config.stores) {
@@ -198,12 +179,6 @@ function validateStoreConfigs(config: ZustandStateExtensionConfig): {
     ) {
       throw new Error(`Zustand store "${storeConfig.storeId}" has an invalid display name.`);
     }
-    const sensitive = parsePatternList(
-      storeConfig.sensitivePaths,
-      `Store "${storeConfig.storeId}" sensitivePaths`,
-      32,
-      isValidSensitivePathPattern,
-    );
     const allowed = parsePatternList(
       storeConfig.edits?.allowedPaths,
       `Store "${storeConfig.storeId}" edits.allowedPaths`,
@@ -226,7 +201,6 @@ function validateStoreConfigs(config: ZustandStateExtensionConfig): {
       name: displayName,
       allowedPatterns: allowed.raw,
       allowedPathPatterns: allowed.parsed,
-      sensitivePathPatterns: sensitive.parsed,
       editsEnabled,
       maxSnapshotBytes: clampInteger(
         storeConfig.maxSnapshotBytes,
@@ -247,7 +221,7 @@ function validateStoreConfigs(config: ZustandStateExtensionConfig): {
       unsubscribe: null,
     });
   }
-  return { name, stores, redactor };
+  return { name, stores };
 }
 
 function hasStoreSetState(store: ZustandStoreLike): boolean {
@@ -285,23 +259,12 @@ export function createZustandStateExtension(
   config: ZustandStateExtensionConfig,
 ): ReactoCrownExtension {
   const validated = validateStoreConfigs(config);
-  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
-    validated.redactor.configure({
-      fields: [...(config.redaction?.fields ?? []), ...policy.fields],
-      headers: [...(config.redaction?.headers ?? []), ...policy.headers],
-      queryParams: [...(config.redaction?.queryParams ?? []), ...policy.queryParams],
-      secrets: config.redaction?.secrets,
-      builtInDefaults: config.redaction?.builtInDefaults === true || policy.builtInDefaults,
-    });
-  };
   let disposed = false;
   let contextRef: ExtensionContext | null = null;
-  let unsubscribeRedaction: (() => void) | null = null;
 
   const captureSnapshot = (runtime: StoreRuntime): { value: JsonValue; truncated: boolean } => {
     const raw = runtime.config.store.getState();
     const serialized = safeSerialize(raw, {
-      redactor: validated.redactor,
       maxDepth: 6,
       maxStringChars: Math.max(16, MAX_STATE_STRING_CHARS - TRUNCATION_MARKER_CHARS),
       maxArrayItems: 49,
@@ -312,10 +275,7 @@ export function createZustandStateExtension(
     if (truncated) {
       return { value: serialized, truncated: true };
     }
-    return {
-      value: maskSensitivePaths(serialized, runtime.sensitivePathPatterns),
-      truncated: false,
-    };
+    return { value: serialized, truncated: false };
   };
 
   const publishSnapshot = (
@@ -403,8 +363,6 @@ export function createZustandStateExtension(
       return;
     }
     disposed = true;
-    unsubscribeRedaction?.();
-    unsubscribeRedaction = null;
     for (const runtime of validated.stores) {
       if (runtime.unsubscribe) {
         try {
@@ -439,14 +397,6 @@ export function createZustandStateExtension(
     }
     if (!matchesAnyPattern(segments, runtime.allowedPathPatterns)) {
       return { ok: false, error: "This state path is not editable." };
-    }
-    if (
-      matchesAnyPattern(segments, runtime.sensitivePathPatterns) ||
-      segments.some(
-        (segment) => validated.redactor.isSensitiveKey(segment) || isDefaultSensitiveKey(segment),
-      )
-    ) {
-      return { ok: false, error: "Sensitive state paths cannot be edited." };
     }
     if (payload.expectedRevision !== undefined) {
       if (
@@ -560,14 +510,6 @@ export function createZustandStateExtension(
         return () => undefined;
       }
       contextRef = context;
-      if (typeof context.redaction === "function") {
-        applyRedactionPolicy(context.redaction());
-      }
-      unsubscribeRedaction?.();
-      unsubscribeRedaction =
-        typeof context.onRedactionChange === "function"
-          ? context.onRedactionChange(applyRedactionPolicy)
-          : null;
       for (const runtime of validated.stores) {
         runtime.unsubscribe = runtime.config.store.subscribe(() => {
           scheduleFlush(runtime, context);
@@ -586,9 +528,6 @@ export function createZustandStateExtension(
         return;
       }
       contextRef = context;
-      if (typeof context.redaction === "function") {
-        applyRedactionPolicy(context.redaction());
-      }
       for (const runtime of validated.stores) {
         publishSnapshot(runtime, context);
       }
@@ -604,8 +543,6 @@ export {
   formatStatePath,
   isPlainObject,
   isStatePathAllowed,
-  isSensitivePath,
-  maskSensitivePaths,
   parseStatePath,
   pathMatchesPattern,
   readValueAtSegments,

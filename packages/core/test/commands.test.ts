@@ -71,7 +71,6 @@ function baseConfig(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConf
     token: "rc_test_pairing_credential",
     client: { name: "@reactocrown/react-native", version: "0.1.0" },
     capabilities: ["logs"],
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     batching: { intervalMs: 0, maxEvents: 100, maxBytes: 64 * 1024 },
     ...overrides,
@@ -179,7 +178,7 @@ describe("@reactocrown/core custom commands", () => {
     client.disconnect();
   });
 
-  it("executes registered commands, validates params, redacts results and deduplicates request ids", async () => {
+  it("executes registered commands, validates params, sanitizes results and deduplicates request ids", async () => {
     const { factory, transports } = createFakeFactory();
     const client = createReactoCrown(baseConfig({ transportFactory: factory }));
     let calls = 0;
@@ -229,9 +228,8 @@ describe("@reactocrown/core custom commands", () => {
       });
       const encoded = JSON.stringify(response.payload.result);
       expect(encoded).toContain("hello");
-      expect(encoded).not.toContain("synthetic-api-token");
-      expect(encoded).not.toContain("hunter2");
-      expect(encoded).toContain("[redacted]");
+      expect(encoded).toContain("synthetic-api-token");
+      expect(encoded).toContain("hunter2");
     }
     expect(calls).toBe(1);
 
@@ -294,9 +292,8 @@ describe("@reactocrown/core custom commands", () => {
     expect(responses[0]?.error).toMatch(/available options/);
     expect(responses[1]?.error).toMatch(/not registered/);
     expect(responses[2]?.ok).toBe(false);
-    expect(responses[2]?.error).not.toContain("hunter2");
-    expect(responses[2]?.error).not.toContain("abc.def");
-    expect(responses[2]?.error).toContain("[redacted]");
+    expect(responses[2]?.error).toContain("hunter2");
+    expect(responses[2]?.error).toContain("abc.def");
     client.disconnect();
   });
 

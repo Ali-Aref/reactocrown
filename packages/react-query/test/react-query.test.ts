@@ -47,8 +47,6 @@ function createContext(sessionId = "sess_queries_1"): CapturedContext {
       published.push(event);
       return `evt-${published.length}`;
     },
-    redaction: () => ({ builtInDefaults: false, fields: [], headers: [], queryParams: [] }),
-    onRedactionChange: () => () => undefined,
     info: () => undefined,
   };
   return {
@@ -139,7 +137,7 @@ describe("createReactQueryExtension", () => {
     ).toThrow(/printable/);
 
     const client = new QueryClient();
-    const extension = createReactQueryExtension({ client, redaction: { builtInDefaults: true } });
+    const extension = createReactQueryExtension({ client });
     const captured = createContext();
     const teardown = extension.start?.(captured.context);
     expect(typeof teardown).toBe("function");
@@ -154,7 +152,7 @@ describe("createReactQueryExtension", () => {
   it("maps query status, fetch status, stale state, observers and timestamps", async () => {
     const client = new QueryClient();
     const captured = createContext();
-    const extension = createReactQueryExtension({ client, redaction: { builtInDefaults: true } });
+    const extension = createReactQueryExtension({ client });
     const teardown = await Promise.resolve(extension.start?.(captured.context));
 
     await client.fetchQuery({
@@ -287,7 +285,7 @@ describe("createReactQueryExtension", () => {
   it("coalesces metadata updates and captures mutation lifecycle read-only", async () => {
     const client = new QueryClient();
     const captured = createContext();
-    const extension = createReactQueryExtension({ client, redaction: { builtInDefaults: true } });
+    const extension = createReactQueryExtension({ client });
     extension.start?.(captured.context);
 
     client.setQueryData(["counter"], 1);
@@ -327,8 +325,6 @@ describe("createReactQueryExtension", () => {
     expect(latest.hasData).toBe(true);
     expect(latest.hasError).toBe(false);
     expect(latest.submittedAt).toBeGreaterThan(0);
-    expect(JSON.stringify(mutations)).not.toContain("synthetic-mutation-password");
-    expect(JSON.stringify(mutations)).not.toContain("synthetic-token-value");
 
     const detailOutcome = expectOk(
       await extension.handleAction?.(
@@ -339,17 +335,15 @@ describe("createReactQueryExtension", () => {
     const detail = detailOutcome.mutation as MutationDetail;
     expect(detail.variables).toEqual({
       title: "Synthetic task",
-      password: "[redacted]",
+      password: "synthetic-mutation-password",
     });
     expect(detail.data).toEqual({
       id: "task-1",
       title: "Synthetic task",
-      token: "[redacted]",
+      token: "synthetic-token-value",
     });
     expect(detail.error).toBeNull();
     expect(detail.hasError).toBe(false);
-    expect(JSON.stringify(detail)).not.toContain("synthetic-mutation-password");
-    expect(JSON.stringify(detail)).not.toContain("synthetic-token-value");
 
     // Mutations are read-only: replay/execution actions are rejected.
     const rejected = await extension.handleAction?.(
@@ -359,16 +353,11 @@ describe("createReactQueryExtension", () => {
     expect(rejected?.ok).toBe(false);
   });
 
-  it("redacts keys, cached data, errors and variables and bounds large values", async () => {
+  it("serializes keys, cached data, errors and variables and bounds large values", async () => {
     const client = new QueryClient();
     const captured = createContext();
     const extension = createReactQueryExtension({
       client,
-      redaction: {
-        builtInDefaults: true,
-        secrets: ["integration-literal-secret"],
-        fields: ["customerEmail"],
-      },
       maxValueBytes: 1024,
     });
     extension.start?.(captured.context);
@@ -406,16 +395,15 @@ describe("createReactQueryExtension", () => {
         (event) => Array.isArray(event.payload.queryKey) && event.payload.queryKey[0] === "users",
       )
       .at(-1)!.payload;
-    expect(JSON.stringify(metadata.queryKey)).not.toContain("raw-query-token");
     expect(metadata.queryKey).toEqual([
       "users",
-      { token: "[redacted]", safe: "visible", customerEmail: "[redacted]" },
+      { token: "raw-query-token", safe: "visible", customerEmail: "raw@example.invalid" },
     ]);
     const serializedEvents = JSON.stringify(captured.published);
-    expect(serializedEvents).not.toContain("raw-query-token");
+    expect(serializedEvents).toContain("raw-query-token");
+    expect(serializedEvents).toContain("raw@example.invalid");
     expect(serializedEvents).not.toContain("raw-cached-password");
     expect(serializedEvents).not.toContain("integration-literal-secret");
-    expect(serializedEvents).not.toContain("raw@example.invalid");
     expect(serializedEvents).not.toContain("Synthetic Developer");
     expect(serializedEvents).not.toContain("x".repeat(200));
 
@@ -429,15 +417,15 @@ describe("createReactQueryExtension", () => {
     expect(detail.data).toMatchObject({
       profile: {
         name: "Synthetic Developer",
-        password: "[redacted]",
-        apiToken: "[redacted]",
-        customerEmail: "[redacted]",
+        password: "raw-cached-password",
+        apiToken: "integration-literal-secret",
+        customerEmail: "raw@example.invalid",
       },
     });
     expect(detail.dataTruncated).toBe(false);
-    expect(JSON.stringify(detail)).not.toContain("raw-cached-password");
-    expect(JSON.stringify(detail)).not.toContain("integration-literal-secret");
-    expect(JSON.stringify(detail)).not.toContain("raw@example.invalid");
+    expect(JSON.stringify(detail)).toContain("raw-cached-password");
+    expect(JSON.stringify(detail)).toContain("integration-literal-secret");
+    expect(JSON.stringify(detail)).toContain("raw@example.invalid");
 
     const largeMetadata = metadataEvents
       .filter(
@@ -513,7 +501,6 @@ describe("createReactQueryExtension", () => {
     const extension = createReactQueryExtension({
       client: client2,
       actions: { enabled: true, allowed: ["refetch", "invalidate", "reset", "remove"] },
-      redaction: { builtInDefaults: true },
     });
     const teardown = extension.start?.(captured.context);
     await client2.fetchQuery({ queryKey: ["tasks"], queryFn: refetchSpy, retry: false });
@@ -605,7 +592,6 @@ describe("createReactQueryExtension", () => {
     const failureExtension = createReactQueryExtension({
       client: client4,
       actions: { enabled: true, allowed: ["refetch"] },
-      redaction: { builtInDefaults: true },
     });
     failureExtension.start?.(failureContext.context);
     const failingFn = vi
@@ -628,7 +614,7 @@ describe("createReactQueryExtension", () => {
     expect(failure?.ok).toBe(false);
     if (failure && !failure.ok) {
       expect(failure.error).toContain("Query refetch failed");
-      expect(failure.error).not.toContain("synthetic-refetch-secret");
+      expect(failure.error).toContain("synthetic-refetch-secret");
     }
     expect(failingFn).toHaveBeenCalledTimes(2);
     expect(client4.getQueryState(["retryable"])?.status).toBe("error");
@@ -737,7 +723,6 @@ describe("createReactQueryExtension", () => {
       createReactQueryExtension({
         client,
         actions: { enabled: true, allowed: ["invalidate"] },
-        redaction: { builtInDefaults: true },
       }),
     );
     await client.fetchQuery({
@@ -773,9 +758,8 @@ describe("createReactQueryExtension", () => {
       .filter((raw) => (JSON.parse(raw) as { type: string }).type !== "control.hello")
       .join("\n");
     expect(sent.join("\n")).toContain('"capabilities":["logs","queries"]');
-    expect(nonHelloText).not.toContain("raw-sdk-key-token");
+    expect(nonHelloText).toContain("raw-sdk-key-token");
     expect(nonHelloText).not.toContain("raw-sdk-data-password");
-    expect(nonHelloText).not.toContain("rc_query_pairing_token");
     const batch = sent
       .map(
         (raw) =>
@@ -788,7 +772,7 @@ describe("createReactQueryExtension", () => {
       )
       .find((message) => message.type === "event.batch");
     const queryEvent = batch?.payload.events?.find((event) => event.type === "query.query");
-    expect(queryEvent?.payload.queryKey).toEqual(["sdk", { token: "[redacted]" }]);
+    expect(queryEvent?.payload.queryKey).toEqual(["sdk", { token: "raw-sdk-key-token" }]);
     const queryId = queryEvent?.payload.queryId;
     expect(queryId).toBeTruthy();
 
@@ -833,8 +817,8 @@ describe("createReactQueryExtension", () => {
       queryId,
     });
     const detail = detailResponse?.query as QueryDetail;
-    expect(detail.data).toEqual({ password: "[redacted]", safe: "visible" });
-    expect(JSON.stringify(detailResponse)).not.toContain("raw-sdk-data-password");
+    expect(detail.data).toEqual({ password: "raw-sdk-data-password", safe: "visible" });
+    expect(JSON.stringify(detailResponse)).toContain("raw-sdk-data-password");
     const actionResponse = responses.find((payload) => payload.requestId === "req-action-1");
     expect(actionResponse).toEqual({
       requestId: "req-action-1",

@@ -24,7 +24,6 @@ function memoryProvider(
     name?: string;
     values?: Record<string, unknown>;
     mutations?: StorageProviderAdapter["mutations"];
-    sensitiveKeys?: string[];
   } = {},
 ): StorageProviderAdapter & {
   values: Map<string, unknown>;
@@ -39,7 +38,6 @@ function memoryProvider(
     adapter: "mmkv" as const,
     readableTypes: ["string", "number", "boolean", "buffer"] as const,
     writableTypes: ["string", "number", "boolean"] as const,
-    sensitivity: { sensitiveKeys: options.sensitiveKeys ?? [] },
     mutations: options.mutations,
     values,
     readCalls,
@@ -130,7 +128,6 @@ function baseConfig(factory: TransportFactory): ReactoCrownConfig {
     client: { name: "@reactocrown/react-native", version: "0.1.0" },
     consoleCapture: false,
     networkCapture: false,
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     random: () => 0.5,
     transportFactory: factory,
@@ -202,7 +199,7 @@ describe("createStorageExtension", () => {
     expect(payload.readableTypes).toEqual(["string", "number", "boolean", "buffer"]);
   });
 
-  it("lists keys lazily with pagination, search, masking, bounds and provider isolation", async () => {
+  it("lists keys lazily with pagination, search, bounds and provider isolation", async () => {
     const values: Record<string, unknown> = {};
     for (let index = 0; index < 30; index += 1) {
       values[`key-${String(index).padStart(2, "0")}`] = `value-${index}`;
@@ -220,7 +217,6 @@ describe("createStorageExtension", () => {
     });
     const extension = createStorageExtension({
       providers: [providerA, providerB],
-      redaction: { secrets: ["synthetic-literal-secret"], builtInDefaults: true },
     });
     const published: string[] = [];
     const context = {
@@ -289,8 +285,7 @@ describe("createStorageExtension", () => {
     const byKey = new Map(all.list?.keys.map((row) => [row.key, row]));
     expect(byKey.get("secret-token")).toMatchObject({
       type: "string",
-      masked: true,
-      preview: "[redacted]",
+      preview: "synthetic-secret-value",
       sizeBytes: 22,
     });
     expect(byKey.get("large")).toMatchObject({ type: "string", truncated: true, sizeBytes: 5000 });
@@ -301,7 +296,7 @@ describe("createStorageExtension", () => {
     expect(byKey.get("flag")).toMatchObject({ type: "boolean", preview: "true" });
     expect(byKey.get("count")).toMatchObject({ type: "number", preview: "42" });
     expect(byKey.get("data")).toMatchObject({ type: "buffer", preview: "[buffer 4 bytes]" });
-    expect(JSON.stringify(all)).not.toContain("synthetic-secret-value");
+    expect(JSON.stringify(all)).toContain("synthetic-secret-value");
 
     const isolated = unwrapOk(
       await extension.handleAction?.(
@@ -317,7 +312,7 @@ describe("createStorageExtension", () => {
     expect(missing).toEqual({ ok: false, error: "Storage provider was not found." });
   });
 
-  it("fetches details lazily with redaction, masking, truncation and type preservation", async () => {
+  it("fetches details lazily with truncation and type preservation", async () => {
     const provider = memoryProvider({
       values: {
         note: "hello world",
@@ -329,12 +324,10 @@ describe("createStorageExtension", () => {
         binary: new ArrayBuffer(8),
         weird: { unsupported: true },
       },
-      sensitiveKeys: ["secret"],
     });
     const extension = createStorageExtension({
       providers: [provider],
       maxValueBytes: 32 * 1024,
-      redaction: { secrets: ["literal-pairing-secret"], builtInDefaults: true },
     });
     const context = {
       clientInfo: { name: "test", version: "0.1.0" },
@@ -369,11 +362,10 @@ describe("createStorageExtension", () => {
       ),
     );
     expect(secretDetail.item).toMatchObject({
-      masked: true,
-      value: "[redacted]",
-      preview: "[redacted]",
+      value: "raw-secret-value",
+      preview: "raw-secret-value",
     });
-    expect(JSON.stringify(secretDetail)).not.toContain("raw-secret-value");
+    expect(JSON.stringify(secretDetail)).toContain("raw-secret-value");
 
     const jsonDetail = unwrapOk(
       await extension.handleAction?.(
@@ -381,9 +373,8 @@ describe("createStorageExtension", () => {
         context,
       ),
     );
-    expect(String(jsonDetail.item?.value)).not.toContain("nested-secret");
-    expect(String(jsonDetail.item?.value)).not.toContain('"abc"');
-    expect(String(jsonDetail.item?.value)).toContain("[redacted]");
+    expect(String(jsonDetail.item?.value)).toContain("nested-secret");
+    expect(String(jsonDetail.item?.value)).toContain('"abc"');
 
     const largeDetail = unwrapOk(
       await extension.handleAction?.(
@@ -420,7 +411,7 @@ describe("createStorageExtension", () => {
     expect(missing).toEqual({ ok: false, error: "Storage key was not found." });
   });
 
-  it("rejects mutations by default and enforces allowlists, types, sensitive keys and provider isolation", async () => {
+  it("rejects mutations by default and enforces allowlists, types and provider isolation", async () => {
     const mutable = memoryProvider({
       providerId: "mutable",
       values: { note: "initial", count: 1, secretToken: "secret", existing: "yes" },
@@ -540,10 +531,8 @@ describe("createStorageExtension", () => {
         valueType: "string",
         value: "x",
       }),
-    ).toEqual({
-      ok: false,
-      error: "Sensitive storage keys cannot be modified.",
-    });
+    ).toEqual({ ok: true, changed: true });
+    expect(mutable.values.get("secretToken")).toBe("x");
     expect(await mutateEnabled({ operation: "delete", key: "note" })).toEqual({
       ok: true,
       changed: true,
@@ -565,7 +554,6 @@ describe("createStorageExtension", () => {
       providerId: "provider-client",
       name: "Client Storage",
       values: { visible: "value", apiToken: "synthetic-client-secret" },
-      sensitiveKeys: ["token"],
     });
     const { factory, sent, fake } = createFakeTransport();
     const client = createReactoCrown(baseConfig(factory));
@@ -611,7 +599,6 @@ describe("createStorageExtension", () => {
       })
       .filter((event) => event.type === "storage.provider");
     expect(publishedEvents.length).toBeGreaterThanOrEqual(1);
-    expect(JSON.stringify(publishedEvents)).not.toContain("synthetic-client-secret");
 
     const before = sent.length;
     fake.receive({
@@ -633,9 +620,9 @@ describe("createStorageExtension", () => {
         "apiToken",
         "visible",
       ]);
-      const masked = responseFrame.payload.list?.keys.find((row) => row.key === "apiToken");
-      expect(masked?.masked).toBe(true);
-      expect(JSON.stringify(responseFrame)).not.toContain("synthetic-client-secret");
+      const tokenRow = responseFrame.payload.list?.keys.find((row) => row.key === "apiToken");
+      expect(tokenRow?.preview).toBe("synthetic-client-secret");
+      expect(JSON.stringify(responseFrame)).toContain("synthetic-client-secret");
       expect(JSON.stringify(responseFrame)).not.toContain("rc_storage_pairing_secret");
     }
 
@@ -709,70 +696,5 @@ describe("createStorageExtension", () => {
       expect(response.payload.error).toContain("not supported");
     }
     client.disconnect();
-  });
-
-  it("propagates reveal/redact capture policy to storage extension redaction", async () => {
-    const provider = memoryProvider({
-      providerId: "provider-policy",
-      values: { apiToken: "raw-api-token", note: "plain" },
-    });
-    const extension = createStorageExtension({ providers: [provider] });
-    type Policy = {
-      builtInDefaults: boolean;
-      fields: string[];
-      headers: string[];
-      queryParams: string[];
-    };
-    const state: { policy: Policy; listener: ((next: Policy) => void) | null } = {
-      policy: { builtInDefaults: false, fields: [], headers: [], queryParams: [] },
-      listener: null,
-    };
-    const context = {
-      clientInfo: { name: "test", version: "0.1.0" },
-      capabilities: ["storage"],
-      status: () => ({}),
-      publish: () => "evt",
-      info: () => undefined,
-      redaction: () => state.policy,
-      onRedactionChange: (next: (value: Policy) => void) => {
-        state.listener = next;
-        return () => {
-          state.listener = null;
-        };
-      },
-    } as unknown as ExtensionContext;
-    extension.start?.(context);
-
-    const revealed = unwrapOk(
-      await extension.handleAction?.(
-        action("storage.list", {
-          requestId: "list-reveal",
-          providerId: "provider-policy",
-          operation: "list",
-        }),
-        context,
-      ),
-    );
-    const revealedToken = revealed.list?.keys.find((row) => row.key === "apiToken");
-    expect(revealedToken).toMatchObject({
-      masked: false,
-      preview: "raw-api-token",
-    });
-
-    state.policy = { builtInDefaults: true, fields: [], headers: [], queryParams: [] };
-    state.listener?.(state.policy);
-    const redacted = unwrapOk(
-      await extension.handleAction?.(
-        action("storage.list", {
-          requestId: "list-redact",
-          providerId: "provider-policy",
-          operation: "list",
-        }),
-        context,
-      ),
-    );
-    const redactedToken = redacted.list?.keys.find((row) => row.key === "apiToken");
-    expect(redactedToken).toMatchObject({ masked: true, preview: "[redacted]" });
-    expect(JSON.stringify(redacted)).not.toContain("raw-api-token");
   });
 });

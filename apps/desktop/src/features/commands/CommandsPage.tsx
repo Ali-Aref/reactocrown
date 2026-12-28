@@ -1221,7 +1221,7 @@ export function CommandsPage() {
                 <EmptyState
                   icon={History}
                   title="No command executions captured"
-                  description="Run an explicitly registered command from the Commands tab to record a sanitized outcome in this session's command-only history."
+                  description="Run an explicitly registered command from the Commands tab to record a bounded outcome in this session's command-only history."
                 />
               ) : (
                 <ul aria-label="Command execution history" data-testid="command-history-list">

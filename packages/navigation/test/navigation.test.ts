@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExtensionContext, PublishableEvent } from "@reactocrown/core";
-import { buildNavigationRedactor, resolveNavigationBounds } from "@reactocrown/core";
+import { resolveNavigationBounds } from "@reactocrown/core";
 import type {
   NavigationActionPayload,
   NavigationIntegrationPayload,
@@ -93,19 +93,10 @@ function expoState(): RawNavigationState {
 }
 
 const bounds = resolveNavigationBounds({ maxNodes: 100, maxParamBytes: 2048 });
-const redactor = buildNavigationRedactor({
-  redaction: {
-    fields: ["customerEmail"],
-    secrets: ["synthetic-nav-secret"],
-    builtInDefaults: true,
-  },
-});
-
 describe("navigation state normalization", () => {
-  it("normalizes nested stacks, tabs, params and redaction without inventing metadata", () => {
+  it("normalizes nested stacks, tabs and params without inventing metadata", () => {
     const snapshot = normalizeNavigationState(nestedState(), {
       provider: "react-navigation",
-      redactor,
       bounds,
     });
     expect(snapshot).not.toBeNull();
@@ -150,25 +141,24 @@ describe("navigation state normalization", () => {
     });
 
     const serialized = JSON.stringify(snapshot);
-    expect(serialized).not.toContain("raw-navigation-password");
-    expect(serialized).not.toContain("raw-navigation-token");
-    expect(serialized).not.toContain("synthetic@example.invalid");
-    expect(serialized).not.toContain("synthetic-nav-secret");
+    expect(serialized).toContain("raw-navigation-password");
+    expect(serialized).toContain("raw-navigation-token");
+    expect(serialized).toContain("synthetic@example.invalid");
+    expect(serialized).toContain("synthetic-nav-secret");
     expect(details.params).toEqual({
       id: "42",
-      password: "[redacted]",
-      customerEmail: "[redacted]",
-      note: "[redacted]",
+      password: "raw-navigation-password",
+      customerEmail: "synthetic@example.invalid",
+      note: "synthetic-nav-secret",
       safe: "visible",
     });
-    expect(activity.params).toEqual({ token: "[redacted]", page: 2 });
+    expect(activity.params).toEqual({ token: "raw-navigation-token", page: 2 });
     expect(home.params).toBeUndefined();
     expect(home.paramsTruncated).toBe(false);
 
     // Stable identities across unchanged re-normalization.
     const again = normalizeNavigationState(nestedState(), {
       provider: "react-navigation",
-      redactor,
       bounds,
     });
     expect(again!.nodes.map((node) => node.nodeId)).toEqual(nodes.map((node) => node.nodeId));
@@ -177,7 +167,6 @@ describe("navigation state normalization", () => {
   it("normalizes Expo Router nested routes using the pathname for the active leaf", () => {
     const snapshot = normalizeNavigationState(expoState(), {
       provider: "expo-router",
-      redactor,
       bounds,
       pathname: "/tasks/42?token=raw-query-token#hash",
     });
@@ -190,9 +179,9 @@ describe("navigation state normalization", () => {
     expect(leaf.stackIndex).toBe(1);
     expect(leaf.params).toEqual({
       id: "42",
-      apiToken: "[redacted]",
-      customerEmail: "[redacted]",
-      note: "[redacted]",
+      apiToken: "raw-dynamic-token",
+      customerEmail: "synthetic@example.invalid",
+      note: "synthetic-nav-secret",
     });
     expect(snapshot!.nodes.map((node) => node.name)).toEqual([
       "Root",
@@ -209,8 +198,7 @@ describe("navigation state normalization", () => {
       snapshot!.nodes.filter((node) => node.parentId === undefined).map((node) => node.depth),
     ).toEqual([0]);
     const serialized = JSON.stringify(snapshot);
-    expect(serialized).not.toContain("raw-dynamic-token");
-    expect(serialized).not.toContain("raw-query-token");
+    expect(serialized).toContain("raw-dynamic-token");
     // Only the active leaf receives the hook-provided pathname; other routes
     // do not receive fabricated paths.
     expect(snapshot!.nodes.filter((node) => node.path !== undefined)).toHaveLength(1);
@@ -225,7 +213,7 @@ describe("navigation state normalization", () => {
           { key: "second-key", name: "Second" },
         ],
       },
-      { provider: "react-navigation", redactor, bounds },
+      { provider: "react-navigation", bounds },
     );
     expect(snapshot).not.toBeNull();
     const [navigator, first] = snapshot!.nodes;
@@ -240,16 +228,14 @@ describe("navigation state normalization", () => {
       {
         routes: [{ params: { value: 1 } }],
       },
-      { provider: "expo-router", redactor, bounds },
+      { provider: "expo-router", bounds },
     );
     expect(unnamed).not.toBeNull();
     expect(unnamed!.current.name).toBe("(unnamed route)");
     expect(
-      normalizeNavigationState({ routes: [] }, { provider: "react-navigation", redactor, bounds }),
+      normalizeNavigationState({ routes: [] }, { provider: "react-navigation", bounds }),
     ).toBeNull();
-    expect(
-      normalizeNavigationState({}, { provider: "react-navigation", redactor, bounds }),
-    ).toBeNull();
+    expect(normalizeNavigationState({}, { provider: "react-navigation", bounds })).toBeNull();
   });
 
   it("enforces node, param, depth and size bounds with explicit truncation", () => {
@@ -265,7 +251,6 @@ describe("navigation state normalization", () => {
       { type: "tabs", index: 20, routes: wideRoutes },
       {
         provider: "react-navigation",
-        redactor,
         bounds: resolveNavigationBounds({ maxNodes: 12, maxParamBytes: 256 }),
       },
     );
@@ -310,16 +295,14 @@ describe("navigation state normalization", () => {
           { key: "deep-key", name: "Deep branch", state: deep },
         ],
       },
-      { provider: "react-navigation", redactor, bounds },
+      { provider: "react-navigation", bounds },
     );
     expect(deepSnapshot).not.toBeNull();
     expect(deepSnapshot!.current.name).toBe("Active leaf");
     expect(Math.max(...deepSnapshot!.nodes.map((node) => node.depth))).toBeLessThanOrEqual(16);
     expect(deepSnapshot!.routesTruncated).toBe(true);
     // An active path deeper than the protocol limit is rejected rather than fabricated.
-    expect(
-      normalizeNavigationState(deep, { provider: "react-navigation", redactor, bounds }),
-    ).toBeNull();
+    expect(normalizeNavigationState(deep, { provider: "react-navigation", bounds })).toBeNull();
   });
 });
 
@@ -358,8 +341,6 @@ function createContext(sessionId = "sess_nav_1"): CapturedContext {
       published.push(event);
       return `evt-${published.length}`;
     },
-    redaction: () => ({ builtInDefaults: false, fields: [], headers: [], queryParams: [] }),
-    onRedactionChange: () => () => undefined,
     info: () => undefined,
   };
   return {
@@ -424,11 +405,6 @@ describe("navigation extension lifecycle", () => {
     const fake = createFakeRef(nestedState());
     const extension = createReactNavigationExtension({
       navigationRef: fake.ref,
-      redaction: {
-        fields: ["customerEmail"],
-        secrets: ["synthetic-nav-secret"],
-        builtInDefaults: true,
-      },
     });
     const captured = createContext();
     const teardown = extension.start?.(captured.context);
@@ -453,7 +429,7 @@ describe("navigation extension lifecycle", () => {
         toRouteId: firstState.currentRouteId,
       }),
     ]);
-    expect(JSON.stringify(captured.published)).not.toContain("raw-navigation-password");
+    expect(JSON.stringify(captured.published)).toContain("raw-navigation-password");
 
     // Re-reporting the identical reference state must not duplicate events.
     extension.report();
@@ -522,13 +498,7 @@ describe("navigation extension lifecycle", () => {
 
   it("publishes reconnect snapshots for new sessions without duplicate listeners and stays inert before connect", () => {
     const state = nestedState();
-    const extension = createExpoRouterNavigationExtension({
-      redaction: {
-        fields: ["customerEmail"],
-        secrets: ["synthetic-nav-secret"],
-        builtInDefaults: true,
-      },
-    });
+    const extension = createExpoRouterNavigationExtension();
     const captured = createContext();
     captured.setState("connecting");
     const teardown = extension.start?.(captured.context);
@@ -541,7 +511,7 @@ describe("navigation extension lifecycle", () => {
     expect(stateEvents(captured.published)).toHaveLength(1);
     expect(integrationEvents(captured.published)[0]?.provider).toBe("expo-router");
     expect(captured.published.find((event) => event.type === "navigation.state")).toBeDefined();
-    expect(JSON.stringify(captured.published)).not.toContain("synthetic@example.invalid");
+    expect(JSON.stringify(captured.published)).toContain("synthetic@example.invalid");
 
     // Reconnect with a new server session: republish integration/snapshot and
     // initial history entry for the new session.

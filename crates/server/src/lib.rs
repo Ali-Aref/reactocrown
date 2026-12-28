@@ -661,8 +661,8 @@ impl ServerControl {
         self.cancel.cancel();
     }
 
-    /// Sends the narrow capture/privacy policy to every connected session.
-    /// Clients may only narrow their own capture or add redaction.
+    /// Sends the narrow capture policy to every connected session.
+    /// Clients may only narrow their own capture.
     pub fn broadcast_capture_policy(&self, payload: CapturePolicyPayload) -> usize {
         let mut sent = 0usize;
         for session_id in self.registry.session_ids() {

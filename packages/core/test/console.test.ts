@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   consoleArgsToLog,
   createReactoCrown,
-  createRedactor,
   registerConsoleCapture,
   type ReactoCrownConfig,
   type Transport,
@@ -95,7 +94,6 @@ function config(overrides: Partial<ReactoCrownConfig> = {}): ReactoCrownConfig {
     token: "rc_console_test_token",
     client: { name: "@reactocrown/react-native", version: "0.1.0", appName: "Console Test" },
     capabilities: ["logs"],
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     ...overrides,
   };
@@ -163,9 +161,9 @@ describe("opt-in reversible console interception", () => {
     if (info?.type === "log.entry") {
       expect(info.payload.message).toBe("Visible message");
       expect(info.payload.source).toBe("console.info");
-      expect(JSON.stringify(info.payload.args)).not.toContain("secret-token");
+      expect(JSON.stringify(info.payload.args)).toContain("secret-token");
       expect(JSON.stringify(info.payload.args)).toContain("shown");
-      expect(info.payload.args?.[0]).toMatchObject({ token: "[redacted]", safe: "shown" });
+      expect(info.payload.args?.[0]).toMatchObject({ token: "secret-token", safe: "shown" });
     }
     const errorEvent = events[5];
     if (errorEvent?.type === "log.entry") {
@@ -236,13 +234,13 @@ describe("opt-in reversible console interception", () => {
     const client = createReactoCrown(config({ consoleCapture: true }));
     const circular: Record<string, unknown> = { name: "root" };
     circular.self = circular;
-    const entry = consoleArgsToLog("info", [circular], createRedactor());
+    const entry = consoleArgsToLog("info", [circular]);
     expect(entry.message).toContain("[Circular]");
     client.disconnect();
     expect(console.info).toBe(original);
 
     const error = new Error("boom");
-    const errorEntry = consoleArgsToLog("error", [error, { password: "secret" }], createRedactor());
+    const errorEntry = consoleArgsToLog("error", [error, { password: "secret" }]);
     expect(errorEntry.message).toBe("Error: boom");
     expect(errorEntry.stack).toContain("Error: boom");
     expect(errorEntry.args).toHaveLength(1);

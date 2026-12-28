@@ -110,61 +110,10 @@ export function isStatePathAllowed(path: string, allowedPatterns: readonly strin
   return false;
 }
 
-export function isSensitivePath(path: string, sensitivePatterns: readonly string[]): boolean {
-  const segments = parseStatePath(path);
-  if (!segments || segments.length === 0) {
-    return false;
-  }
-  for (const candidate of sensitivePatterns) {
-    const pattern = parseStatePath(candidate);
-    if (pattern && pattern.length > 0 && pathMatchesPattern(segments, pattern)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function isValidSensitivePathPattern(pattern: string): boolean {
-  const segments = parseStatePath(pattern);
-  return segments !== null && segments.length > 0;
-}
-
 export function isValidAllowedPathPattern(pattern: string): boolean {
   const segments = parseStatePath(pattern);
   return segments !== null && segments.length > 0;
 }
-/**
- * Replaces values at matching sensitive paths with `[redacted]` on a plain
- * JSON structure, returning a new value without mutating the input.
- */
-export function maskSensitivePaths(
-  value: JsonValue,
-  sensitivePathSegments: readonly PathPattern[],
-): JsonValue {
-  if (sensitivePathSegments.length === 0) {
-    return value;
-  }
-  const mask = (node: JsonValue, segments: string[]): JsonValue => {
-    for (const pattern of sensitivePathSegments) {
-      if (pathMatchesPattern(segments, pattern)) {
-        return "[redacted]";
-      }
-    }
-    if (Array.isArray(node)) {
-      return node.map((item, index) => mask(item, [...segments, String(index)]));
-    }
-    if (node !== null && typeof node === "object") {
-      const result: Record<string, JsonValue> = {};
-      for (const [key, item] of Object.entries(node)) {
-        result[key] = mask(item, [...segments, key]);
-      }
-      return result;
-    }
-    return node;
-  };
-  return mask(value, []);
-}
-
 export function readValueAtSegments(
   root: unknown,
   segments: readonly string[],

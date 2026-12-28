@@ -12,7 +12,7 @@ schema/queries). Covers `crates/storage`, log ingestion in
 
 ```text
 Expo / React Native app (opt-in console hook or explicit SDK methods)
-  -> @reactocrown/core (redaction + bounds + batching)
+  -> @reactocrown/core (bounding + bounds + batching)
   -> crates/server (authenticated, validated event.batch)
   -> crates/core (session-scoped normalization, dedupe, bounded preview)
        ├─ non-blocking bounded enqueue ──> crates/storage worker thread
@@ -66,17 +66,17 @@ UNIQUE(session_id, event_id))`
 - `event_id` uniqueness is scoped to a session; the worker uses
   `INSERT OR IGNORE` so replaying a duplicate event ID is harmless.
 
-### Sanitization and bounds
+### Bounding and bounds
 
-- Redaction happens in the SDK before queueing/batching when **Show sensitive
+- Bounding happens in the SDK before queueing/batching when **Show sensitive
   values** is off (the default is on, so built-in and desktop-configured rules
-  are skipped for new captures). The engine applies a second pass in redacted
-  mode and validates bounds in both modes; exports always re-redact:
+  are skipped for new captures). The engine applies a second pass in bounded
+  mode and validates bounds in both modes; exports always re-bound:
   - sensitive JSON keys (authorization, cookie, token/password/secret/PIN,
-    API keys, session IDs, card/SSN-like keys) are replaced with `[redacted]`
-    recursively in structured arguments while redaction is active;
+    API keys, session IDs, card/SSN-like keys) are replaced with `captured value`
+    recursively in structured arguments while bounding is active;
   - common `Bearer`, `key=value`, `key: value` and query-parameter patterns are
-    masked in text;
+    bounded in text;
   - the current pairing credential is passed as an extra literal secret and is
     removed from captured messages/stacks.
 - Stored detail bounds: message `8,192` characters, source `128`, stack
@@ -137,7 +137,7 @@ UNIQUE(session_id, event_id))`
   and explains that deletion is not forensic erasure.
 - Export writes `reactocrown.logs.v1` pretty JSON into
   `app_data_dir()/exports/reactocrown-logs-<session>-<timestamp>.json` (mode
-  `0600`) with session metadata and up to `max_export_logs` full sanitized log
+  `0600`) with session metadata and up to `max_export_logs` full bounded log
   details; `truncated` reports if the export cap was reached. Exports never
   include pairing credentials. Save-dialog/import tooling arrives with Sessions
   in Sprint 11.
@@ -159,7 +159,7 @@ UNIQUE(session_id, event_id))`
 
 - Header: title/badge (LIVE, PAUSED, HISTORY or Demo fixture), runtime console
   subtitle, session selector (live session, recent stored sessions, fictional
-  demo fixture), sanitized Export, and confirmed Clear.
+  demo fixture), bounded Export, and confirmed Clear.
 - Toolbar: search with `Ctrl/Cmd+F`, source filter, Pause/Resume live view,
   Auto-scroll switch, Word wrap toggle, timestamp display selector (clock,
   date + time, elapsed). Level pills show session counts for All/Trace/Debug/
@@ -195,19 +195,19 @@ Array<"trace"|"debug"|"log"|"info"|"warn"|"error"> }`, disabled by default.
   wrapped method. Disconnecting the last listener restores the original
   functions; disabled mode installs nothing.
 - Error values keep their stack; non-string first arguments are safely
-  serialized into a bounded redacted message while all original arguments are
+  serialized into a bounded bounded message while all original arguments are
   passed through the normal serializer (circular values become
   `"[Circular]"`, oversized/deep structures are bounded).
 - Message/source/stack truncation now reserves space for the truncation marker
-  so sanitized text remains within the protocol character limits.
+  so bounded text remains within the protocol character limits.
 
 ## Tests and verification hooks
 
 - `crates/storage`: migration/reopen persistence, keyset cursor boundaries,
-  session scoping, sanitization and export, retention (per-session, global,
+  session scoping, bounding and export, retention (per-session, global,
   age), clear isolation, unknown-session errors, 10,000-log high-volume fixture
   and measured timings.
-- `crates/core`: attached-storage persistence and second-pass redaction of the
+- `crates/core`: attached-storage persistence and second-pass bounding of the
   pairing credential/sensitive fields; dropped-event accounting and duplicate
   IDs; existing protocol/server/core suites remain green.
 - `packages/core/test/console.test.ts`: disabled mode inert, all level mappings,

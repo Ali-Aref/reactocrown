@@ -1,13 +1,5 @@
 # Desktop shell architecture (through Sprint 11)
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 ## Runtime shape
 
 ```text
@@ -89,17 +81,14 @@ and security contract is in [protocol.md](protocol.md).
 
 ## Preferences schema (`schemaVersion: 4`)
 
-Schema v4 extends Sprint 01/Sprint 12 fields with `revealSensitiveValues`
-(default `true`, "Show sensitive values"), plus appearance density/font
+Schema v4 extends Sprint 01/Sprint 12 fields with appearance density/font
 size/locked teal accent, startup workspace/auto-start/reopen previous session,
 pairing TTL (`5–1440` minutes, default 8 hours), capture/retention quotas,
-custom redaction fields/headers/query params, excluded endpoints, SDK
-queue/body policy and customizable palette/sidebar/search keys. Schema
-v1–v3 documents migrate in place with safe defaults (new reveal profiles
-default on; the legacy 30-minute pairing default becomes 8 hours); future
-versions are rejected. See
-[settings-and-privacy.md](settings-and-privacy.md) for the full field table,
-runtime application path, read-boundary masking and `control.capture_policy`
+excluded endpoints, SDK queue/body policy and customizable
+palette/sidebar/search keys. Schema v1–v3 documents migrate in place with safe
+defaults (the legacy 30-minute pairing default becomes 8 hours); future
+versions are rejected. See [settings-and-privacy.md](settings-and-privacy.md)
+for the full field table, runtime application path and `control.capture_policy`
 contract.
 
 The Rust and TypeScript normalizers mirror each other and have separate unit
@@ -192,14 +181,14 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
 - **Events/bounds:** `navigation.integration`, `navigation.state` and
   `navigation.action` additive v1 events with shared schemas/fixtures and
   strict Rust/TS validators. Stable hashed node IDs, hierarchy/depth ≤16,
-  ≤200 nodes (extension default 100), redacted names/paths/params (≤32 items,
+  ≤200 nodes (extension default 100), bounded names/paths/params (≤32 items,
   1024-char strings, depth 8, 2 KiB default params) and observed-only
   `initial`/`route_change`/`back` history. Requires the `navigation`
   capability; no remote navigation commands exist.
 - **Storage migration 7:** `navigation_integrations`, `navigation_states`,
   `navigation_nodes` (ordinal pre-order), `navigation_history` (event-ID
   idempotent, newest-first cap default 200/max 1000) with node cap default
-  200, param bytes default 4 KiB, second-pass redaction, active-path-preserving
+  200, param bytes default 4 KiB, second-pass bounding, active-path-preserving
   truncation, cascade retention and session isolation.
 - **IPC/UI:** typed Tauri commands `get_navigation_integration`,
   `get_navigation_state`, `list_navigation_history(sessionId, limit?, offset?)`;
@@ -222,7 +211,7 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
 - **Package (`packages/react-query`):** `@reactocrown/react-query` (peer
   `@tanstack/react-query >=5 <6`, tested 5.108.9) attaches one explicitly
   supplied `QueryClient` using public cache/query/observer APIs only. It
-  publishes bounded redacted metadata snapshots (`query.integration`,
+  publishes bounded bounded metadata snapshots (`query.integration`,
   `query.query`, `query.mutation`, `query.removed`), coalesces updates in a
   microtask, hashes stable wire IDs from TanStack's query hash/mutation
   identity, caps tracking (default 100 queries/50 mutations; ceilings 200/100),
@@ -234,7 +223,7 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   schemas/fixtures; server pending query requests cap 32, 5 s timeout, mismatch
   ignore, disconnect cleanup, no retry. SQLite migration 6 adds
   `query_integrations`, `query_entries`, `mutation_entries` with second-pass
-  redaction, value-byte caps, per-session pruning, cascade retention and lazy
+  bounding, value-byte caps, per-session pruning, cascade retention and lazy
   persisted detail. Query events require `queries` capability. See
   [query-inspector.md](query-inspector.md).
 - **IPC/UI:** typed Tauri commands `get_query_integration`, `list_queries`,
@@ -266,26 +255,26 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   `storage.provider` events, handles `storage.list`/`storage.get`/
   `storage.mutate` actions, paginates/limits key scans (default 2,000, max
   5,000; 25 default/50 max rows), previews (160/192 chars), lazy detail
-  values (32 KiB default, 48 KiB ceiling), masks sensitive keys to
-  `[redacted]`, redacts JSON strings/literal secrets and rejects mutations
+  values (32 KiB default, 48 KiB ceiling), bounds sensitive keys to
+  `captured value`, bounds JSON strings/literal secrets and rejects mutations
   unless a provider explicitly enables allowlisted keys/types/operations.
 - **Protocol/storage/server:** additive `storage.provider` events plus
   correlated `control.storage_request`/`control.storage_response` messages,
   shared schema/fixture/validator coverage, SQLite migration 5
   (`storage_providers`, bounded `storage_keys`, cascade retention,
-  `reactocrown.storage.v1` sanitized export), and server pending storage
+  `reactocrown.storage.v1` bounded export), and server pending storage
   request correlation (32 global, 5 s timeout, mismatch ignore, disconnect
   cleanup, no retry). See [storage-inspector.md](storage-inspector.md).
 - **Desktop UI (`features/storage/`):** `/storage` route with provider/instance
   selector, counts/readable/writable types, searchable paged key/value preview
-  table (key, preview, type, size, masked/truncated/unsupported flags), lazy
+  table (key, preview, type, size, bounded/truncated/unsupported flags), lazy
   raw/JSON detail with copy controls, resizable right/bottom detail inspector,
   confirmed add/edit/delete/clear dialogs with visible errors/acknowledgements,
-  sanitized export, health/error/demo/history/unsupported states and live
+  bounded export, health/error/demo/history/unsupported states and live
   storage count triggers. Demo fixtures are isolated fictional data.
 - **Playground:** real `createMMKV({ id: "playground-mmkv" })` and default
   AsyncStorage registered together before connect; synthetic keys incl.
-  JSON/number/boolean/buffer/large/masked values; Storage lab buttons and a
+  JSON/number/boolean/buffer/large/bounded values; Storage lab buttons and a
   next-connect toggle enabling allowlisted MMKV test mutations only
   (AsyncStorage stays read-only). Native dev client rebuild is required for
   the new MMKV/AsyncStorage native modules.
@@ -302,12 +291,12 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   teardown is idempotent, isolated, Fast Refresh safe (late async start
   teardown still runs) and an old unregister cannot remove a newer
   registration with the same name. `onConnect` runs on each welcome; actions
-  are dispatched only to an owning extension; state publication is sanitized
+  are dispatched only to an owning extension; state publication is bounded
   and bounded before enqueue. Disabled mode remains inert.
 - **`@reactocrown/zustand` (`packages/zustand`):** Zustand is a compatible
   peer dependency (`>=4.5 <6`, workspace tests 5.1.1). Registers named stores
   with public `getState`/`subscribe`/optional `setState`; captures bounded
-  redacted snapshots, masks configured sensitive paths, coalesces rapid
+  bounded snapshots, bounds configured sensitive paths, coalesces rapid
   updates into path diffs (falling back to replacement snapshots when bounds
   are exceeded), tracks revisions, publishes fresh snapshots on connect/resync,
   and applies only explicitly enabled+allowlisted primitive edits that pass
@@ -324,7 +313,7 @@ Native macOS/Windows behavior is not claimed from jsdom or Linux results.
   `state_stores` holds the current bounded snapshot/allowlist/revision/resync
   flag per session+store; `state_changes` holds bounded previous/current diff
   history (default 200 changes/store, latest 100 returned). Snapshots ≤48 KiB
-  default, values ≤8 KiB, stores ≤64/session. Second-pass redaction includes
+  default, values ≤8 KiB, stores ≤64/session. Second-pass bounding includes
   sensitive keys, sensitive path segments and literal secrets; duplicate/stale
   revisions are ignored, gaps set `resync_required` without corrupting the
   current snapshot, snapshots clear gaps. Existing v1–v3 databases migrate in
@@ -400,7 +389,7 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   instrumentation (`networkCapture`) under a shared `globalThis` symbol hook,
   preserving original promises/responses/errors/aborts/XHR behavior. Fetch
   implementations built on XHR are not double-captured; Axios works through the
-  XHR adapter. Request/response bodies are captured by default (redacted per
+  XHR adapter. Request/response bodies are captured by default (bounded per
   policy and explicitly disableable in SDK config). Responses use the protocol
   event budget by default and are omitted rather than truncated for
   streams/oversized/unsupported payloads. Hook installs on connect and is restored on disconnect/terminal
@@ -424,7 +413,7 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   route: summary strip, filters/search, live pause/resume catch-up from SQLite,
   confirmed clear, persisted preserve switch, column resize/visibility menu,
   virtualized sortable table with 5,000-row cap, lazy detail tabs, Copy cURL,
-  Copy Response, sanitized request/session exports and honest
+  Copy Response, bounded request/session exports and honest
   empty/error/demo/history states.
 - `tools/fixture-api/server.mjs` (`pnpm dev:fixtures`) provides deterministic
   loopback `127.0.0.1:7070` endpoints and fictional data for manual/playground
@@ -442,11 +431,11 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   a bounded command channel. See
   [log-storage.md](log-storage.md) for schema, bounds, cursors, export format
   and measurements.
-- `Core::with_storage_and_ttl` enqueues sanitized session metadata, log events,
+- `Core::with_storage_and_ttl` enqueues bounded session metadata, log events,
   dropped counters and session end records in order. The previous in-memory
   preview remains bounded for connection cards; Logs persists through SQLite.
 - Tauri commands expose only typed log operations. `export_session_logs` writes
-  sanitized JSON under `app-data/exports/` with mode `0600`; no raw SQL or
+  bounded JSON under `app-data/exports/` with mode `0600`; no raw SQL or
   arbitrary file paths cross the webview boundary.
 - The live channel still sends coalesced preview updates; the Logs page treats
   them as a trigger and reads authoritative metadata pages from SQLite, so
@@ -457,7 +446,7 @@ updated_at_ms)` only; existing v1/v2 databases upgrade in place. Session
   commands, TanStack Virtual for rows, metadata-only pages, a 12,000-row window
   cap, lazy detail fetches, 60-second detail cache, pause/resume catch-up,
   auto-scroll/unseen indicator, word wrap, timestamp display modes, repeat
-  grouping, confirmed scoped clear and sanitized export.
+  grouping, confirmed scoped clear and bounded export.
 - `@reactocrown/core` adds opt-in reversible console interception
   (`consoleCapture`), a shared global hook keyed by `Symbol.for(...)` for Fast
   Refresh safety, a recursion depth guard, stack capture and bounded eager
@@ -497,15 +486,15 @@ parameters, permissions, shortcut?, handler })` returns an idempotent
 - **Protocol/events:** `command.registry` event plus correlated
   `control.command_request`/`control.command_response` messages with shared
   Ts/Rust validators and fixtures. Requests are primitive-only params; results
-  are bounded/redacted JSON (16 KiB, depth 8) or bounded safe errors.
+  are bounded/bounded JSON (16 KiB, depth 8) or bounded safe errors.
   `handleCommandRequest` deduplicates request ids, validates parameters against
   the registered descriptor and never evaluates code or shell commands.
 - **Engine/storage:** `Core` accepts command registry events only for the
-  `commands` capability, tracks registered ids, records sanitized execution
+  `commands` capability, tracks registered ids, records bounded execution
   outcomes and emits `CoreEvent::Commands`. SQLite migration 8 adds
   `command_registries`, `command_descriptors` and `command_executions` with FK
   cascade, idempotent request ids, cap default 200/max 1000, second-pass
-  redaction and session isolation. `ServerControl::request_command` enforces
+  bounding and session isolation. `ServerControl::request_command` enforces
   live-session + registered-id authorization, bounded pending requests,
   timeout/duplicate/disconnect behavior and no automatic retry.
 - **IPC/UI:** typed `get_command_registry`, `list_command_history` and
@@ -544,10 +533,10 @@ parameters, permissions, shortcut?, handler })` returns an idempotent
   Browser preview shows a clearly labeled fictional sessions fixture with
   mutating actions disabled.
 - **Archives and dialogs:** `reactocrown.session.v1` (`schemaVersion 1`) covers
-  sanitized session metadata and all captured inspector sections; export uses a
+  bounded session metadata and all captured inspector sections; export uses a
   bounded `BufWriter`/limit writer to a `0600` temp file then atomic rename;
   import checks regular `.json` file and `max_import_bytes`, reads bounded
-  bytes, strictly validates format/version/root fields/counts/ids, re-redacts
+  bytes, strictly validates format/version/root fields/counts/ids, re-bounds
   with the current pairing credential and imports into a fresh historical
   `imported` session (duplicate original ids become `<stem>-copy<n>`); partial
   failure cleans up the new session. Native open/save dialogs run only in Rust

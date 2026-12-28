@@ -1,5 +1,4 @@
 import {
-  buildNavigationRedactor,
   resolveNavigationBounds,
   sanitizeNavigationActionPayload,
   sanitizeNavigationIntegrationPayload,
@@ -8,10 +7,8 @@ import {
   sanitizeNavigationStatePayload,
   sanitizeNavigationText,
   type ExtensionContext,
-  type ExtensionRedactionPolicy,
   type NavigationBoundsConfig,
   type ReactoCrownExtension,
-  type RedactionConfig,
 } from "@reactocrown/core";
 import {
   MAX_NAVIGATION_DEPTH,
@@ -65,8 +62,6 @@ export interface NavigationObservation {
 export interface NavigationExtensionConfig extends NavigationBoundsConfig {
   /** Defaults to "navigation". Must be unique per client. */
   name?: string;
-  /** Client redaction rules applied in addition to core defaults. */
-  redaction?: RedactionConfig;
   /** React Navigation ref or Expo Router `useNavigationContainerRef()` result. */
   navigationRef?: NavigationRefLike;
   /** Explicit alternate state source (e.g. hook-backed observation). */
@@ -96,7 +91,6 @@ export interface NormalizedNavigationSnapshot {
 
 export interface NormalizeNavigationOptions {
   provider: NavigationProvider;
-  redactor: ReturnType<typeof buildNavigationRedactor>;
   bounds?: ReturnType<typeof resolveNavigationBounds>;
   pathname?: string | null;
   maxParamBytes?: number;
@@ -116,7 +110,6 @@ type ResolvedExtensionConfig = {
   getState?: () => RawNavigationState | null | undefined;
   subscribe?: (listener: () => void) => () => void;
   getPathname?: () => string | null | undefined;
-  redactor: ReturnType<typeof buildNavigationRedactor>;
   bounds: ReturnType<typeof resolveNavigationBounds>;
 };
 
@@ -187,10 +180,7 @@ function navigatorName(navigatorType: string, depth: number): string {
   }
 }
 
-function safePathname(
-  raw: string | null | undefined,
-  redactor: ReturnType<typeof buildNavigationRedactor>,
-): string | undefined {
+function safePathname(raw: string | null | undefined): string | undefined {
   if (typeof raw !== "string" || raw.length === 0) {
     return undefined;
   }
@@ -198,7 +188,7 @@ function safePathname(
   if (withoutQuery.length === 0) {
     return undefined;
   }
-  return sanitizeNavigationPath(withoutQuery, redactor);
+  return sanitizeNavigationPath(withoutQuery);
 }
 
 /**
@@ -216,7 +206,6 @@ export function normalizeNavigationState(
   }
   const bounds = options.bounds ?? resolveNavigationBounds();
   const maxParamBytes = options.maxParamBytes ?? bounds.maxParamBytes;
-  const redactor = options.redactor;
   const collected: NavigationNodePayload[] = [];
   let truncated = false;
   let activeLeaf: NavigationNodePayload | null = null;
@@ -253,7 +242,7 @@ export function normalizeNavigationState(
     if (parentId !== undefined) {
       rawNavigator.parentId = parentId;
     }
-    const sanitizedNavigator = sanitizeNavigationNodePayload(rawNavigator, redactor, maxParamBytes);
+    const sanitizedNavigator = sanitizeNavigationNodePayload(rawNavigator, maxParamBytes);
     if (!sanitizedNavigator) {
       return;
     }
@@ -286,8 +275,7 @@ export function normalizeNavigationState(
       const routeNameRaw =
         typeof route.name === "string" && route.name.length > 0 ? route.name : "(unnamed route)";
       const routeName =
-        sanitizeNavigationText(routeNameRaw, redactor, MAX_NAVIGATION_NAME_CHARS) ??
-        "(unnamed route)";
+        sanitizeNavigationText(routeNameRaw, MAX_NAVIGATION_NAME_CHARS) ?? "(unnamed route)";
       const routeIdentity =
         typeof route.key === "string" && route.key.length > 0
           ? `key:${route.key}`
@@ -302,9 +290,9 @@ export function normalizeNavigationState(
       let rawPath: string | undefined =
         typeof route.path === "string" && route.path.length > 0 ? route.path : undefined;
       if (!hasChildState && routeActive && options.pathname) {
-        rawPath = safePathname(options.pathname, redactor) ?? rawPath;
+        rawPath = safePathname(options.pathname) ?? rawPath;
       } else if (rawPath !== undefined) {
-        rawPath = safePathname(rawPath, redactor);
+        rawPath = safePathname(rawPath);
       }
       const rawScreen: NavigationNodePayload = {
         nodeId: routeNodeId,
@@ -327,7 +315,7 @@ export function normalizeNavigationState(
       if (route.params !== undefined) {
         rawScreen.params = route.params as JsonValue;
       }
-      const sanitizedScreen = sanitizeNavigationNodePayload(rawScreen, redactor, maxParamBytes);
+      const sanitizedScreen = sanitizeNavigationNodePayload(rawScreen, maxParamBytes);
       if (!sanitizedScreen) {
         truncated = true;
         continue;
@@ -362,7 +350,7 @@ export function normalizeNavigationState(
     routesTruncated: truncated,
     nodes: collected,
   };
-  const sanitizedState = sanitizeNavigationStatePayload(rawStatePayload, redactor, bounds);
+  const sanitizedState = sanitizeNavigationStatePayload(rawStatePayload, bounds);
   if (!sanitizedState) {
     return null;
   }
@@ -424,21 +412,10 @@ export function createNavigationExtension(
     getState: config.getState,
     subscribe: config.subscribe,
     getPathname: config.getPathname,
-    redactor: buildNavigationRedactor(config),
     bounds: resolveNavigationBounds(config),
-  };
-  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
-    resolved.redactor.configure({
-      fields: [...(config.redaction?.fields ?? []), ...policy.fields],
-      headers: [...(config.redaction?.headers ?? []), ...policy.headers],
-      queryParams: [...(config.redaction?.queryParams ?? []), ...policy.queryParams],
-      secrets: config.redaction?.secrets,
-      builtInDefaults: config.redaction?.builtInDefaults === true || policy.builtInDefaults,
-    });
   };
   let disposed = false;
   let contextRef: ExtensionContext | null = null;
-  let unsubscribeRedaction: (() => void) | null = null;
   const unsubscribers: Array<() => void> = [];
   let cachedObservation: NavigationObservation | null = null;
   let lastSessionId: string | null = null;
@@ -519,7 +496,7 @@ export function createNavigationExtension(
     snapshot: NormalizedNavigationSnapshot,
     now: number,
   ): NavigationActionPayload | null {
-    const path = sanitizeNavigationPath(snapshot.current.path, resolved.redactor);
+    const path = sanitizeNavigationPath(snapshot.current.path);
     const payload: NavigationActionPayload = {
       actionId: `nav_${now.toString(36)}_${actionCounter}`,
       kind,
@@ -542,7 +519,7 @@ export function createNavigationExtension(
     if (typeof snapshot.stackDepth === "number") {
       payload.stackDepth = Math.min(64, Math.max(0, snapshot.stackDepth));
     }
-    return sanitizeNavigationActionPayload(payload, resolved.redactor);
+    return sanitizeNavigationActionPayload(payload);
   }
 
   function publishAction(action: NavigationActionPayload | null): void {
@@ -569,7 +546,6 @@ export function createNavigationExtension(
     const pathname = currentPathname(observation);
     const snapshot = normalizeNavigationState(rawState, {
       provider: resolved.provider,
-      redactor: resolved.redactor,
       bounds: resolved.bounds,
       pathname,
     });
@@ -636,11 +612,7 @@ export function createNavigationExtension(
       if (previousRouteId !== undefined) {
         payload.previousRouteId = previousRouteId;
       }
-      const sanitizedState = sanitizeNavigationStatePayload(
-        payload,
-        resolved.redactor,
-        resolved.bounds,
-      );
+      const sanitizedState = sanitizeNavigationStatePayload(payload, resolved.bounds);
       if (sanitizedState) {
         const published = contextRef.publish({
           type: "navigation.state",
@@ -729,8 +701,6 @@ export function createNavigationExtension(
       return;
     }
     disposed = true;
-    unsubscribeRedaction?.();
-    unsubscribeRedaction = null;
     for (const unsubscribe of unsubscribers.splice(0)) {
       try {
         unsubscribe();
@@ -753,14 +723,6 @@ export function createNavigationExtension(
         return () => undefined;
       }
       contextRef = context;
-      if (typeof context.redaction === "function") {
-        applyRedactionPolicy(context.redaction());
-      }
-      unsubscribeRedaction?.();
-      unsubscribeRedaction =
-        typeof context.onRedactionChange === "function"
-          ? context.onRedactionChange(applyRedactionPolicy)
-          : null;
       if (resolved.navigationRef && typeof resolved.navigationRef.addListener === "function") {
         try {
           const unsubscribe = resolved.navigationRef.addListener("state", handleChange);
@@ -794,9 +756,6 @@ export function createNavigationExtension(
         return;
       }
       contextRef = context;
-      if (typeof context.redaction === "function") {
-        applyRedactionPolicy(context.redaction());
-      }
       observe(false);
     },
     report(observation) {

@@ -230,7 +230,7 @@ export function LogsPage() {
       const result = await exportSessionLogs(selectedSession.sessionId);
       pushToast({
         title: "Logs exported",
-        description: `${result.logCount} sanitized log${result.logCount === 1 ? "" : "s"} written to ${result.path}${
+        description: `${result.logCount} log${result.logCount === 1 ? "" : "s"} written to ${result.path}${
           result.truncated ? " · export limit reached" : ""
         }`,
         variant: "info",
@@ -238,7 +238,7 @@ export function LogsPage() {
     } catch (error) {
       pushToast({
         title: "Export failed",
-        description: describeError(error, "The sanitized log export could not be written."),
+        description: describeError(error, "The log export could not be written."),
         variant: "error",
       });
     } finally {
@@ -461,7 +461,7 @@ export function LogsPage() {
             <span
               title={
                 canExport
-                  ? "Write a sanitized log export to the app data exports folder"
+                  ? "Write a log export to the app data exports folder"
                   : isDemo
                     ? "Demo fixture rows are fictional and cannot be exported."
                     : "Connect a live session or reopen a stored session with logs first."
@@ -545,7 +545,7 @@ export function LogsPage() {
           <DialogBody>
             <p className="text-[12px] leading-relaxed text-secondary">
               Clearing removes rows from the local SQLite log store only. It is not a guarantee of
-              forensic erasure. Sanitized exports already written to disk are not modified.
+              forensic erasure. Exports already written to disk are not modified.
             </p>
           </DialogBody>
           <DialogFooter>

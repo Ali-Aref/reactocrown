@@ -16,7 +16,6 @@
           "type": "string",
           "sizeBytes": 23,
           "preview": "Editable synthetic note",
-          "masked": false,
           "truncated": false
         }
       ],

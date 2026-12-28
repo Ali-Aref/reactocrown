@@ -237,7 +237,7 @@ function makeNodes(): NavigationNodeRecord[] {
       stackIndex: 1,
       params: {
         id: "42",
-        token: "[redacted]",
+        token: "demo-live-token-42",
         filter: "open",
       },
     }),
@@ -378,17 +378,13 @@ describe("NavigationPage", () => {
       within(tree).getByRole("button", { name: /Inspect route task\/\[id\]/ }),
     ).toHaveAttribute("aria-pressed", "false");
 
-    // Selecting the dynamic route exposes its redacted params and read-only state.
+    // Selecting the dynamic route exposes its captured params and read-only state.
     await user.click(within(tree).getByRole("button", { name: /Inspect route task\/\[id\]/ }));
     expect(await screen.findByText("Demo · read-only")).toBeInTheDocument();
     expect((await screen.findAllByText("demo_task_detail")).length).toBeGreaterThan(0);
     expect((await screen.findAllByText(/Fictional demo task detail/)).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/demo-secret|raw-token|synthetic@example/)).not.toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /Sensitive parameter keys and configured secrets are shown because Show sensitive values is on/,
-      ),
-    ).toBeInTheDocument();
+    expect((await screen.findAllByText(/demo-route-token-1a2b/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/demo\.customer@example\.test/)).length).toBeGreaterThan(0);
     expect(screen.getByText("Navigation history for this route")).toBeInTheDocument();
     // No remote navigation controls are offered.
     expect(
@@ -528,7 +524,7 @@ describe("NavigationPage", () => {
     await user.click(within(tree).getByRole("button", { name: /Inspect route task\/\[id\]/ }));
     expect((await screen.findAllByText("task/[id]")).length).toBeGreaterThan(0);
     expect(screen.getByText("Stack index")).toBeInTheDocument();
-    expect(screen.getAllByText(/\[redacted\]/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/demo-live-token-42/).length).toBeGreaterThan(0);
     expect(screen.getByText("Snapshot captured")).toBeInTheDocument();
 
     // History lazy loading uses bounded pages; loading older increases the limit.

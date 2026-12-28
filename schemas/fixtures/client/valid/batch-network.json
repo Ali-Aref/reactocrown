@@ -14,11 +14,11 @@
         "payload": {
           "requestId": "req-001",
           "method": "GET",
-          "url": "http://127.0.0.1:7070/v1/tasks?token=[redacted]",
+          "url": "http://127.0.0.1:7070/v1/tasks?token=synthetic-fixture-token",
           "transport": "fetch",
           "requestHeaders": {
             "accept": "application/json",
-            "authorization": "[redacted]"
+            "authorization": "synthetic-fixture-value"
           }
         }
       },
@@ -37,7 +37,12 @@
           },
           "responseBody": {
             "value": {
-              "tasks": [{ "id": "tsk_9f1c", "title": "Ship v1.4 beta" }],
+              "tasks": [
+                {
+                  "id": "tsk_9f1c",
+                  "title": "Ship v1.4 beta"
+                }
+              ],
               "synthetic": true
             },
             "bytes": 124,

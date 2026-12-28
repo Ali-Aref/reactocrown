@@ -186,7 +186,6 @@ export function createPlaygroundStorageExtension(
     providerId: PLAYGROUND_MMKV_PROVIDER_ID,
     name: "Playground MMKV",
     instance: mmkv,
-    sensitivity: { sensitiveKeys: ["apiToken", "password", "secret"] },
     mutations: {
       enabled: options.mutationsEnabled,
       allowedKeys: [...PLAYGROUND_MMKV_MUTATION_KEYS],
@@ -201,11 +200,9 @@ export function createPlaygroundStorageExtension(
     providerId: PLAYGROUND_ASYNC_PROVIDER_ID,
     name: "AsyncStorage (default)",
     storage: AsyncStorage,
-    sensitivity: { sensitiveKeys: ["password", "token", "secret"] },
   });
   return createStorageExtension({
     name: "playground-storage",
     providers: [mmkvProvider, asyncProvider],
-    redaction: { fields: ["customerEmail"] },
   });
 }

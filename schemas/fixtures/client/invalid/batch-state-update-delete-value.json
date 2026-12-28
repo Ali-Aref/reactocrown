@@ -13,7 +13,13 @@
         "payload": {
           "storeId": "cart-store",
           "revision": 2,
-          "changes": [{ "path": "checkout.coupon", "kind": "delete", "value": "nope" }]
+          "changes": [
+            {
+              "path": "checkout.coupon",
+              "kind": "delete",
+              "value": "nope"
+            }
+          ]
         }
       }
     ]

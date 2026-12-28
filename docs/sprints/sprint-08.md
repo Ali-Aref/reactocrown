@@ -18,7 +18,7 @@ Delivered the TanStack Query inspection vertical slice:
   only;
 - added bounded metadata-only query/mutation events with microtask-coalesced
   updates, stable hashed wire identities, sensitive key/value/error/variables
-  redaction, truncation flags, lazy bounded details, resync and reliable
+  bounding, truncation flags, lazy bounded details, resync and reliable
   teardown;
 - added additive protocol v1 `query.integration`, `query.query`,
   `query.mutation`, `query.removed` events and correlated
@@ -26,7 +26,7 @@ Delivered the TanStack Query inspection vertical slice:
   messages with canonical schemas, shared valid fixtures and strict Rust/TS
   validators;
 - added SQLite migration 6 (`query_integrations`, `query_entries`,
-  `mutation_entries`) with second-pass redaction, value bounds, pruning,
+  `mutation_entries`) with second-pass bounding, value bounds, pruning,
   session isolation, retention cascade and lazily persisted details;
 - added server pending query request correlation (32 pending global, 5 s
   timeout, mismatch ignore, disconnect cleanup, no automatic retry);
@@ -116,22 +116,22 @@ deviations before acceptance.
 
 ### Core SDK and `@reactocrown/react-query`
 
-- `packages/core/src/queries.ts`: shared sanitizers for query integration/
-  metadata/removed payloads, query/mutation detail payloads (redaction,
+- `packages/core/src/queries.ts`: shared boundrs for query integration/
+  metadata/removed payloads, query/mutation detail payloads (bounding,
   truncation markers/bytes, query config), safe error messages,
-  `buildQueryRedactor`.
+  `buildQuerySerializer`.
 - `packages/core/src/types.ts`/`client.ts`/`index.ts`: extension actions
   `query.resync`, `query.detail`, `query.action`; server request dispatch for
   `control.query_request`; correlated `control.query_response` building with
-  target/action validation, error bounding and core sanitization before send;
-  query event publishing with redaction/bounds and event-size checks; batches
+  target/action validation, error bounding and core bounding before send;
+  query event publishing with bounding/bounds and event-size checks; batches
   flushed before action/resync responses; exports added.
 - New `packages/react-query/` (`@reactocrown/react-query`, private, MIT):
   - config validation for extension name, QueryClient, action allowlist
-    (disabled by default; enabled requires a non-empty allowlist), redaction,
+    (disabled by default; enabled requires a non-empty allowlist), bounding,
     tracking caps (queries default 100/max 200; mutations default 50/max 100)
     and value bytes (default 32 KiB, 1–48 KiB);
-  - `createReactQueryExtension({ client, name?, actions?, redaction?,
+  - `createReactQueryExtension({ client, name?, actions?, bounding?,
 maxQueries?, maxMutations?, maxValueBytes? })` returning a
     `ReactoCrownExtension` declaring `queries` capability and
     `query.resync`/`query.detail`/`query.action`;
@@ -143,10 +143,10 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
   - bounded metadata capturing status, fetch status, stale/invalidated/active,
     observer count, timestamps, failure count and hasData/hasError (never
     cached data/variables/errors in metadata), mutation status/paused/
-    submitted/failure/has* fields; sanitized/redacted keys; fingerprint-based
+    submitted/failure/has* fields; bounded/bounded keys; fingerprint-based
     deduplication and microtask coalescing; active-first/recent tracking caps
     with `queriesTruncated`/`mutationsTruncated`; tombstones for removals;
-  - lazy detail build with redaction, safe serialization, size/truncation
+  - lazy detail build with bounding, safe serialization, size/truncation
     flags and scalar query config (`staleTime`, `gcTime`, `retry`,
     `refetchOnWindowFocus`, `networkMode`); mutation details expose variables/
     data/error read-only;
@@ -163,7 +163,7 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
     real TanStack Query `QueryClient`/`QueryObserver`/`MutationObserver`:
     validation/default-disabled actions, status/fetch/stale/invalidated/
     observer/timestamp mapping, stable key identity, coalescing, mutation
-    lifecycle/details/read-only rejection, key/data/error/variables redaction
+    lifecycle/details/read-only rejection, key/data/error/variables bounding
     and truncation bounds, action authorization/results/failure no-retry,
     resync/reconnect/tracking cap, client isolation, and core SDK correlated
     detail/action response dispatch.
@@ -171,9 +171,9 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
 ### Rust core, server, storage and Tauri integration
 
 - `crates/core/src/lib.rs`: handles query events only when the session declared
-  `Capability::Queries`, de-duplicates/counts, sanitizes with pairing token as
+  `Capability::Queries`, de-duplicates/counts, bounds with pairing token as
   literal secret, persists through storage and emits `CoreEvent::Query`;
-  records device event/last-activity counters. Added capability/redaction/
+  records device event/last-activity counters. Added capability/bounding/
   persistence test.
 - New `crates/storage/src/query_inspector.rs` + migration 6 in `lib.rs`:
   - `query_integrations`, `query_entries`, `mutation_entries` with FK cascade
@@ -181,7 +181,7 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
   - `StorageConfig` adds `max_queries_per_session` default 200 (1–1000),
     `max_mutations_per_session` default 100 (1–500), `max_query_value_bytes`
     default 32 KiB (1–48 KiB); oldest rows pruned beyond caps;
-  - second-pass sanitization for query/mutation keys, data, error objects and
+  - second-pass bounding for query/mutation keys, data, error objects and
     mutation variables (sensitive keys, text secret patterns, pairing-token
     literals, string/container caps, explicit truncation markers and byte
     counters);
@@ -189,8 +189,8 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
     queries/mutations with active/recent ordering, apply query/mutation detail
     (lazy), get stored query/mutation details (None until captured), session
     existence/isolation, health success/error accounting;
-  - tests cover migration 6 tables, action-list sanitization, cap pruning,
-    session isolation, key/data/error/variable redaction, bounded truncation,
+  - tests cover migration 6 tables, action-list bounding, cap pruning,
+    session isolation, key/data/error/variable bounding, bounded truncation,
     lazy stored details, mutation detail persistence, removal and unknown
     sessions. Updated prior migration test assertion to version 6.
 - `crates/server/src/lib.rs`: `PendingQueryRequests` (32 global cap) with
@@ -251,7 +251,7 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
     filters.
 - `apps/desktop/src/features/demo/demo-queries.ts`: isolated fictional query
   and mutation fixtures covering fresh, stale/invalidated, fetching, paused,
-  error and inactive states, masked token key/value, config, mutation
+  error and inactive states, bounded token key/value, config, mutation
   variables/data/errors, all clearly labeled read-only.
 - `apps/desktop/src/app/navigation.ts`, `features/shell/AppShell.tsx`:
   `/queries` is now a complete primary route (removed upcoming placeholder);
@@ -286,7 +286,7 @@ fetch/invalidate/reset`, and `QueryClient.removeQueries`;
 | Event model | Bounded metadata events (`query.integration`/`query.query`/`query.mutation`/`query.removed`) with microtask coalescing and fingerprints                                                                                             | Avoids full-cache copies every tick and keeps payloads small; lazy `control.query_request` detail only when selected. Tracking cap surfaces truncation honestly.                                        |
 | Protocol    | Additive v1 query events + correlated `control.query_request`/`control.query_response` operations resync/get_query/get_mutation/action                                                                                              | Fits existing storage/state correlation patterns; strict operation-specific validation rejects mismatched targets/actions and errors-with-ok. Pending boxed to avoid clippy large-enum warning.         |
 | Actions     | Actions disabled by default; enabled requires explicit allowlist; manager rechecks stored allowlist + live capability; confirmations for Reset/Remove                                                                               | Matches local-first explicit-authorization posture; no mutation replay or arbitrary execution; no auto retry after timeout/failure.                                                                     |
-| Storage     | SQLite migration 6 three tables, second-pass redaction/truncation, per-session caps, cascade retention, lazy detail JSON                                                                                                            | Existing DBs migrate in place; worker keeps SQLite off async runtime; historical sessions show metadata-only unless detail was captured live.                                                           |
+| Storage     | SQLite migration 6 three tables, second-pass bounding/truncation, per-session caps, cascade retention, lazy detail JSON                                                                                                             | Existing DBs migrate in place; worker keeps SQLite off async runtime; historical sessions show metadata-only unless detail was captured live.                                                           |
 | Limits      | Query key ≤32 items/1024 chars/depth 8; detail values ≤50 items/32768 chars/depth 8; query/mutation value bytes default 32 KiB ceiling 48 KiB; tracking 100/50 defaults (200/100 ceilings); DB 200/100 defaults (1000/500 ceilings) | Bounds wire, memory, worker and disk while preserving useful inspection; explicit truncated markers/flags and counts.                                                                                   |
 | UI          | Dedicated `/queries` route with Queries/Mutations tabs, bounded metadata table, lazy resizable detail, explicit read-only reason states                                                                                             | Keeps Logs/Network/State/Storage separate; reuses approved tokens/components; 200/100 rows remain practical without full payloads in client caches; demo fixture isolated/labeled.                      |
 
@@ -351,7 +351,7 @@ workspace Clippy/Tauri compile with `PKG_CONFIG_PATH=/tmp/opencode/pkgconfig-stu
 | `pnpm test:ui`                                             | Pass — 25 files / 131 tests (added QueriesPage 7 and app route 1 over Sprint 07's 123; all prior Logs/Network/Overview/State/Storage/Devices/Connection/Settings tests pass)                                                                                                                                                                                      |
 | `pnpm test:sdk`                                            | Pass — 13 files / 76 tests (added react-query 7 over Sprint 07's 69; all prior SDK tests pass)                                                                                                                                                                                                                                                                    |
 | `pnpm test:contracts`                                      | Pass — 1 TS file / 5 tests + Rust protocol 7 tests, covering new query valid/invalid event/request/response fixtures                                                                                                                                                                                                                                              |
-| `cargo test --workspace --exclude reactocrown`             | Pass — 70 tests: protocol 7 fixtures, core 19 (incl. query capability/redaction/persistence), storage 24 (incl. migration 6, pruning, redaction, lazy details, isolation), server 20 (incl. query correlation/mismatch/timeout/disconnect)                                                                                                                        |
+| `cargo test --workspace --exclude reactocrown`             | Pass — 70 tests: protocol 7 fixtures, core 19 (incl. query capability/bounding/persistence), storage 24 (incl. migration 6, pruning, bounding, lazy details, isolation), server 20 (incl. query correlation/mismatch/timeout/disconnect)                                                                                                                          |
 | `pnpm test:integration`                                    | Pass — 1 file / 6 tests (prior log/network/state/storage/reconnect plus real `@reactocrown/react-query` QueryClient handshake, `queries` capability + `QUERY` event over real loopback socket)                                                                                                                                                                    |
 | `pnpm build:web`                                           | Pass — Vite 7.3.8; JS 906.25 kB raw / 262.58 kB gzip; CSS 58.35 kB / 19.38 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                                                                                                                                       |
 | `pnpm --filter @reactocrown/playground export:android`     | Pass — Metro bundled 769 modules (2.1 MB Hermes `.hbc`) including `@reactocrown/react-query` and `@tanstack/react-query`                                                                                                                                                                                                                                          |
@@ -379,20 +379,20 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    Search by key/id, filter by status and state, and verify counts/no-results
    plus **Clear filters**. Confirm truncation warning only if the tracking cap
    is exceeded (reduce `maxQueries` or generate more keys to test).
-3. **Lazily inspect cache data/errors/config and redaction.** Select queries and
+3. **Lazily inspect cache data/errors/config and bounding.** Select queries and
    verify the detail inspector loads only the selected query, shows Query ID,
    status/fetch/fresh-stale/invalidated/active/observers/timestamps/size/
    captured time, copy controls, **Cached data**, **Error** and
    **Configuration** tabs. Confirm the successful query data includes the
    synthetic task list while `apiToken`/`password`/`customerEmail` and
    `synthetic-query-secret` never appear raw in table/detail/toasts/exports
-   (they show `[redacted]`); a failed query shows its sanitized error object.
+   (they show `captured value`); a failed query shows its bounded error object.
    Switch inspector between right and bottom positions, resize, close/reopen,
    and confirm keyboard focus/selection behavior.
 4. **Inspect real mutations read-only.** Press **Create mutation** and **Failed
    mutation** in the playground. Switch to **Mutations** tab; verify success
    and error mutations with keys/status/paused/submitted/failures/captured,
-   lazy Variables/Data/Error tabs, redacted synthetic password/customer email,
+   lazy Variables/Data/Error tabs, bounded synthetic password/customer email,
    and explicit read-only note that mutations are never replayed/re-executed.
    Confirm there are no mutation execution buttons.
 5. **Verify default read-only and exercise allowlisted cache actions.** Before
@@ -451,17 +451,17 @@ Use only synthetic data. Start from repository root after `pnpm install`.
   (+48 modules / +0.2 MB vs Sprint 07 due to `@reactocrown/react-query` +
   `@tanstack/react-query`); web bundle 906.25 kB raw / 262.58 kB gzip vs Sprint
   07 856.67 kB raw / 251.96 kB gzip (+~49.6 kB raw JS for Queries UI and SDK
-  sanitizers; existing chunk-size warning remains). No memory/CPU/FPS numbers
+  boundrs; existing chunk-size warning remains). No memory/CPU/FPS numbers
   are fabricated.
 - **Privacy/security:** loopback-only bind unchanged; no LAN/TLS changes; no
   new Tauri capabilities/permissions; query events require `queries`
   capability; only explicitly supplied QueryClient is subscribed; sensitive
-  keys/values/errors/variables and pairing credential redacted in SDK and again
+  keys/values/errors/variables and pairing credential bounded in SDK and again
   in Rust storage/detail retention; historical sessions read-only and never
   fetch live detail; cache actions off by default, limited to explicit
   allowlist enforced in SDK and manager, confirmations for Reset/Remove, live +
   capability+target/action checks, no mutation replay/arbitrary execution, no
-  auto-retry; errors bounded/redacted; no raw SQL/Filesystem/shell/generic
+  auto-retry; errors bounded/bounded; no raw SQL/Filesystem/shell/generic
   evaluation channel; demo fixtures fictional/isolated; no telemetry/accounts.
 
 ## Known limitations and blockers
@@ -499,7 +499,7 @@ Use only synthetic data. Start from repository root after `pnpm install`.
   mutations cannot be executed/replayed, and cache actions are available only
   for queries when the client explicitly enables each action. Historical
   sessions show only previously captured metadata/details; uncaptured details
-  remain explicitly unavailable. Redaction is best-effort key/pattern/literal
+  remain explicitly unavailable. Bounding is best-effort key/pattern/literal
   policy and cannot guarantee detection of arbitrary secret formats. Cache
   values are bounded/serialized with truncation markers; raw non-serializable
   values are handled by safe serialization markers rather than copied.

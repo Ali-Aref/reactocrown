@@ -1,13 +1,5 @@
 # Sessions library, indexed search and portable archives (Sprint 11)
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 Status: implemented in Sprint 11. Covers the SQLite session library metadata in
 `crates/storage/src/sessions.rs`, portable archive import/export in
 `crates/storage/src/archive.rs`, Tauri IPC and native file dialogs in
@@ -154,7 +146,7 @@ demo fixtures do not call these IPC commands.
 ```
 
 - **Scope:** one session only; no pairing credentials, device aliases or data
-  from other sessions. Every section is re-redacted on export with sensitive
+  from other sessions. Every section is re-bounded on export with sensitive
   keys/text patterns and the current pairing credential as a literal secret;
   logs/network/storage/state/query caps still apply and set `truncated`.
 - **Validation and limits:** `parse_session_archive(bytes, config)` enforces
@@ -169,7 +161,7 @@ demo fixtures do not call these IPC commands.
   If the original session id is unused it is preserved; if it already exists a
   new unique id `<stem>-copy<n>` is generated and the result reports
   `duplicate: true` with `originalSessionId` and `sessionId`.
-- **Import behavior:** imported rows are re-sanitized through the same
+- **Import behavior:** imported rows are re-bounded through the same
   per-feature storage helpers with the current pairing credential and written
   into a new session marked `status = 'imported'`, `imported = true`, with an
   end timestamp and read-only historical semantics. State/storage/query/
@@ -195,7 +187,7 @@ demo fixtures do not call these IPC commands.
   library rename/search/pagination/delete, FTS and short-term fallback search,
   crash recovery to `interrupted`, session-count and byte-budget retention,
   full archive export/import round-trip across all inspector sections,
-  duplicate import ids, redaction of logs/network/state/storage/query values and
+  duplicate import ids, bounding of logs/network/state/storage/query values and
   malformed/invalid/oversized/future-version/unknown-field rejection.
 - Desktop UI tests cover the fictional preview Sessions page, desktop library
   summary/search/open/rename/export, delete confirmation/cancel and import

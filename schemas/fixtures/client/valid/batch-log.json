@@ -36,8 +36,8 @@
           "stack": "Error: Render failed\n    at App (App.tsx:12:3)",
           "args": [
             {
-              "authorization": "[redacted]",
-              "token": "[redacted]"
+              "authorization": "synthetic-fixture-value",
+              "token": "synthetic-fixture-value"
             }
           ]
         }

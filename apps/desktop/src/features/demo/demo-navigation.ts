@@ -94,8 +94,8 @@ const DEMO_NODES: NavigationNodeRecord[] = [
     params: {
       id: "demo-42",
       filter: "open",
-      token: "[redacted]",
-      customerEmail: "[redacted]",
+      token: "demo-route-token-1a2b",
+      customerEmail: "demo.customer@example.test",
       note: "Fictional demo task detail",
     },
   }),

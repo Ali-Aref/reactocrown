@@ -98,7 +98,7 @@ export const DEMO_LOGS: readonly DemoLogEntry[] = [
     level: "info",
     source: "auth/session",
     message: "Demo session refreshed",
-    data: { expiresInSec: 900, token: "[redacted fixture]", userId: "demo-user-7" },
+    data: { expiresInSec: 900, token: "demo-session-token-abc123", userId: "demo-user-7" },
   },
   {
     id: "demo-log-007",
@@ -205,11 +205,11 @@ export const DEMO_REQUESTS: readonly DemoRequest[] = [
     durationMs: 142,
     requestSize: 312,
     responseSize: 1840,
-    requestHeaders: { ...JSON_HEADERS, authorization: "Bearer [redacted fixture]" },
+    requestHeaders: { ...JSON_HEADERS, authorization: "Bearer demo-auth-token-7f3a" },
     responseHeaders: {
       "content-type": "application/json",
       "x-request-id": "demo-req-001",
-      "set-cookie": "[redacted]",
+      "set-cookie": "demo_session=fixture-session-1234; Path=/; HttpOnly",
     },
     requestBody: null,
     responseBody: {
@@ -359,7 +359,7 @@ export const DEMO_REQUESTS: readonly DemoRequest[] = [
       "content-type": "application/json",
       "x-request-id": "demo-req-006",
     },
-    requestBody: { cartId: "demo-cart-1", paymentToken: "[redacted]" },
+    requestBody: { cartId: "demo-cart-1", paymentToken: "demo-payment-token-9c2e" },
     responseBody: {
       error: {
         code: "DEMO_FIXTURE_FAILURE",
@@ -412,7 +412,7 @@ export const DEMO_REQUESTS: readonly DemoRequest[] = [
     responseSize: null,
     requestHeaders: { ...JSON_HEADERS, "content-type": "application/json" },
     responseHeaders: {},
-    requestBody: { cartId: "demo-cart-1", paymentToken: "[redacted]" },
+    requestBody: { cartId: "demo-cart-1", paymentToken: "demo-payment-token-9c2e" },
     responseBody: null,
     responseBodyUnavailable: "The request was cancelled before a response was received.",
     responseNote: null,
@@ -430,7 +430,7 @@ export const DEMO_REQUESTS: readonly DemoRequest[] = [
     durationMs: 2010,
     requestSize: 112,
     responseSize: null,
-    requestHeaders: { ...JSON_HEADERS, authorization: "Bearer [redacted fixture]" },
+    requestHeaders: { ...JSON_HEADERS, authorization: "Bearer demo-auth-token-7f3a" },
     responseHeaders: {},
     requestBody: null,
     responseBody: null,

@@ -34,11 +34,8 @@ import {
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
-  type ExtensionRedactionPolicy,
   type ReactoCrownExtension,
-  type RedactionConfig,
 } from "./types";
-import { createRedactor, isDefaultSensitiveKey, type Redactor } from "./redaction";
 
 const PROVIDER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const MAX_KEYS_SCANNED_FLOOR = 100;
@@ -52,7 +49,6 @@ const PREVIEW_CHARS_FLOOR = 32;
 const DEFAULT_PREVIEW_CHARS = 160;
 const DEFAULT_PAGE_LIMIT = 25;
 const MAX_WRITE_BYTES = 16 * 1024;
-const REDACTED_TEXT = "[redacted]";
 
 export interface StorageAdapterEntry {
   type: StorageValueType;
@@ -80,11 +76,6 @@ export interface StorageProviderMutations {
   allowClear?: boolean;
 }
 
-export interface StorageProviderSensitivity {
-  /** Extra key names (case-insensitive) whose values must stay masked. */
-  sensitiveKeys?: string[];
-}
-
 export interface StorageProviderAdapter {
   providerId: string;
   name: string;
@@ -93,7 +84,6 @@ export interface StorageProviderAdapter {
   readableTypes: StorageSupportedType[];
   /** Data types this storage library can write. */
   writableTypes: StorageWritableType[];
-  sensitivity?: StorageProviderSensitivity;
   mutations?: StorageProviderMutations;
   /** Lists key names only; values are fetched separately and lazily. */
   listKeys(): string[] | Promise<string[]>;
@@ -110,7 +100,6 @@ export interface StorageExtensionConfig {
   /** Defaults to "storage-inspector". */
   name?: string;
   providers: StorageProviderAdapter[];
-  redaction?: RedactionConfig;
   /** Maximum key names scanned per listing (default 2000, ceiling 5000). */
   maxKeysScanned?: number;
   /** Maximum value bytes returned by get (default 32 KiB, ceiling 48 KiB). */
@@ -134,7 +123,6 @@ interface ResolvedProvider {
   allowDelete: boolean;
   allowClear: boolean;
   mutationsEnabled: boolean;
-  sensitiveKeys: string[];
 }
 
 function hasControlCharacter(value: string): boolean {
@@ -192,49 +180,6 @@ function isValidKeyName(value: string): boolean {
   return count >= 1 && count <= MAX_STORAGE_KEY_CHARS && !hasControlCharacter(value);
 }
 
-function keySegments(key: string): string[] {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .split(/[^A-Za-z0-9]+/)
-    .map((part) => part.trim().toLowerCase())
-    .filter((part) => part.length > 0);
-}
-
-function isSensitiveStorageKey(
-  redactor: Redactor,
-  extraKeys: readonly string[],
-  key: string,
-): boolean {
-  if (redactor.isSensitiveKey(key)) {
-    return true;
-  }
-  const lower = key.toLowerCase();
-  if (extraKeys.some((candidate) => lower.includes(candidate))) {
-    return true;
-  }
-  const segments = keySegments(key);
-  if (segments.some((segment) => redactor.isSensitiveKey(segment))) {
-    return true;
-  }
-  return segments.join("") !== "" && redactor.isSensitiveKey(segments.join(""));
-}
-
-/** Mutation guard keeps built-in sensitive-key protection even in reveal mode. */
-function isSensitiveStorageKeyGuard(
-  redactor: Redactor,
-  extraKeys: readonly string[],
-  key: string,
-): boolean {
-  if (isSensitiveStorageKey(redactor, extraKeys, key)) {
-    return true;
-  }
-  const segments = keySegments(key);
-  if (segments.some((segment) => isDefaultSensitiveKey(segment))) {
-    return true;
-  }
-  return segments.join("") !== "" && isDefaultSensitiveKey(segments.join(""));
-}
-
 function boundedChars(value: string, maxChars: number, marker = "…[truncated]"): string {
   const limit = Math.max(1, Math.floor(maxChars));
   const chars = Array.from(value);
@@ -249,8 +194,8 @@ function boundedChars(value: string, maxChars: number, marker = "…[truncated]"
   return kept.join("");
 }
 
-function sanitizeStorageText(redactor: Redactor, value: string, maxChars: number): string {
-  return boundedChars(redactor.redactString(value), maxChars);
+function sanitizeStorageText(value: string, maxChars: number): string {
+  return boundedChars(value, maxChars);
 }
 
 function sanitizePreviewText(value: string, maxChars: number): string {
@@ -258,7 +203,7 @@ function sanitizePreviewText(value: string, maxChars: number): string {
   return boundedChars(singleLine, Math.max(1, maxChars));
 }
 
-function redactJsonRecord(value: unknown, redactor: Redactor, depth: number): JsonValue {
+function sanitizeJsonRecord(value: unknown, depth: number): JsonValue {
   if (depth > MAX_JSON_DEPTH) {
     return "[MaxDepth]";
   }
@@ -269,12 +214,12 @@ function redactJsonRecord(value: unknown, redactor: Redactor, depth: number): Js
     return Number.isFinite(value) ? value : String(value);
   }
   if (typeof value === "string") {
-    return sanitizeStorageText(redactor, value, MAX_STORAGE_WRITE_STRING_CHARS);
+    return sanitizeStorageText(value, MAX_STORAGE_VALUE_STRING_CHARS);
   }
   if (Array.isArray(value)) {
     const items = value
       .slice(0, MAX_STORAGE_VALUE_ITEMS)
-      .map((item) => redactJsonRecord(item, redactor, depth + 1));
+      .map((item) => sanitizeJsonRecord(item, depth + 1));
     if (value.length > MAX_STORAGE_VALUE_ITEMS) {
       items.push(`[+${value.length - MAX_STORAGE_VALUE_ITEMS} items]`);
     }
@@ -292,12 +237,8 @@ function redactJsonRecord(value: unknown, redactor: Redactor, depth: number): Js
     }
     const result: Record<string, JsonValue> = {};
     for (const [key, item] of entries.slice(0, MAX_STORAGE_VALUE_ITEMS)) {
-      const safeKey = sanitizeStorageText(redactor, key, 128);
-      if (redactor.isSensitiveKey(key)) {
-        result[safeKey] = REDACTED_TEXT;
-        continue;
-      }
-      result[safeKey] = redactJsonRecord(item, redactor, depth + 1);
+      const safeKey = sanitizeStorageText(key, 128);
+      result[safeKey] = sanitizeJsonRecord(item, depth + 1);
     }
     if (total > MAX_STORAGE_VALUE_ITEMS) {
       result["…"] = `[+${total - MAX_STORAGE_VALUE_ITEMS} keys]`;
@@ -307,82 +248,47 @@ function redactJsonRecord(value: unknown, redactor: Redactor, depth: number): Js
   return "[Unserializable]";
 }
 
-function looksLikeJsonContainer(value: string): boolean {
-  const trimmed = value.trim();
-  return (
-    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-    (trimmed.startsWith("[") && trimmed.endsWith("]"))
-  );
-}
-
-/** Redacts a storage string, including JSON-encoded containers without breaking valid JSON. */
-function sanitizeStorageStringValue(
-  raw: string,
-  redactor: Redactor,
-  maxStringChars: number,
-): { value: string; redactedJson: boolean } {
-  const whole = redactor.redactString(raw);
-  if (
-    raw.length <= Math.max(MAX_STORAGE_VALUE_STRING_CHARS * 2, 256) &&
-    looksLikeJsonContainer(raw)
-  ) {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed !== null && typeof parsed === "object") {
-        const redacted = redactJsonRecord(parsed, redactor, 1);
-        const serialized = JSON.stringify(redacted);
-        if (typeof serialized === "string") {
-          return { value: boundedChars(serialized, maxStringChars), redactedJson: true };
-        }
-      }
-    } catch {
-      // Not valid JSON; fall back to literal string redaction.
-    }
-  }
-  return { value: boundedChars(whole, maxStringChars), redactedJson: false };
-}
-
 function sanitizeStoredValue(
   raw: JsonValue,
   valueType: StorageValueType,
-  redactor: Redactor,
   maxBytes: number,
 ): { value: JsonValue; previewSource: string; truncated: boolean } {
   if (valueType === "string") {
     const rawString = typeof raw === "string" ? raw : String(raw);
     const maxChars = Math.min(MAX_STORAGE_VALUE_STRING_CHARS, Math.max(1, maxBytes));
-    const { value } = sanitizeStorageStringValue(rawString, redactor, maxChars);
     const rawChars = Array.from(rawString).length;
-    const truncated = rawChars > maxChars || utf8ByteLength(value) > maxBytes;
-    const bounded = truncated ? boundedChars(value, Math.min(maxChars, maxBytes)) : value;
+    const truncated = rawChars > maxChars || utf8ByteLength(rawString) > maxBytes;
+    const bounded = truncated ? boundedChars(rawString, Math.min(maxChars, maxBytes)) : rawString;
     return { value: bounded, previewSource: bounded, truncated };
   }
   if (valueType === "number") {
     if (typeof raw === "number" && Number.isFinite(raw)) {
       return { value: raw, previewSource: String(raw), truncated: false };
     }
-    return { value: REDACTED_TEXT, previewSource: REDACTED_TEXT, truncated: false };
+    const fallback = String(raw);
+    return { value: fallback, previewSource: fallback, truncated: false };
   }
   if (valueType === "boolean") {
     if (typeof raw === "boolean") {
       return { value: raw, previewSource: raw ? "true" : "false", truncated: false };
     }
-    return { value: REDACTED_TEXT, previewSource: REDACTED_TEXT, truncated: false };
+    const fallback = String(raw);
+    return { value: fallback, previewSource: fallback, truncated: false };
   }
   if (valueType === "buffer") {
     const encoded = typeof raw === "string" ? raw : "";
     const truncated = Array.from(encoded).length > maxBytes;
     return {
       value: truncated ? boundedChars(encoded, maxBytes) : encoded,
-      previewSource: REDACTED_TEXT,
+      previewSource: `[buffer ${encoded.length} chars]`,
       truncated,
     };
   }
   const fallback =
     typeof raw === "string" ? raw : raw === null ? "null" : (JSON.stringify(raw) ?? "null");
   return {
-    value: sanitizeStorageText(redactor, fallback, 128),
-    previewSource: REDACTED_TEXT,
+    value: sanitizeStorageText(fallback, 128),
+    previewSource: sanitizeStorageText(fallback, 128),
     truncated: false,
   };
 }
@@ -411,10 +317,7 @@ function clampSize(value: unknown): number {
   return Math.min(1_000_000_000, Math.max(0, Math.floor(value)));
 }
 
-function parseProviderConfig(
-  config: StorageExtensionConfig,
-  redactor: Redactor,
-): ResolvedProvider[] {
+function parseProviderConfig(config: StorageExtensionConfig): ResolvedProvider[] {
   if (!Array.isArray(config.providers) || config.providers.length === 0) {
     throw new Error("A storage extension requires at least one registered provider.");
   }
@@ -539,26 +442,16 @@ function parseProviderConfig(
         `Storage provider "${provider.providerId}" enables clear without clearEntries.`,
       );
     }
-    const sensitiveKeys: string[] = [];
-    for (const candidate of provider.sensitivity?.sensitiveKeys ?? []) {
-      if (typeof candidate !== "string" || candidate.trim().length === 0) {
-        continue;
-      }
-      const normalized = candidate.trim().toLowerCase();
-      if (!sensitiveKeys.includes(normalized)) {
-        sensitiveKeys.push(normalized);
-      }
-    }
     const mutationsEnabled = mutationsRequested && anyMutation;
     const payload: StorageProviderPayload = {
       providerId: provider.providerId,
-      name: sanitizeStorageText(redactor, name, MAX_STORAGE_PROVIDER_NAME_CHARS),
+      name: sanitizeStorageText(name, MAX_STORAGE_PROVIDER_NAME_CHARS),
       adapter: provider.adapter,
       readableTypes: [...provider.readableTypes],
       writableTypes: [...provider.writableTypes],
       mutationsEnabled,
       allowedKeys: mutationsEnabled
-        ? allowedKeysRaw.map((key) => sanitizeStorageText(redactor, key, MAX_STORAGE_KEY_CHARS))
+        ? allowedKeysRaw.map((key) => sanitizeStorageText(key, MAX_STORAGE_KEY_CHARS))
         : [],
       canAdd: mutationsEnabled && allowAdd,
       canEdit: mutationsEnabled && allowEdit,
@@ -580,24 +473,21 @@ function parseProviderConfig(
       allowDelete: payload.canDelete,
       allowClear: payload.canClear,
       mutationsEnabled,
-      sensitiveKeys,
     });
   }
   return resolved;
 }
 
-function safeActionError(error: unknown, fallback: string, redactor: Redactor): string {
+function safeActionError(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const singleLine = Array.from(raw, (char) => (hasControlCharacter(char) ? " " : char))
     .join("")
     .trim();
-  const redacted = redactor.redactString(singleLine);
-  return boundedChars(redacted.length > 0 ? redacted : fallback, MAX_STORAGE_ERROR_CHARS);
+  return boundedChars(singleLine.length > 0 ? singleLine : fallback, MAX_STORAGE_ERROR_CHARS);
 }
 
 export function sanitizeStorageProviderPayload(
   input: StorageProviderPayload,
-  redactor: Redactor,
 ): StorageProviderPayload | null {
   if (!input || !PROVIDER_ID_PATTERN.test(input.providerId)) {
     return null;
@@ -633,7 +523,7 @@ export function sanitizeStorageProviderPayload(
     if (typeof candidate !== "string") {
       continue;
     }
-    const key = sanitizeStorageText(redactor, candidate, MAX_STORAGE_KEY_CHARS);
+    const key = sanitizeStorageText(candidate, MAX_STORAGE_KEY_CHARS);
     if (isValidKeyName(key) && !allowedKeys.includes(key)) {
       if (allowedKeys.length >= MAX_STORAGE_ALLOWED_KEYS) {
         break;
@@ -659,7 +549,7 @@ export function sanitizeStorageProviderPayload(
   }
   return {
     providerId: input.providerId,
-    name: sanitizeStorageText(redactor, rawName, MAX_STORAGE_PROVIDER_NAME_CHARS),
+    name: sanitizeStorageText(rawName, MAX_STORAGE_PROVIDER_NAME_CHARS),
     adapter: input.adapter,
     readableTypes: [...input.readableTypes],
     writableTypes: [...input.writableTypes],
@@ -674,13 +564,12 @@ export function sanitizeStorageProviderPayload(
 
 export function sanitizeStorageKeyRow(
   input: StorageKeyRow,
-  redactor: Redactor,
   maxPreviewChars = DEFAULT_PREVIEW_CHARS,
 ): StorageKeyRow | null {
   if (!input || typeof input.key !== "string") {
     return null;
   }
-  const key = sanitizeStorageText(redactor, input.key, MAX_STORAGE_KEY_CHARS);
+  const key = sanitizeStorageText(input.key, MAX_STORAGE_KEY_CHARS);
   if (!isValidKeyName(key)) {
     return null;
   }
@@ -691,19 +580,15 @@ export function sanitizeStorageKeyRow(
         ? input.unsupportedReason
         : "unsupported_type"
       : undefined;
-  const masked = Boolean(input.masked);
-  const previewText = masked
-    ? REDACTED_TEXT
-    : sanitizePreviewText(
-        typeof input.preview === "string" ? redactor.redactString(input.preview) : "",
-        Math.min(MAX_STORAGE_PREVIEW_CHARS, Math.max(1, maxPreviewChars)),
-      );
+  const previewText = sanitizePreviewText(
+    typeof input.preview === "string" ? input.preview : "",
+    Math.min(MAX_STORAGE_PREVIEW_CHARS, Math.max(1, maxPreviewChars)),
+  );
   return {
     key,
     type: valueType,
     sizeBytes: clampSize(input.sizeBytes),
     preview: previewText,
-    masked,
     truncated: Boolean(input.truncated),
     ...(reason ? { unsupportedReason: reason } : {}),
   };
@@ -712,47 +597,37 @@ export function sanitizeStorageKeyRow(
 function sanitizeDetailValue(
   raw: JsonValue,
   valueType: StorageValueType,
-  redactor: Redactor,
   maxBytes: number,
 ): { value: JsonValue; truncated: boolean } {
   if (valueType === "string" || valueType === "buffer" || valueType === "unsupported") {
-    const sanitized = sanitizeStoredValue(raw, valueType, redactor, maxBytes);
+    const sanitized = sanitizeStoredValue(raw, valueType, maxBytes);
     return { value: sanitized.value, truncated: sanitized.truncated };
   }
   if (valueType === "number" || valueType === "boolean") {
-    const sanitized = sanitizeStoredValue(raw, valueType, redactor, maxBytes);
+    const sanitized = sanitizeStoredValue(raw, valueType, maxBytes);
     return { value: sanitized.value, truncated: sanitized.truncated };
   }
-  const redacted = redactJsonRecord(raw, redactor, 0);
-  const serialized = JSON.stringify(redacted);
+  const sanitized = sanitizeJsonRecord(raw, 0);
+  const serialized = JSON.stringify(sanitized);
   if (serialized !== undefined && utf8ByteLength(serialized) > maxBytes) {
     return {
       value: `[Storage value truncated: exceeded ${maxBytes} bytes]`,
       truncated: true,
     };
   }
-  return { value: isJsonSource(redacted), truncated: false };
+  return { value: isJsonSource(sanitized), truncated: false };
 }
 
 export function sanitizeStorageValueDetail(
   input: StorageValueDetail,
-  redactor: Redactor,
   maxBytes = DEFAULT_VALUE_BYTES,
   maxPreviewChars = DEFAULT_PREVIEW_CHARS,
 ): StorageValueDetail | null {
-  const row = sanitizeStorageKeyRow(input, redactor, maxPreviewChars);
+  const row = sanitizeStorageKeyRow(input, maxPreviewChars);
   if (!row) {
     return null;
   }
-  const sanitized = sanitizeDetailValue(input.value, row.type, redactor, maxBytes);
-  if (row.masked) {
-    return {
-      ...row,
-      preview: REDACTED_TEXT,
-      value: REDACTED_TEXT,
-      truncated: row.truncated,
-    };
-  }
+  const sanitized = sanitizeDetailValue(input.value, row.type, maxBytes);
   return {
     ...row,
     value: sanitized.value,
@@ -762,7 +637,6 @@ export function sanitizeStorageValueDetail(
 
 export function sanitizeStorageListPage(
   input: StorageListPage,
-  redactor: Redactor,
   maxPreviewChars = DEFAULT_PREVIEW_CHARS,
 ): StorageListPage | null {
   if (!input || !PROVIDER_ID_PATTERN.test(input.providerId) || !Array.isArray(input.keys)) {
@@ -770,7 +644,7 @@ export function sanitizeStorageListPage(
   }
   const keys: StorageKeyRow[] = [];
   for (const candidate of input.keys.slice(0, MAX_STORAGE_PAGE_LIMIT)) {
-    const row = sanitizeStorageKeyRow(candidate, redactor, maxPreviewChars);
+    const row = sanitizeStorageKeyRow(candidate, maxPreviewChars);
     if (row) {
       keys.push(row);
     }
@@ -804,7 +678,7 @@ function unsupportedEntry(reason: StorageUnsupportedReason, sizeBytes = 0): Stor
 /**
  * Creates the shared first-party storage extension. Adapter packages
  * (`@reactocrown/mmkv`, `@reactocrown/async-storage`) supply explicit provider
- * descriptors; values are fetched lazily, masked and bounded before leaving the
+ * descriptors; values are fetched lazily and bounded before leaving the
  * application. Mutations remain disabled unless a provider explicitly opts in.
  */
 export function createStorageExtension(config: StorageExtensionConfig): ReactoCrownExtension {
@@ -815,23 +689,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
   if (name.length > 64 || hasControlCharacter(name)) {
     throw new Error("A storage extension name must be 1–64 printable characters.");
   }
-  const redactor = createRedactor({
-    fields: config.redaction?.fields,
-    headers: config.redaction?.headers,
-    queryParams: config.redaction?.queryParams,
-    secrets: config.redaction?.secrets,
-    builtInDefaults: config.redaction?.builtInDefaults === true,
-  });
-  const applyRedactionPolicy = (policy: ExtensionRedactionPolicy): void => {
-    redactor.configure({
-      fields: [...(config.redaction?.fields ?? []), ...policy.fields],
-      headers: [...(config.redaction?.headers ?? []), ...policy.headers],
-      queryParams: [...(config.redaction?.queryParams ?? []), ...policy.queryParams],
-      secrets: config.redaction?.secrets,
-      builtInDefaults: config.redaction?.builtInDefaults === true || policy.builtInDefaults,
-    });
-  };
-  const providers = parseProviderConfig(config, redactor);
+  const providers = parseProviderConfig(config);
   const maxKeysScanned = clampInteger(
     config.maxKeysScanned,
     DEFAULT_KEYS_SCANNED,
@@ -849,7 +707,6 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     clampInteger(config.previewChars, DEFAULT_PREVIEW_CHARS, PREVIEW_CHARS_FLOOR, 4096),
   );
   let disposed = false;
-  let unsubscribeRedaction: (() => void) | null = null;
 
   const findProvider = (providerId: string): ResolvedProvider | null =>
     providers.find((provider) => provider.providerId === providerId) ?? null;
@@ -876,11 +733,10 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
       return {
         entry: fallback,
         row: {
-          key: sanitizeStorageText(redactor, originalKey, MAX_STORAGE_KEY_CHARS),
+          key: sanitizeStorageText(originalKey, MAX_STORAGE_KEY_CHARS),
           type: "unsupported",
           sizeBytes: 0,
           preview: "[Unreadable]",
-          masked: false,
           truncated: false,
           unsupportedReason: "read_error",
         },
@@ -889,11 +745,10 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     if (!entry) {
       return null;
     }
-    const sanitizedKey = sanitizeStorageText(redactor, originalKey, MAX_STORAGE_KEY_CHARS);
+    const sanitizedKey = sanitizeStorageText(originalKey, MAX_STORAGE_KEY_CHARS);
     if (!isValidKeyName(sanitizedKey)) {
       return null;
     }
-    const sensitive = isSensitiveStorageKey(redactor, provider.sensitiveKeys, originalKey);
     let valueType: StorageValueType = isValueType(entry.type) ? entry.type : "unsupported";
     let unsupportedReason: StorageUnsupportedReason | undefined;
     if (valueType !== "unsupported" && !provider.readableTypes.includes(valueType)) {
@@ -913,33 +768,13 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
           type: "unsupported",
           sizeBytes,
           preview: "[Unsupported storage value]",
-          masked: sensitive,
           truncated: Boolean(entry.truncated),
           unsupportedReason,
         },
       };
     }
     const sizeBytes = clampSize(entry.sizeBytes);
-    if (sensitive) {
-      // Never inspect or emit the raw value of a sensitive storage key.
-      return {
-        entry: {
-          type: valueType,
-          value: REDACTED_TEXT,
-          sizeBytes,
-          truncated: Boolean(entry.truncated),
-        },
-        row: {
-          key: sanitizedKey,
-          type: valueType,
-          sizeBytes,
-          preview: REDACTED_TEXT,
-          masked: true,
-          truncated: Boolean(entry.truncated),
-        },
-      };
-    }
-    const sanitized = sanitizeStoredValue(entry.value, valueType, redactor, maxBytes);
+    const sanitized = sanitizeStoredValue(entry.value, valueType, maxBytes);
     const preview =
       valueType === "string"
         ? sanitizePreviewText(String(sanitized.value), previewChars)
@@ -958,7 +793,6 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
         type: valueType,
         sizeBytes,
         preview,
-        masked: false,
         truncated: Boolean(entry.truncated) || sanitized.truncated,
       },
     };
@@ -979,7 +813,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
       }
       allKeys = raw
         .filter((key): key is string => typeof key === "string" && isValidKeyName(key))
-        .map((key) => sanitizeStorageText(redactor, key, MAX_STORAGE_KEY_CHARS))
+        .map((key) => sanitizeStorageText(key, MAX_STORAGE_KEY_CHARS))
         .filter((key) => isValidKeyName(key));
     } catch {
       return { ok: false, error: "Storage keys could not be listed." };
@@ -1043,10 +877,10 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
       return { ok: false, error: "Storage key was not found." };
     }
     const detailValue = captured.entry.value;
-    const sanitized = sanitizeDetailValue(detailValue, captured.row.type, redactor, maxValueBytes);
+    const sanitized = sanitizeDetailValue(detailValue, captured.row.type, maxValueBytes);
     const item: StorageValueDetail = {
       ...captured.row,
-      value: captured.row.masked ? REDACTED_TEXT : sanitized.value,
+      value: sanitized.value,
       truncated: captured.row.truncated || sanitized.truncated,
     };
     return { ok: true, item };
@@ -1061,9 +895,6 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     }
     if (!isValidKeyName(key)) {
       return { ok: false, error: "Storage key is invalid." };
-    }
-    if (isSensitiveStorageKeyGuard(redactor, provider.sensitiveKeys, key)) {
-      return { ok: false, error: "Sensitive storage keys cannot be modified." };
     }
     if (!provider.allowedKeys.has(key)) {
       return { ok: false, error: "This storage key is not in the provider allowlist." };
@@ -1097,7 +928,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
       } catch (error) {
         return {
           ok: false,
-          error: safeActionError(error, "Storage could not be cleared.", redactor),
+          error: safeActionError(error, "Storage could not be cleared."),
         };
       }
       return { ok: true, changed: true };
@@ -1119,7 +950,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
       } catch (error) {
         return {
           ok: false,
-          error: safeActionError(error, "Storage value could not be read.", redactor),
+          error: safeActionError(error, "Storage value could not be read."),
         };
       }
       if (!existing) {
@@ -1130,7 +961,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
       } catch (error) {
         return {
           ok: false,
-          error: safeActionError(error, "Storage key could not be deleted.", redactor),
+          error: safeActionError(error, "Storage key could not be deleted."),
         };
       }
       return { ok: true, changed: true };
@@ -1171,7 +1002,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     } catch (error) {
       return {
         ok: false,
-        error: safeActionError(error, "Storage value could not be read.", redactor),
+        error: safeActionError(error, "Storage value could not be read."),
       };
     }
     if (operation === "add" && existing) {
@@ -1194,7 +1025,7 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     } catch (error) {
       return {
         ok: false,
-        error: safeActionError(error, "Storage value could not be saved.", redactor),
+        error: safeActionError(error, "Storage value could not be saved."),
       };
     }
     return { ok: true, changed: true };
@@ -1219,31 +1050,17 @@ export function createStorageExtension(config: StorageExtensionConfig): ReactoCr
     actions: ["storage.list", "storage.get", "storage.mutate"],
     start(context) {
       if (!disposed) {
-        if (typeof context.redaction === "function") {
-          applyRedactionPolicy(context.redaction());
-        }
-        unsubscribeRedaction =
-          typeof context.onRedactionChange === "function"
-            ? context.onRedactionChange(applyRedactionPolicy)
-            : null;
         publishProviders(context);
       }
       return () => {
         disposed = true;
-        unsubscribeRedaction?.();
-        unsubscribeRedaction = null;
       };
     },
     stop() {
       disposed = true;
-      unsubscribeRedaction?.();
-      unsubscribeRedaction = null;
     },
     onConnect(context) {
       if (!disposed) {
-        if (typeof context.redaction === "function") {
-          applyRedactionPolicy(context.redaction());
-        }
         publishProviders(context);
       }
     },
@@ -1265,10 +1082,6 @@ export type {
 export { MAX_STORAGE_ERROR_CHARS, MAX_STORAGE_PAGE_LIMIT, MAX_STORAGE_SEARCH_CHARS };
 
 // Keep the client response builder's import surface small and explicit.
-export function buildStorageErrorMessage(
-  error: unknown,
-  fallback: string,
-  redactor: Redactor,
-): string {
-  return safeActionError(error, fallback, redactor);
+export function buildStorageErrorMessage(error: unknown, fallback: string): string {
+  return safeActionError(error, fallback);
 }

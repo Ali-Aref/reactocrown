@@ -14,7 +14,7 @@ Guidance for AI coding agents working on ReactoCrown.
 - Follow the execution contract in the MVP plan. Implement only the requested scope and keep the desktop app runnable.
 - Do not add explicitly excluded features or Reactotron protocol, SDK or compatibility code.
 - Keep the Rust core independent of Tauri where practical, and keep shared UI primitives under `apps/desktop/src/components/ui/`.
-- Preserve the local-first security posture: loopback only, no telemetry or accounts, minimal Tauri capabilities and fictional redacted demo data.
+- Preserve the local-first security posture: loopback only, no telemetry or accounts, minimal Tauri capabilities and fictional demo data.
 - Never commit secrets, tokens, personal data, captured runtime data or local machine paths.
 - Update docs, the README workspace layout and the sprint report when structure, commands or behavior changes.
 - Reuse the approved design tokens and existing components instead of introducing hard-coded styles.

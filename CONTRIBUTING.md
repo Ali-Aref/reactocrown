@@ -80,7 +80,7 @@ and forward its port with `adb reverse tcp:7070 tcp:7070`.
 - **React:** reuse the shared primitives in `apps/desktop/src/components/ui/` and the semantic design tokens in `apps/desktop/src/styles/index.css`. Do not hard-code colors or bypass the approved design system.
 - **Formatting and linting:** Prettier, rustfmt, ESLint and Clippy are the source of truth. Run `pnpm format` and `pnpm check` before pushing.
 - **Rust:** run `pnpm rust:check` and `pnpm rust:test`. Keep Tauri capabilities minimal and backend logic testable without a desktop window.
-- **Data and privacy:** never commit real user data, credentials, tokens or machine-specific paths. Demo fixtures must stay fictional and redact sensitive-looking values.
+- **Data and privacy:** never commit real user data, credentials, tokens or machine-specific paths. Demo fixtures must stay fictional and avoid real sensitive-looking values.
 
 ## Verification
 

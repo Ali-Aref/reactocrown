@@ -361,7 +361,6 @@ export interface StorageKeyRow {
   type: StorageValueType;
   sizeBytes: number;
   preview: string;
-  masked: boolean;
   truncated: boolean;
   unsupportedReason?: StorageUnsupportedReason;
 }
@@ -585,13 +584,8 @@ export interface CapturePolicyPayload {
   maxMessageChars: number;
   maxQueueEvents: number;
   maxPayloadBytes: number;
-  redactionFields: string[];
-  redactionHeaders: string[];
-  redactionQueryParams: string[];
   excludedEndpoints: string[];
   allowNetworkBodies: boolean;
-  /** When true, SDKs skip built-in and desktop-configured redaction for new captures. */
-  revealSensitiveValues?: boolean;
 }
 
 export type Event =
@@ -1707,7 +1701,7 @@ function validateStorageKeyRow(value: unknown, context: string): asserts value i
   const record = requireRecord(value, context);
   assertExactKeys(
     record,
-    ["key", "type", "sizeBytes", "preview", "masked", "truncated"],
+    ["key", "type", "sizeBytes", "preview", "truncated"],
     ["unsupportedReason"],
     context,
   );
@@ -1724,7 +1718,7 @@ function validateStorageKeyRow(value: unknown, context: string): asserts value i
   ) {
     malformed(`${context} preview is invalid.`);
   }
-  if (typeof record.masked !== "boolean" || typeof record.truncated !== "boolean") {
+  if (typeof record.truncated !== "boolean") {
     malformed(`${context} flags are invalid.`);
   }
   if (
@@ -1748,7 +1742,7 @@ function validateStorageValueDetail(
   const record = requireRecord(value, context);
   assertExactKeys(
     record,
-    ["key", "type", "sizeBytes", "preview", "masked", "truncated", "value"],
+    ["key", "type", "sizeBytes", "preview", "truncated", "value"],
     ["unsupportedReason"],
     context,
   );
@@ -2864,28 +2858,20 @@ function validateCapturePolicyPayload(value: unknown): asserts value is CaptureP
       "maxMessageChars",
       "maxQueueEvents",
       "maxPayloadBytes",
-      "redactionFields",
-      "redactionHeaders",
-      "redactionQueryParams",
       "excludedEndpoints",
       "allowNetworkBodies",
     ],
-    ["revealSensitiveValues"],
+    [],
     "control.capture_policy payload",
   );
   if (
     !isIntegerInRange(record.maxMessageChars, 256, MAX_TEXT_CHARS) ||
     !isIntegerInRange(record.maxQueueEvents, 1, 20_000) ||
     !isIntegerInRange(record.maxPayloadBytes, 1024, MAX_CAPTURE_POLICY_PAYLOAD_BYTES) ||
-    typeof record.allowNetworkBodies !== "boolean" ||
-    (record.revealSensitiveValues !== undefined &&
-      typeof record.revealSensitiveValues !== "boolean")
+    typeof record.allowNetworkBodies !== "boolean"
   ) {
     malformed("control.capture_policy limits are invalid.");
   }
-  validateCapturePolicyList(record.redactionFields, 64, "capture policy fields");
-  validateCapturePolicyList(record.redactionHeaders, 64, "capture policy headers");
-  validateCapturePolicyList(record.redactionQueryParams, 64, "capture policy query params");
   validateCapturePolicyList(record.excludedEndpoints, 256, "capture policy excluded endpoints");
 }
 

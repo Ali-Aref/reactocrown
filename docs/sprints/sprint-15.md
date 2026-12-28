@@ -8,8 +8,8 @@
 - **SDK defaults:** `networkCapture` now captures bounded request and response
   bodies by default (`captureRequestBodies` / `captureResponseBodies` default
   `true`) with 16 KiB request / 24 KiB response default caps (protocol/storage
-  limits unchanged). Explicit `false` still disables bodies; active redaction
-  policy, pairing-credential masking, endpoint exclusions and truncation flags
+  limits unchanged). Explicit `false` still disables bodies; active bounding
+  policy, pairing-credential bounding, endpoint exclusions and truncation flags
   still apply.
 - **Playground:** body-capture toggle defaults on and the client config no
   longer forces bodies off unless the toggle is off.

@@ -118,7 +118,7 @@ describe("NetworkPage demo fixture", () => {
     expect(screen.queryByRole("complementary", { name: "Request detail" })).not.toBeInTheDocument();
   });
 
-  it("switches inspector tabs and inspects pending, failed, redacted and unavailable states", async () => {
+  it("switches inspector tabs and inspects pending, failed and unavailable states", async () => {
     const user = userEvent.setup();
     seedHydratedPreferences({ workspace: "demo" });
     renderNetworkPage();
@@ -128,15 +128,12 @@ describe("NetworkPage demo fixture", () => {
     expect(screen.getByText("Response headers")).toBeInTheDocument();
     expect(screen.getAllByText("content-type").length).toBeGreaterThanOrEqual(2);
     await user.click(screen.getByText("/v1/session").closest("[data-request-id]")!);
-    expect(
-      screen.getAllByText(
-        /Values marked \[redacted\] were captured while Show sensitive values was off/,
-      ).length,
-    ).toBeGreaterThan(0);
     await user.click(screen.getByText("/v1/orders/preview").closest("[data-request-id]")!);
 
     await user.click(screen.getByRole("tab", { name: "Payload" }));
-    expect(screen.getByTestId("json-view")).toHaveTextContent('"paymentToken": "[redacted]"');
+    expect(screen.getByTestId("json-view")).toHaveTextContent(
+      '"paymentToken": "demo-payment-token-9c2e"',
+    );
     expect(screen.getByText("Query parameters")).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Response" }));
@@ -207,7 +204,9 @@ describe("NetworkPage demo fixture", () => {
     expect(screen.getByTestId("json-view")).toHaveTextContent('"cartId": "demo-cart-1"');
 
     await user.click(screen.getByRole("button", { name: "Copy request payload" }));
-    expect(await navigator.clipboard.readText()).toContain('"paymentToken": "[redacted]"');
+    expect(await navigator.clipboard.readText()).toContain(
+      '"paymentToken": "demo-payment-token-9c2e"',
+    );
     expect(screen.getByText("Request payload copied")).toBeInTheDocument();
 
     await user.click(screen.getByRole("tab", { name: "Response" }));
@@ -221,7 +220,7 @@ describe("NetworkPage demo fixture", () => {
     expect(screen.queryByRole("button", { name: "Copy response payload" })).not.toBeInTheDocument();
   });
 
-  it("copies the URL and sanitized cURL, sorts, resizes and toggles columns", async () => {
+  it("copies the URL and cURL, sorts, resizes and toggles columns", async () => {
     const user = userEvent.setup();
     seedHydratedPreferences({ workspace: "demo" });
     renderNetworkPage();
@@ -234,7 +233,7 @@ describe("NetworkPage demo fixture", () => {
     const curl = await navigator.clipboard.readText();
     expect(curl).toContain("curl -X POST");
     expect(curl).toContain("https://api.demo.invalid/v1/orders/preview");
-    expect(curl).toContain('"paymentToken":"[redacted]"');
+    expect(curl).toContain('"paymentToken":"demo-payment-token-9c2e"');
     expect(curl).not.toContain("Bearer ");
     expect(curl).not.toContain("authorization");
 

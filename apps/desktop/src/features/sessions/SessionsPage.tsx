@@ -356,7 +356,7 @@ export function SessionsPage() {
     } catch (error) {
       pushToast({
         title: "Export failed",
-        description: describeError(error, "The sanitized session archive could not be written."),
+        description: describeError(error, "The session archive could not be written."),
         variant: "error",
       });
     } finally {
@@ -459,7 +459,7 @@ export function SessionsPage() {
         <EmptyState
           icon={History}
           title="No local sessions yet"
-          description="Connect a development build with the ReactoCrown SDK to create a live session, or import a sanitized ReactoCrown session archive. The clearly labeled demo fixture is available in browser preview."
+          description="Connect a development build with the ReactoCrown SDK to create a live session, or import a bounded ReactoCrown session archive. The clearly labeled demo fixture is available in browser preview."
           action={
             isDesktop ? (
               <Button

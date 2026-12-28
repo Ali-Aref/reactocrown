@@ -29,9 +29,7 @@ import {
   type QueryRemovedPayload,
   type QueryStatus,
 } from "@reactocrown/protocol";
-import { REDACTED, createRedactor, type Redactor } from "./redaction";
 import { safeSerialize } from "./serialize";
-import type { RedactionConfig } from "./types";
 
 const TRUNCATION_MARKER = "…[truncated]";
 const TRUNCATION_MARKER_CHARS = Array.from(TRUNCATION_MARKER).length;
@@ -39,27 +37,10 @@ const QUERY_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const MAX_QUERY_KEY_BYTES = 4096;
 const MAX_QUERY_ERROR_BYTES = 4096;
 export const MAX_QUERY_RESPONSE_VALUE_BYTES = 48 * 1024;
-const REDACTED_TEXT = REDACTED;
 
 export interface QueryBoundsConfig {
   /** Maximum serialized bytes captured per cached value/error (default 32 KiB). */
   maxValueBytes?: number;
-  /** Default redaction rules applied to keys, values, errors and variables. */
-  redaction?: RedactionConfig;
-}
-
-export function buildQueryRedactor(config?: QueryBoundsConfig, pairingToken?: string): Redactor {
-  const secrets = [
-    ...(config?.redaction?.secrets ?? []),
-    ...(pairingToken ? [pairingToken] : []),
-  ].filter((secret) => typeof secret === "string" && secret.length > 0);
-  return createRedactor({
-    fields: config?.redaction?.fields,
-    headers: config?.redaction?.headers,
-    queryParams: config?.redaction?.queryParams,
-    secrets,
-    builtInDefaults: config?.redaction?.builtInDefaults === true,
-  });
 }
 
 function boundedChars(value: string, maxChars: number): string {
@@ -77,8 +58,8 @@ function boundedChars(value: string, maxChars: number): string {
   ].join("");
 }
 
-function sanitizeSingleLine(value: string, redactor: Redactor, maxChars: number): string {
-  const cleaned = Array.from(redactor.redactString(value), (char) => {
+function sanitizeSingleLine(value: string, maxChars: number): string {
+  const cleaned = Array.from(value, (char) => {
     const code = char.charCodeAt(0);
     return code <= 0x1f || code === 0x7f ? " " : char;
   }).join("");
@@ -139,14 +120,12 @@ interface CapturedValue {
 
 function sanitizeQueryValue(
   raw: unknown,
-  redactor: Redactor,
   maxBytes: number,
   maxStringChars: number,
   maxItems: number,
 ): CapturedValue {
   const limit = Math.max(128, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(maxBytes)));
   const safe = safeSerialize(raw, {
-    redactor,
     maxDepth: 7,
     maxStringChars: Math.max(16, maxStringChars - TRUNCATION_MARKER_CHARS),
     maxArrayItems: Math.max(1, maxItems - 1),
@@ -169,9 +148,8 @@ function sanitizeQueryValue(
   };
 }
 
-export function sanitizeQueryKeyValue(raw: unknown, redactor: Redactor): JsonValue {
+export function sanitizeQueryKeyValue(raw: unknown): JsonValue {
   const safe = safeSerialize(raw, {
-    redactor,
     maxDepth: 7,
     maxStringChars: Math.max(16, MAX_QUERY_KEY_STRING_CHARS - TRUNCATION_MARKER_CHARS),
     maxArrayItems: Math.max(1, MAX_QUERY_KEY_ITEMS - 1),
@@ -187,7 +165,6 @@ export function sanitizeQueryKeyValue(raw: unknown, redactor: Redactor): JsonVal
 
 export function sanitizeQueryIntegrationPayload(
   input: QueryIntegrationPayload,
-  _redactor: Redactor,
 ): QueryIntegrationPayload | null {
   if (!input || typeof input !== "object" || !Array.isArray(input.actions)) {
     return null;
@@ -207,7 +184,6 @@ export function sanitizeQueryIntegrationPayload(
 
 export function sanitizeQueryMetadataPayload(
   input: QueryMetadataPayload,
-  redactor: Redactor,
 ): QueryMetadataPayload | null {
   if (!input || typeof input !== "object" || typeof input.queryId !== "string") {
     return null;
@@ -220,7 +196,7 @@ export function sanitizeQueryMetadataPayload(
   }
   return {
     queryId: input.queryId,
-    queryKey: sanitizeQueryKeyValue(input.queryKey, redactor),
+    queryKey: sanitizeQueryKeyValue(input.queryKey),
     status: input.status,
     fetchStatus: input.fetchStatus,
     stale: Boolean(input.stale),
@@ -237,7 +213,6 @@ export function sanitizeQueryMetadataPayload(
 
 export function sanitizeMutationMetadataPayload(
   input: MutationMetadataPayload,
-  redactor: Redactor,
 ): MutationMetadataPayload | null {
   if (!input || typeof input !== "object" || typeof input.mutationId !== "string") {
     return null;
@@ -259,7 +234,7 @@ export function sanitizeMutationMetadataPayload(
     hasError: Boolean(input.hasError),
   };
   if (input.mutationKey !== undefined) {
-    payload.mutationKey = sanitizeQueryKeyValue(input.mutationKey, redactor);
+    payload.mutationKey = sanitizeQueryKeyValue(input.mutationKey);
   }
   return payload;
 }
@@ -303,36 +278,25 @@ function sanitizeQueryConfig(input: unknown): QueryConfigSummary {
   return config;
 }
 
-function captureQueryErrorOrData(
-  raw: unknown,
-  redactor: Redactor,
-  maxBytes: number,
-): CapturedValue {
-  return sanitizeQueryValue(
-    raw,
-    redactor,
-    maxBytes,
-    MAX_QUERY_VALUE_STRING_CHARS,
-    MAX_QUERY_VALUE_ITEMS,
-  );
+function captureQueryErrorOrData(raw: unknown, maxBytes: number): CapturedValue {
+  return sanitizeQueryValue(raw, maxBytes, MAX_QUERY_VALUE_STRING_CHARS, MAX_QUERY_VALUE_ITEMS);
 }
 
 export function sanitizeQueryDetailPayload(
   input: QueryDetail,
-  redactor: Redactor,
   maxValueBytes = MAX_QUERY_RESPONSE_VALUE_BYTES,
 ): QueryDetail | null {
-  const metadata = sanitizeQueryMetadataPayload(input, redactor);
+  const metadata = sanitizeQueryMetadataPayload(input);
   if (!metadata) {
     return null;
   }
   const dataPresent = Boolean(input.hasData);
   const errorPresent = Boolean(input.hasError);
   const data = dataPresent
-    ? captureQueryErrorOrData(input.data, redactor, maxValueBytes)
+    ? captureQueryErrorOrData(input.data, maxValueBytes)
     : { value: null as JsonValue, truncated: false, bytes: 0 };
   const error = errorPresent
-    ? captureQueryErrorOrData(input.error, redactor, MAX_QUERY_ERROR_BYTES)
+    ? captureQueryErrorOrData(input.error, MAX_QUERY_ERROR_BYTES)
     : { value: null as JsonValue, truncated: false, bytes: 0 };
   const capturedAt = boundedTimestamp(input.capturedAtMs, Date.now());
   return {
@@ -351,10 +315,9 @@ export function sanitizeQueryDetailPayload(
 
 export function sanitizeMutationDetailPayload(
   input: MutationDetail,
-  redactor: Redactor,
   maxValueBytes = MAX_QUERY_RESPONSE_VALUE_BYTES,
 ): MutationDetail | null {
-  const metadata = sanitizeMutationMetadataPayload(input, redactor);
+  const metadata = sanitizeMutationMetadataPayload(input);
   if (!metadata) {
     return null;
   }
@@ -362,13 +325,13 @@ export function sanitizeMutationDetailPayload(
   const dataPresent = Boolean(input.hasData);
   const errorPresent = Boolean(input.hasError);
   const variables = variablesPresent
-    ? captureQueryErrorOrData(input.variables, redactor, maxValueBytes)
+    ? captureQueryErrorOrData(input.variables, maxValueBytes)
     : { value: null as JsonValue, truncated: false, bytes: 0 };
   const data = dataPresent
-    ? captureQueryErrorOrData(input.data, redactor, maxValueBytes)
+    ? captureQueryErrorOrData(input.data, maxValueBytes)
     : { value: null as JsonValue, truncated: false, bytes: 0 };
   const error = errorPresent
-    ? captureQueryErrorOrData(input.error, redactor, MAX_QUERY_ERROR_BYTES)
+    ? captureQueryErrorOrData(input.error, MAX_QUERY_ERROR_BYTES)
     : { value: null as JsonValue, truncated: false, bytes: 0 };
   const capturedAt = boundedTimestamp(input.capturedAtMs, Date.now());
   return {
@@ -388,14 +351,8 @@ export function sanitizeMutationDetailPayload(
   };
 }
 
-export function buildQueryErrorMessage(
-  error: unknown,
-  fallback: string,
-  redactor: Redactor,
-): string {
+export function buildQueryErrorMessage(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  const cleaned = sanitizeSingleLine(raw.trim(), redactor, MAX_QUERY_ERROR_CHARS);
+  const cleaned = sanitizeSingleLine(raw.trim(), MAX_QUERY_ERROR_CHARS);
   return cleaned.length > 0 ? cleaned : fallback;
 }
-
-export { REDACTED_TEXT as QUERY_REDACTED_TEXT };

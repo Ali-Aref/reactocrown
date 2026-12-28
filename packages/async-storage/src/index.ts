@@ -1,12 +1,10 @@
 import {
   createStorageExtension,
   type ReactoCrownExtension,
-  type RedactionConfig,
   type StorageAdapterEntry,
   type StorageExtensionConfig,
   type StorageProviderAdapter,
   type StorageProviderMutations,
-  type StorageProviderSensitivity,
   type StorageReadOptions,
 } from "@reactocrown/core";
 import { utf8ByteLength } from "@reactocrown/protocol";
@@ -24,13 +22,11 @@ export interface AsyncStorageProviderConfig {
   providerId: string;
   name?: string;
   storage: AsyncStorageLike;
-  sensitivity?: StorageProviderSensitivity;
   mutations?: StorageProviderMutations;
 }
 
 export interface AsyncStorageExtensionConfig {
   extensionName?: string;
-  redaction?: RedactionConfig;
   maxKeysScanned?: number;
   maxValueBytes?: number;
   previewChars?: number;
@@ -104,7 +100,6 @@ export function createAsyncStorageProvider(
     adapter: "async-storage",
     readableTypes: ["string"],
     writableTypes: ["string"],
-    sensitivity: config.sensitivity,
     mutations: config.mutations,
     async listKeys() {
       const keys = await storage.getAllKeys();
@@ -134,7 +129,6 @@ export function createAsyncStorageExtension(
   const extensionConfig: StorageExtensionConfig = {
     name: config.extensionName ?? "async-storage",
     providers: [createAsyncStorageProvider(config.provider)],
-    ...(config.redaction ? { redaction: config.redaction } : {}),
     ...(config.maxKeysScanned !== undefined ? { maxKeysScanned: config.maxKeysScanned } : {}),
     ...(config.maxValueBytes !== undefined ? { maxValueBytes: config.maxValueBytes } : {}),
     ...(config.previewChars !== undefined ? { previewChars: config.previewChars } : {}),

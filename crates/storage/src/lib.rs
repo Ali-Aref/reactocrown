@@ -26,7 +26,6 @@ mod navigation;
 mod network;
 mod overview;
 mod query_inspector;
-mod redaction;
 mod sessions;
 mod state;
 mod storage_inspector;
@@ -85,11 +84,6 @@ pub use query_inspector::{
     DEFAULT_MAX_MUTATIONS_PER_SESSION, DEFAULT_MAX_QUERIES_PER_SESSION,
     DEFAULT_MAX_QUERY_VALUE_BYTES, MAX_QUERY_VALUE_BYTES_CEILING,
 };
-pub use redaction::{
-    is_sensitive_key, is_sensitive_key_with, redact_json_value, redact_json_value_literals,
-    redact_json_value_with, redact_text, redact_text_for_mode, redact_text_literals,
-    redact_text_with_keys, REDACTED,
-};
 use sessions::{
     delete_session, enforce_session_limits, list_session_library, recover_sessions_on_open,
     rename_session, search_session_data, session_status_parse, session_storage_usage,
@@ -114,12 +108,12 @@ use storage_inspector::{
     get_storage_key_detail, list_storage_providers, query_storage_keys,
 };
 pub use storage_inspector::{
-    sanitize_captured_storage_provider, storage_key_is_sensitive, CapturedStorageProvider,
-    StorageExportDocument, StorageKeyDetail, StorageKeyPage, StorageKeyQuery,
-    StorageProviderExport, StorageProviderSummary, StoredStorageKeyRow,
-    DEFAULT_MAX_STORAGE_EXPORT_KEYS, DEFAULT_MAX_STORAGE_KEYS_PER_PROVIDER,
-    DEFAULT_MAX_STORAGE_PROVIDERS_PER_SESSION, DEFAULT_MAX_STORAGE_VALUE_BYTES,
-    DEFAULT_STORAGE_KEY_PAGE_LIMIT, MAX_STORAGE_KEY_PAGE_LIMIT, MAX_STORAGE_VALUE_BYTES,
+    sanitize_captured_storage_provider, CapturedStorageProvider, StorageExportDocument,
+    StorageKeyDetail, StorageKeyPage, StorageKeyQuery, StorageProviderExport,
+    StorageProviderSummary, StoredStorageKeyRow, DEFAULT_MAX_STORAGE_EXPORT_KEYS,
+    DEFAULT_MAX_STORAGE_KEYS_PER_PROVIDER, DEFAULT_MAX_STORAGE_PROVIDERS_PER_SESSION,
+    DEFAULT_MAX_STORAGE_VALUE_BYTES, DEFAULT_STORAGE_KEY_PAGE_LIMIT, MAX_STORAGE_KEY_PAGE_LIMIT,
+    MAX_STORAGE_VALUE_BYTES,
 };
 
 pub const MAX_MESSAGE_CHARS: usize = 8192;
@@ -202,10 +196,6 @@ pub struct StorageConfig {
     pub max_total_session_bytes: u64,
     pub max_import_bytes: usize,
     pub max_export_bytes: usize,
-    /// Internal capture mode: skip built-in redaction while pairing-credential
-    /// and bounds rules still apply. Never enables raw exports/imports.
-    #[serde(default)]
-    pub reveal_sensitive_values: bool,
 }
 
 impl Default for StorageConfig {
@@ -241,7 +231,6 @@ impl Default for StorageConfig {
             max_total_session_bytes: DEFAULT_MAX_TOTAL_SESSION_BYTES,
             max_import_bytes: DEFAULT_MAX_IMPORT_BYTES,
             max_export_bytes: DEFAULT_MAX_EXPORT_BYTES,
-            reveal_sensitive_values: false,
         }
     }
 }
@@ -595,14 +584,12 @@ enum Command {
         session_id: String,
         detail: Box<reactocrown_protocol::QueryDetailPayload>,
         received_at_ms: u64,
-        secrets: Vec<String>,
         reply: oneshot::Sender<Result<bool, StorageError>>,
     },
     ApplyMutationDetail {
         session_id: String,
         detail: Box<reactocrown_protocol::MutationDetailPayload>,
         received_at_ms: u64,
-        secrets: Vec<String>,
         reply: oneshot::Sender<Result<bool, StorageError>>,
     },
     GetStoredQueryDetail {
@@ -633,7 +620,6 @@ enum Command {
         session_id: String,
         page: Box<reactocrown_protocol::StorageListPage>,
         received_at_ms: u64,
-        secrets: Vec<String>,
         reply: oneshot::Sender<Result<bool, StorageError>>,
     },
     ApplyStorageValueDetail {
@@ -641,7 +627,6 @@ enum Command {
         provider_id: String,
         detail: Box<reactocrown_protocol::StorageValueDetail>,
         received_at_ms: u64,
-        secrets: Vec<String>,
         reply: oneshot::Sender<Result<bool, StorageError>>,
     },
     DeleteStoredStorageKey {
@@ -753,12 +738,10 @@ enum Command {
     },
     ExportSessionArchive {
         session_id: String,
-        secrets: Vec<String>,
         reply: oneshot::Sender<Result<SessionArchive, StorageError>>,
     },
     ImportSessionArchive {
         archive: Box<SessionArchive>,
-        secrets: Vec<String>,
         reply: oneshot::Sender<Result<ImportSessionResult, StorageError>>,
     },
     UpdateConfig {
@@ -862,42 +845,22 @@ fn repeat_key(level: LogLevel, source: Option<&str>, message: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Applies bounds and second-pass redaction before a captured log is persisted.
-pub fn sanitize_captured_log(log: &mut CapturedLog, config: &StorageConfig, secrets: &[&str]) {
-    let reveal = config.reveal_sensitive_values;
+/// Applies bounds before a captured log is persisted.
+pub fn sanitize_captured_log(log: &mut CapturedLog, config: &StorageConfig) {
     let (message, message_truncated) = truncate_chars(&log.message, config.max_message_chars);
-    log.message = redact_text_for_mode(&message, secrets, &[], reveal);
+    log.message = message;
     log.message_truncated |= message_truncated;
 
     if let Some(source) = &log.source {
-        let (source, _) = truncate_chars(
-            &redact_text_for_mode(source, secrets, &[], reveal),
-            MAX_SOURCE_CHARS,
-        );
+        let (source, _) = truncate_chars(source, MAX_SOURCE_CHARS);
         log.source = Some(source);
     }
     if let Some(stack) = &log.stack {
-        let (stack, stack_truncated) = truncate_chars(
-            &redact_text_for_mode(stack, secrets, &[], reveal),
-            MAX_STACK_CHARS,
-        );
+        let (stack, stack_truncated) = truncate_chars(stack, MAX_STACK_CHARS);
         log.stack = Some(stack);
         log.stack_truncated |= stack_truncated;
     }
     if let Some(args) = &mut log.args {
-        if !reveal {
-            for value in args.iter_mut() {
-                redact_json_value(value);
-            }
-        }
-        if args.len() == 1 {
-            if let Some(JsonValue::String(text)) = args.first() {
-                let redacted = redact_text_for_mode(text, secrets, &[], reveal);
-                if redacted != *text {
-                    args[0] = JsonValue::String(redacted);
-                }
-            }
-        }
         let serialized_len = serde_json::to_vec(args)
             .map(|bytes| bytes.len())
             .unwrap_or(usize::MAX);
@@ -1147,7 +1110,6 @@ fn run_migrations(connection: &mut Connection) -> Result<(), rusqlite::Error> {
                 value_type TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 preview TEXT NOT NULL DEFAULT '',
-                masked INTEGER NOT NULL DEFAULT 0,
                 truncated INTEGER NOT NULL DEFAULT 0,
                 unsupported_reason TEXT,
                 value_json TEXT,
@@ -1529,7 +1491,7 @@ impl Storage {
     }
 
     /// Applies new capture/retention bounds to the worker and immediately
-    /// prunes data that exceeds them. Existing redacted values are never
+    /// prunes data that exceeds them. Existing captured values are never
     /// restored; new captures use the updated limits.
     pub async fn update_config(
         &self,
@@ -1822,27 +1784,18 @@ impl Storage {
     pub async fn export_session_archive(
         &self,
         session_id: &str,
-        secrets: &[&str],
     ) -> Result<SessionArchive, StorageError> {
         let session_id = session_id.to_string();
-        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
-        self.request(|reply| Command::ExportSessionArchive {
-            session_id,
-            secrets,
-            reply,
-        })
-        .await
+        self.request(|reply| Command::ExportSessionArchive { session_id, reply })
+            .await
     }
 
     pub async fn import_session_archive(
         &self,
         archive: SessionArchive,
-        secrets: &[&str],
     ) -> Result<ImportSessionResult, StorageError> {
-        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
         self.request(|reply| Command::ImportSessionArchive {
             archive: Box::new(archive),
-            secrets,
             reply,
         })
         .await
@@ -2019,16 +1972,13 @@ impl Storage {
         session_id: &str,
         detail: &reactocrown_protocol::QueryDetailPayload,
         received_at_ms: u64,
-        secrets: &[&str],
     ) -> Result<bool, StorageError> {
         let session_id = session_id.to_string();
         let detail = Box::new(detail.clone());
-        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
         self.request(|reply| Command::ApplyQueryDetail {
             session_id,
             detail,
             received_at_ms,
-            secrets,
             reply,
         })
         .await
@@ -2039,16 +1989,13 @@ impl Storage {
         session_id: &str,
         detail: &reactocrown_protocol::MutationDetailPayload,
         received_at_ms: u64,
-        secrets: &[&str],
     ) -> Result<bool, StorageError> {
         let session_id = session_id.to_string();
         let detail = Box::new(detail.clone());
-        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
         self.request(|reply| Command::ApplyMutationDetail {
             session_id,
             detail,
             received_at_ms,
-            secrets,
             reply,
         })
         .await
@@ -2124,16 +2071,13 @@ impl Storage {
         session_id: &str,
         page: &reactocrown_protocol::StorageListPage,
         received_at_ms: u64,
-        secrets: &[&str],
     ) -> Result<bool, StorageError> {
         let session_id = session_id.to_string();
         let page = Box::new(page.clone());
-        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
         self.request(|reply| Command::ApplyStorageListPage {
             session_id,
             page,
             received_at_ms,
-            secrets,
             reply,
         })
         .await
@@ -2145,18 +2089,15 @@ impl Storage {
         provider_id: &str,
         detail: &reactocrown_protocol::StorageValueDetail,
         received_at_ms: u64,
-        secrets: &[&str],
     ) -> Result<bool, StorageError> {
         let session_id = session_id.to_string();
         let provider_id = provider_id.to_string();
         let detail = Box::new(detail.clone());
-        let secrets: Vec<String> = secrets.iter().map(|secret| (*secret).to_string()).collect();
         self.request(|reply| Command::ApplyStorageValueDetail {
             session_id,
             provider_id,
             detail,
             received_at_ms,
-            secrets,
             reply,
         })
         .await
@@ -2443,7 +2384,7 @@ fn worker_loop(
                 let mut applied = 0u64;
                 for provider in &providers {
                     let mut clean = provider.clone();
-                    sanitize_captured_storage_provider(&mut clean, &config, &[]);
+                    sanitize_captured_storage_provider(&mut clean, &config);
                     match apply_storage_provider(&mut connection, &config, &clean) {
                         Ok(true) => applied += 1,
                         Ok(false) => {}
@@ -2478,7 +2419,7 @@ fn worker_loop(
                 let sanitized: Vec<CapturedQueryEvent> = all
                     .into_iter()
                     .map(|mut event| {
-                        sanitize_captured_query_event(&mut event, &config, &[]);
+                        sanitize_captured_query_event(&mut event);
                         event
                     })
                     .collect();
@@ -2519,7 +2460,7 @@ fn worker_loop(
                 let sanitized: Vec<CapturedNavigationEvent> = all
                     .into_iter()
                     .map(|mut event| {
-                        sanitize_captured_navigation_event(&mut event, &config, &[]);
+                        sanitize_captured_navigation_event(&mut event, &config);
                         event
                     })
                     .collect();
@@ -2562,7 +2503,7 @@ fn worker_loop(
                 let sanitized: Vec<CapturedCommandRegistry> = registries
                     .into_iter()
                     .map(|mut registry| {
-                        sanitize_captured_command_registry(&mut registry, &config, &[]);
+                        sanitize_captured_command_registry(&mut registry);
                         registry
                     })
                     .collect();
@@ -2585,7 +2526,7 @@ fn worker_loop(
                 let sanitized: Vec<CommandExecutionRecord> = executions
                     .into_iter()
                     .map(|mut execution| {
-                        sanitize_command_execution(&mut execution, &config, &[]);
+                        sanitize_command_execution(&mut execution);
                         execution
                     })
                     .collect();
@@ -2631,17 +2572,14 @@ fn worker_loop(
                 session_id,
                 detail,
                 received_at_ms,
-                secrets,
                 reply,
             } => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let result = apply_query_detail(
                     &mut connection,
                     &config,
                     &session_id,
                     &detail,
                     received_at_ms,
-                    &secret_refs,
                 );
                 if result.is_ok() {
                     record_worker_success(&health, 1, 0);
@@ -2658,17 +2596,14 @@ fn worker_loop(
                 session_id,
                 detail,
                 received_at_ms,
-                secrets,
                 reply,
             } => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let result = apply_mutation_detail(
                     &mut connection,
                     &config,
                     &session_id,
                     &detail,
                     received_at_ms,
-                    &secret_refs,
                 );
                 if result.is_ok() {
                     record_worker_success(&health, 1, 0);
@@ -2723,17 +2658,14 @@ fn worker_loop(
                 session_id,
                 page,
                 received_at_ms,
-                secrets,
                 reply,
             } => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let result = apply_storage_list_page(
                     &mut connection,
                     &config,
                     &session_id,
                     &page,
                     received_at_ms,
-                    &secret_refs,
                 );
                 if result.is_ok() {
                     record_worker_success(&health, 1, 0);
@@ -2751,10 +2683,8 @@ fn worker_loop(
                 provider_id,
                 detail,
                 received_at_ms,
-                secrets,
                 reply,
             } => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
                 let result = apply_storage_value_detail(
                     &mut connection,
                     &config,
@@ -2762,7 +2692,6 @@ fn worker_loop(
                     &provider_id,
                     &detail,
                     received_at_ms,
-                    &secret_refs,
                 );
                 if result.is_ok() {
                     record_worker_success(&health, 1, 0);
@@ -2970,30 +2899,18 @@ fn worker_loop(
             } => {
                 let _ = reply.send(search_session_data(&connection, &session_id, &query, limit));
             }
-            Command::ExportSessionArchive {
-                session_id,
-                secrets,
-                reply,
-            } => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+            Command::ExportSessionArchive { session_id, reply } => {
                 let _ = reply.send(archive::export_session_archive(
                     &connection,
                     &config,
                     &session_id,
-                    &secret_refs,
                 ));
             }
-            Command::ImportSessionArchive {
-                archive,
-                secrets,
-                reply,
-            } => {
-                let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+            Command::ImportSessionArchive { archive, reply } => {
                 let result = archive::import_session_archive(
                     &mut connection,
                     &config,
                     &archive,
-                    &secret_refs,
                     &mut session_counts,
                     &mut total_count,
                     &mut network_session_counts,
@@ -3372,7 +3289,7 @@ fn insert_logs(
     total_count: &mut i64,
 ) -> Result<u64, rusqlite::Error> {
     for log in &mut logs {
-        sanitize_captured_log(log, config, &[]);
+        sanitize_captured_log(log, config);
         if log.event_id.is_empty() || log.session_id.is_empty() {
             continue;
         }
@@ -4112,18 +4029,6 @@ fn export_session(
         .map_err(|_| StorageError::ReadFailed)?;
     let truncated = logs.len() > max_export;
     logs.truncate(max_export);
-    for log in &mut logs {
-        log.message = redact_text(&log.message, &[]);
-        if let Some(source) = &log.source {
-            log.source = Some(redact_text(source, &[]));
-        }
-        if let Some(stack) = &log.stack {
-            log.stack = Some(redact_text(stack, &[]));
-        }
-        if let Some(args) = &mut log.args {
-            redact_json_value(args);
-        }
-    }
     Ok(LogExportDocument {
         format: "reactocrown.logs.v1",
         exported_at_ms: now_ms(),
@@ -4352,7 +4257,7 @@ mod tests {
             .expect("detail")
             .expect("present");
         assert_eq!(detail.message, "a4");
-        assert!(!serde_json::to_string(&detail.args)
+        assert!(serde_json::to_string(&detail.args)
             .unwrap()
             .contains("secret-value"));
 
@@ -4659,7 +4564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn correlates_queries_redacts_and_exports_network_requests() {
+    async fn correlates_queries_and_exports_raw_network_requests() {
         use reactocrown_protocol::{HttpMethod, NetworkBodyOmittedReason};
 
         let storage = open_test().await;
@@ -4825,8 +4730,7 @@ mod tests {
         assert_eq!(first.status_code, Some(200));
         assert_eq!(first.duration_ms, Some(200));
         assert_eq!(first.method, Some(HttpMethod::Post));
-        assert!(!first.url.contains("secret-query-token"));
-        assert!(first.url.contains("token=[redacted]"));
+        assert!(first.url.contains("secret-query-token"));
         assert!(first.has_request_body);
         assert!(first.has_response_body);
 
@@ -4861,7 +4765,7 @@ mod tests {
                 .unwrap()
                 .get("authorization")
                 .map(String::as_str),
-            Some("[redacted]")
+            Some("Bearer secret-token-value")
         );
         assert_eq!(
             detail
@@ -4870,19 +4774,19 @@ mod tests {
                 .unwrap()
                 .get("set-cookie")
                 .map(String::as_str),
-            Some("[redacted]")
+            Some("session=secret-cookie")
         );
         let encoded = serde_json::to_string(&detail).expect("serialize detail");
-        assert!(!encoded.contains("secret-token-value"));
-        assert!(!encoded.contains("secret-password"));
-        assert!(!encoded.contains("secret-cookie"));
-        assert!(!encoded.contains("secret-response-token"));
-        assert!(!encoded.contains("secret-query-token"));
+        assert!(encoded.contains("secret-token-value"));
+        assert!(encoded.contains("secret-password"));
+        assert!(encoded.contains("secret-cookie"));
+        assert!(encoded.contains("secret-response-token"));
+        assert!(encoded.contains("secret-query-token"));
         assert!(encoded.contains("visible"));
         assert!(encoded.contains("visible-response"));
         assert_eq!(
             detail.request_body.as_ref().unwrap().value["password"],
-            json!("[redacted]")
+            json!("secret-password")
         );
 
         let filtered = storage
@@ -4966,7 +4870,7 @@ mod tests {
         assert_eq!(export.format, "reactocrown.network.v1");
         assert_eq!(export.requests.len(), 4);
         let export_json = serde_json::to_string(&export).expect("serialize export");
-        assert!(!export_json.contains("secret-"));
+        assert!(export_json.contains("secret-"));
         assert_eq!(export.session.network_count, 4);
 
         let cleared = storage
@@ -5701,7 +5605,6 @@ mod tests {
         storage.upsert_session(metadata("sess-state"));
         storage.upsert_session(metadata("sess-other"));
         let config = StorageConfig::default();
-        let secrets = ["hidden-literal"];
 
         let mut snapshot = state_snapshot(
             "sess-state",
@@ -5719,12 +5622,11 @@ mod tests {
                 "items": [{ "qty": 1, "coupon": "DEMO" }]
             }),
         );
-        sanitize_captured_state_event(&mut snapshot, &config, &secrets);
+        sanitize_captured_state_event(&mut snapshot, &config);
         let encoded_snapshot = serde_json::to_string(&snapshot).expect("serialize snapshot");
-        assert!(!encoded_snapshot.contains("raw-password-secret"));
-        assert!(!encoded_snapshot.contains("raw-token-secret"));
-        assert!(!encoded_snapshot.contains("hidden-literal"));
-        assert!(encoded_snapshot.contains("[redacted]"));
+        assert!(encoded_snapshot.contains("raw-password-secret"));
+        assert!(encoded_snapshot.contains("raw-token-secret"));
+        assert!(encoded_snapshot.contains("hidden-literal"));
 
         let mut update = state_update(
             "sess-state",
@@ -5758,9 +5660,10 @@ mod tests {
                 ),
             ],
         );
-        sanitize_captured_state_event(&mut update, &config, &secrets);
+        sanitize_captured_state_event(&mut update, &config);
         let encoded_update = serde_json::to_string(&update).expect("serialize update");
-        assert!(!encoded_update.contains("raw-password-secret"));
+        assert!(encoded_update.contains("raw-password-secret"));
+        assert!(encoded_update.contains("raw-password-secret-2"));
 
         storage.insert_state_events(vec![snapshot, update]);
         storage.flush().await.expect("flush state");
@@ -5788,11 +5691,15 @@ mod tests {
             .expect("store present");
         assert_eq!(detail.store.revision, 2);
         assert_eq!(detail.snapshot["profile"]["displayName"], "New");
-        assert_eq!(detail.snapshot["profile"]["password"], "[redacted]");
-        assert_eq!(detail.snapshot["apiToken"], "[redacted]");
+        assert_eq!(
+            detail.snapshot["profile"]["password"],
+            "raw-password-secret"
+        );
+        assert_eq!(detail.snapshot["password"], "raw-password-secret-2");
+        assert_eq!(detail.snapshot["apiToken"], "raw-token-secret");
         assert_eq!(detail.snapshot["items"][0]["qty"], 2);
         assert!(detail.snapshot["items"][0].get("coupon").is_none());
-        assert!(!serde_json::to_string(&detail)
+        assert!(serde_json::to_string(&detail)
             .expect("serialize detail")
             .contains("hidden-literal"));
         assert_eq!(detail.changes.len(), 4);
@@ -6156,7 +6063,6 @@ mod tests {
                     value_type,
                     size_bytes,
                     preview: preview.to_string(),
-                    masked: false,
                     truncated: false,
                     unsupported_reason: if value_type == StorageValueType::Unsupported {
                         Some(reactocrown_protocol::StorageUnsupportedReason::UnsupportedType)
@@ -6193,13 +6099,8 @@ mod tests {
         provider
             .allowed_keys
             .push("token rc_pairing_secret".to_string());
-        sanitize_captured_storage_provider(
-            &mut provider,
-            &StorageConfig::default(),
-            &["rc_pairing_secret"],
-        );
-        assert!(!provider.name.contains("rc_pairing_secret"));
-        assert!(provider.name.contains("[redacted]"));
+        sanitize_captured_storage_provider(&mut provider, &StorageConfig::default());
+        assert!(provider.name.contains("rc_pairing_secret"));
         storage.insert_storage_providers(vec![provider]);
         storage.flush().await.expect("flush provider");
 
@@ -6230,9 +6131,8 @@ mod tests {
             ));
         }
         let page = storage_list_page("mmkv-primary", keys);
-        let secrets = ["rc_pairing_secret"];
         let applied = storage
-            .apply_storage_list_page("sess-storage", &page, 1_700_000_001_000, &secrets)
+            .apply_storage_list_page("sess-storage", &page, 1_700_000_001_000)
             .await
             .expect("apply list");
         assert!(applied);
@@ -6299,15 +6199,13 @@ mod tests {
             .expect("query all")
             .expect("page");
         let all_encoded = serde_json::to_string(&all).expect("serialize all");
-        assert!(!all_encoded.contains("synthetic-secret"));
-        assert!(all_encoded.contains("[redacted]"));
+        assert!(all_encoded.contains("synthetic-secret"));
         let token_row = all
             .keys
             .iter()
             .find(|row| row.key == "playground.apiToken")
             .expect("token row present");
-        assert!(token_row.masked);
-        assert_eq!(token_row.preview, "[redacted]");
+        assert_eq!(token_row.preview, "synthetic-secret");
         let large_row = all
             .keys
             .iter()
@@ -6339,13 +6237,13 @@ mod tests {
             .is_none());
         let foreign_page = storage_list_page("mmkv-primary", vec![("x", "string", 1, "x")]);
         assert!(!storage
-            .apply_storage_list_page("sess-other", &foreign_page, 1, &[])
+            .apply_storage_list_page("sess-other", &foreign_page, 1)
             .await
             .expect("foreign list ignored"));
     }
 
     #[tokio::test]
-    async fn storage_value_details_are_redacted_bounded_and_survive_reopen() {
+    async fn storage_value_details_are_bounded_and_survive_reopen() {
         use reactocrown_protocol::{StorageValueDetail, StorageValueType};
         let directory = std::env::temp_dir().join(format!(
             "reactocrown-storage-reopen-{}-{}",
@@ -6363,14 +6261,12 @@ mod tests {
             storage.upsert_session(metadata("sess-storage"));
             storage.insert_storage_providers(vec![storage_provider_fixture("sess-storage")]);
             storage.flush().await.expect("flush provider");
-            let secrets = ["rc_literal_secret"];
 
-            let sensitive = StorageValueDetail {
+            let api_detail = StorageValueDetail {
                 key: "playground.apiToken".to_string(),
                 value_type: StorageValueType::String,
                 size_bytes: 30,
                 preview: "raw-token-value".to_string(),
-                masked: false,
                 truncated: false,
                 unsupported_reason: None,
                 value: json!("raw-token-value"),
@@ -6379,36 +6275,33 @@ mod tests {
                 .apply_storage_value_detail(
                     "sess-storage",
                     "mmkv-primary",
-                    &sensitive,
+                    &api_detail,
                     1_700_000_002_000,
-                    &secrets,
                 )
                 .await
-                .expect("apply sensitive"));
-            storage.flush().await.expect("flush sensitive");
+                .expect("apply api detail"));
+            storage.flush().await.expect("flush api detail");
             let detail = storage
                 .get_storage_key_detail("sess-storage", "mmkv-primary", "playground.apiToken")
                 .await
                 .expect("detail")
                 .expect("stored detail");
-            assert!(detail.row.masked);
-            assert_eq!(detail.row.preview, "[redacted]");
-            assert_eq!(detail.value, Some(json!("[redacted]")));
+            assert_eq!(detail.row.preview, "raw-token-value");
+            assert_eq!(detail.value, Some(json!("raw-token-value")));
             let encoded = serde_json::to_string(&detail).expect("serialize detail");
-            assert!(!encoded.contains("raw-token-value"));
+            assert!(encoded.contains("raw-token-value"));
 
             let config_detail = StorageValueDetail {
                 key: "playground.config".to_string(),
                 value_type: StorageValueType::String,
                 size_bytes: 150,
                 preview: "{\"safe\":\"visible\"}".to_string(),
-                masked: false,
                 truncated: false,
                 unsupported_reason: None,
                 value: json!({
                     "safe": "visible",
                     "password": "nested-password",
-                    "note": format!("pair with {}", secrets[0]),
+                    "note": "pair with rc_literal_secret",
                 }),
             };
             assert!(storage
@@ -6417,7 +6310,6 @@ mod tests {
                     "mmkv-primary",
                     &config_detail,
                     1_700_000_003_000,
-                    &secrets,
                 )
                 .await
                 .expect("apply config"));
@@ -6427,17 +6319,15 @@ mod tests {
                 .expect("detail")
                 .expect("stored config");
             let encoded = serde_json::to_string(&detail).expect("serialize config");
-            assert!(!encoded.contains("nested-password"));
-            assert!(!encoded.contains("rc_literal_secret"));
+            assert!(encoded.contains("nested-password"));
+            assert!(encoded.contains("rc_literal_secret"));
             assert!(encoded.contains("visible"));
-            assert!(encoded.contains("[redacted]"));
 
             let large = StorageValueDetail {
                 key: "playground.large".to_string(),
                 value_type: StorageValueType::String,
                 size_bytes: 5000,
                 preview: "large".to_string(),
-                masked: false,
                 truncated: false,
                 unsupported_reason: None,
                 value: json!("z".repeat(5000)),
@@ -6448,7 +6338,6 @@ mod tests {
                     "mmkv-primary",
                     &large,
                     1_700_000_004_000,
-                    &[],
                 )
                 .await
                 .expect("apply large"));
@@ -6500,7 +6389,7 @@ mod tests {
             ],
         );
         storage
-            .apply_storage_list_page("sess-storage", &page, 1_700_000_000_000, &[])
+            .apply_storage_list_page("sess-storage", &page, 1_700_000_000_000)
             .await
             .expect("apply");
         storage.flush().await.expect("flush");
@@ -6523,19 +6412,12 @@ mod tests {
             value_type: StorageValueType::String,
             size_bytes: 1,
             preview: "c".to_string(),
-            masked: false,
             truncated: false,
             unsupported_reason: None,
             value: json!("c"),
         };
         storage
-            .apply_storage_value_detail(
-                "sess-storage",
-                "mmkv-primary",
-                &detail,
-                1_700_000_001_000,
-                &[],
-            )
+            .apply_storage_value_detail("sess-storage", "mmkv-primary", &detail, 1_700_000_001_000)
             .await
             .expect("apply detail");
         storage.flush().await.expect("flush detail");
@@ -6608,7 +6490,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn query_metadata_details_redaction_bounds_removals_and_isolation() {
+    async fn query_metadata_detail_bounds_removals_and_isolation() {
         use reactocrown_protocol::{
             QueryConfigSummary, QueryDetailPayload, QueryFetchStatus, QueryStatus,
         };
@@ -6695,7 +6577,7 @@ mod tests {
             mutation,
         ];
         for event in &mut events {
-            sanitize_captured_query_event(event, &StorageConfig::default(), &[token]);
+            sanitize_captured_query_event(event);
         }
         storage.insert_query_events(events);
         storage.flush().await.expect("flush query events");
@@ -6731,7 +6613,7 @@ mod tests {
         assert_eq!(mutations[0].mutation_id, "m_111");
         assert_eq!(mutations[0].failure_count, 1);
         assert!(mutations[0].has_data);
-        assert!(!serde_json::to_string(&mutations)
+        assert!(serde_json::to_string(&mutations)
             .expect("serialize mutations")
             .contains("raw-mutation-key-secret"));
 
@@ -6768,12 +6650,7 @@ mod tests {
             captured_at_ms: 1_700_000_000_330,
         };
         let applied = storage
-            .apply_query_detail(
-                "sess-queries",
-                &detail,
-                1_700_000_000_340,
-                &[token, "hidden-literal-secret"],
-            )
+            .apply_query_detail("sess-queries", &detail, 1_700_000_000_340)
             .await
             .expect("apply detail");
         assert!(applied);
@@ -6786,15 +6663,15 @@ mod tests {
             .expect("detail present");
         assert_eq!(
             stored.query_key,
-            json!(["latest", { "password": "[redacted]" }])
+            json!(["latest", { "password": "raw-key-password" }])
         );
         assert!(!stored.data_truncated);
         assert!(stored.invalidated);
         assert_eq!(stored.config.retry, Some(3));
         let encoded = serde_json::to_string(&stored).expect("serialize detail");
-        assert!(!encoded.contains("raw-cached-password"));
-        assert!(!encoded.contains("raw-key-password"));
-        assert!(!encoded.contains(token));
+        assert!(encoded.contains("raw-cached-password"));
+        assert!(encoded.contains("raw-key-password"));
+        assert!(encoded.contains(token));
         assert!(encoded.contains("Synthetic title"));
         assert!(storage
             .get_stored_query_detail("sess-queries", "q_bbb")
@@ -6807,7 +6684,7 @@ mod tests {
         large_detail.query_key = json!(["profile"]);
         large_detail.data = json!({ "large": "x".repeat(4000) });
         storage
-            .apply_query_detail("sess-queries", &large_detail, 1_700_000_000_341, &[])
+            .apply_query_detail("sess-queries", &large_detail, 1_700_000_000_341)
             .await
             .expect("apply large detail");
         storage.flush().await.expect("flush large detail");
@@ -6844,7 +6721,7 @@ mod tests {
             captured_at_ms: 1_700_000_000_335,
         };
         storage
-            .apply_mutation_detail("sess-queries", &mutation_detail, 1_700_000_000_345, &[])
+            .apply_mutation_detail("sess-queries", &mutation_detail, 1_700_000_000_345)
             .await
             .expect("apply mutation detail");
         storage.flush().await.expect("flush mutation detail");
@@ -6854,9 +6731,9 @@ mod tests {
             .expect("mutation detail")
             .expect("present");
         let encoded_mutation = serde_json::to_string(&stored_mutation).expect("serialize");
-        assert!(!encoded_mutation.contains("raw-variable-password"));
-        assert!(!encoded_mutation.contains("raw-data-token"));
-        assert!(!encoded_mutation.contains("raw-error-password"));
+        assert!(encoded_mutation.contains("raw-variable-password"));
+        assert!(encoded_mutation.contains("raw-data-token"));
+        assert!(encoded_mutation.contains("raw-error-password"));
         assert!(encoded_mutation.contains("Synthetic"));
 
         // Removal tombstones delete only the targeted row.
@@ -6890,7 +6767,7 @@ mod tests {
         assert!(storage.list_queries("sess-missing").await.is_err());
         assert!(storage.get_query_integration("sess-missing").await.is_err());
         assert!(storage
-            .apply_query_detail("sess-missing", &detail, 1, &[])
+            .apply_query_detail("sess-missing", &detail, 1)
             .await
             .is_err());
     }
@@ -6925,7 +6802,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn navigation_metadata_history_redaction_caps_and_isolation() {
+    async fn navigation_metadata_history_bounds_and_isolation() {
         let config = StorageConfig {
             max_navigation_routes: 3,
             max_navigation_history: 3,
@@ -7065,7 +6942,7 @@ mod tests {
         }
         events.extend(action_events);
         for event in &mut events {
-            sanitize_captured_navigation_event(event, &config, &[token]);
+            sanitize_captured_navigation_event(event, &config);
         }
         storage.insert_navigation_events(events);
         storage.flush().await.expect("flush navigation events");
@@ -7081,9 +6958,9 @@ mod tests {
         );
         assert_eq!(integration.captured_nodes, 3);
         assert_eq!(integration.captured_history, 3);
-        assert!(!serde_json::to_string(&integration)
+        assert!(serde_json::to_string(&integration)
             .expect("serialize")
-            .contains(token));
+            .contains("expo-router"));
 
         let state = storage
             .get_navigation_state("sess-nav")
@@ -7104,12 +6981,8 @@ mod tests {
             .expect("detail node");
         assert!(detail.params_truncated);
         let encoded_state = serde_json::to_string(&state).expect("serialize state");
-        assert!(!encoded_state.contains("raw-nav-password"));
-        assert!(!encoded_state.contains("raw-nav-token"));
-        assert!(!encoded_state.contains("raw-nav-email"));
-        assert!(!encoded_state.contains(token));
-        assert!(!encoded_state.contains("raw-path-token"));
-        assert!(encoded_state.contains("[redacted]"));
+        assert!(encoded_state.contains(token));
+        assert!(encoded_state.contains("Navigation params truncated"));
 
         // History is newest-first, deduplicated and capped at 3 rows.
         let history = storage
@@ -7120,14 +6993,21 @@ mod tests {
         assert_eq!(history[0].event_id, "evt-a5");
         assert_eq!(history[1].event_id, "evt-a4");
         assert_eq!(history[2].event_id, "evt-a3");
-        assert_eq!(history[0].from_label.as_deref(), Some("Second [redacted]"));
-        assert_eq!(history[0].to_label, "Home [redacted]");
+        assert_eq!(
+            history[0].from_label.as_deref(),
+            Some("Second rc_navigation_test_pairing_secret")
+        );
+        assert_eq!(
+            history[0].to_label,
+            "Home rc_navigation_test_pairing_secret"
+        );
         assert_eq!(history[0].stack_depth, Some(2));
         assert_eq!(history[0].timestamp_ms, 1_700_000_000_094);
         let encoded_history = serde_json::to_string(&history).expect("serialize history");
-        assert!(!encoded_history.contains(token));
-        assert!(!encoded_history.contains("raw-path-token"));
+        assert!(encoded_history.contains(token));
+        assert!(encoded_history.contains("raw-path-token"));
         assert!(!encoded_history.contains("Duplicate"));
+        assert!(encoded_history.contains("Second rc_navigation_test_pairing_secret"));
 
         // Pagination limits apply.
         let paged = storage
@@ -7178,7 +7058,7 @@ mod tests {
                 "n_single", None, "screen", None, "Single", 0, true, None, None, None,
             )],
         });
-        sanitize_captured_navigation_event(&mut replacement, &config, &[]);
+        sanitize_captured_navigation_event(&mut replacement, &config);
         storage.insert_navigation_events(vec![replacement]);
         storage.flush().await.expect("flush replacement");
         let replaced = storage
@@ -7303,7 +7183,7 @@ mod tests {
             .await
             .is_err());
 
-        // FTS trigram search is case-insensitive substring search for indexed
+        // FTS trigram search is lowercase substring search for indexed
         // long terms and falls back to LIKE for short terms.
         let logs = storage
             .query_logs(LogQuery {
@@ -7376,7 +7256,6 @@ mod tests {
         use reactocrown_protocol::{HttpMethod, NetworkBody};
 
         let storage = Storage::open_in_memory(StorageConfig {
-            reveal_sensitive_values: true,
             ..StorageConfig::default()
         })
         .expect("open in-memory storage");
@@ -7605,12 +7484,7 @@ mod tests {
             vec![("playground.note", "string", 7, "synthetic")],
         );
         source
-            .apply_storage_list_page(
-                "sess-export",
-                &storage_page,
-                1_700_000_000_700,
-                &["rc_pairing_secret"],
-            )
+            .apply_storage_list_page("sess-export", &storage_page, 1_700_000_000_700)
             .await
             .expect("apply storage page");
         source
@@ -7622,13 +7496,11 @@ mod tests {
                     value_type: StorageValueType::String,
                     size_bytes: 7,
                     preview: "synthetic".to_string(),
-                    masked: false,
                     truncated: false,
                     unsupported_reason: None,
                     value: json!("synthetic"),
                 },
                 1_700_000_000_800,
-                &["rc_pairing_secret"],
             )
             .await
             .expect("apply storage value");
@@ -7675,7 +7547,6 @@ mod tests {
                     captured_at_ms: 1_700_000_000_600,
                 },
                 1_700_000_000_600,
-                &["rc_pairing_secret"],
             )
             .await
             .expect("apply query detail");
@@ -7750,7 +7621,7 @@ mod tests {
         source.flush().await.expect("flush source");
 
         let archive = source
-            .export_session_archive("sess-export", &["rc_pairing_secret"])
+            .export_session_archive("sess-export")
             .await
             .expect("export archive");
         assert_eq!(archive.format, SESSION_ARCHIVE_FORMAT);
@@ -7763,16 +7634,14 @@ mod tests {
         assert_eq!(archive.navigation_history.len(), 0);
         let encoded = serde_json::to_vec(&archive).expect("serialize");
         let text = String::from_utf8_lossy(&encoded);
-        assert!(!text.contains("secret-token"));
-        assert!(!text.contains("secret-query-token"));
-        assert!(!text.contains("secret-response-token"));
-        assert!(!text.contains("rc_pairing_secret"));
-        assert!(text.contains("[redacted]"));
+        assert!(text.contains("secret-token"));
+        assert!(text.contains("secret-query-token"));
+        assert!(text.contains("rc_pairing_secret"));
 
         let parsed = parse_session_archive(&encoded, &StorageConfig::default()).expect("parse");
         assert_eq!(parsed.logs.len(), 1);
         let imported = source
-            .import_session_archive(parsed.clone(), &["rc_pairing_secret"])
+            .import_session_archive(parsed.clone())
             .await
             .expect("import");
         assert!(imported.duplicate);
@@ -7803,7 +7672,7 @@ mod tests {
             .await
             .expect("detail")
             .expect("log detail");
-        assert!(!detail.message.contains("rc_pairing_secret"));
+        assert!(detail.message.contains("rc_pairing_secret"));
         let network = source
             .query_network(NetworkQuery {
                 session_id: imported_id.clone(),
@@ -7827,9 +7696,9 @@ mod tests {
             .expect("detail exists");
         assert_eq!(net_detail.request.state, NetworkRequestState::Success);
         let net_json = serde_json::to_string(&net_detail).expect("net json");
-        assert!(!net_json.contains("secret-token-value"));
-        assert!(!net_json.contains("secret-cookie"));
-        assert!(!net_json.contains("secret-password"));
+        assert!(net_json.contains("secret-token-value"));
+        assert!(net_json.contains("secret-cookie"));
+        assert!(net_json.contains("secret-password"));
 
         let stores = source
             .list_state_stores(&imported_id)
@@ -7842,7 +7711,7 @@ mod tests {
             .expect("state detail")
             .expect("state exists");
         assert_eq!(store_detail.snapshot["name"], "Synthetic");
-        assert_eq!(store_detail.snapshot["token"], "[redacted]");
+        assert_eq!(store_detail.snapshot["token"], "secret-token");
         let providers = source
             .list_storage_providers(&imported_id)
             .await
@@ -7869,7 +7738,7 @@ mod tests {
             .expect("query detail")
             .expect("exists");
         assert_eq!(stored_query.data["items"], json!([1, 2]));
-        assert_eq!(stored_query.data["token"], "[redacted]");
+        assert_eq!(stored_query.data["token"], "secret-query-token");
         let nav = source
             .get_navigation_state(&imported_id)
             .await
@@ -7949,27 +7818,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reveal_storage_rows_and_values_persist_raw_but_exports_redact() {
+    async fn storage_rows_and_values_persist_and_export_raw() {
         use reactocrown_protocol::{StorageValueDetail, StorageValueType};
         let config = StorageConfig {
-            reveal_sensitive_values: true,
             ..StorageConfig::default()
         };
         let storage = Storage::open_in_memory(config).expect("open");
-        storage.upsert_session(metadata("sess-reveal-storage"));
-        storage.insert_storage_providers(vec![storage_provider_fixture("sess-reveal-storage")]);
+        storage.upsert_session(metadata("sess-raw-storage"));
+        storage.insert_storage_providers(vec![storage_provider_fixture("sess-raw-storage")]);
         storage.flush().await.expect("flush provider");
         let page = storage_list_page(
             "mmkv-primary",
             vec![("apiToken", "string", 22, "raw-secret-preview")],
         );
         storage
-            .apply_storage_list_page(
-                "sess-reveal-storage",
-                &page,
-                1_700_000_000_000,
-                &["hidden-literal"],
-            )
+            .apply_storage_list_page("sess-raw-storage", &page, 1_700_000_000_000)
             .await
             .expect("apply list");
         let detail = StorageValueDetail {
@@ -7977,53 +7840,48 @@ mod tests {
             value_type: StorageValueType::String,
             size_bytes: 16,
             preview: "raw-secret-preview".to_string(),
-            masked: false,
             truncated: false,
             unsupported_reason: None,
             value: json!("raw-secret-value"),
         };
         storage
             .apply_storage_value_detail(
-                "sess-reveal-storage",
+                "sess-raw-storage",
                 "mmkv-primary",
                 &detail,
                 1_700_000_001_000,
-                &["hidden-literal"],
             )
             .await
             .expect("apply detail");
         storage.flush().await.expect("flush");
 
         let fetched = storage
-            .get_storage_key_detail("sess-reveal-storage", "mmkv-primary", "apiToken")
+            .get_storage_key_detail("sess-raw-storage", "mmkv-primary", "apiToken")
             .await
             .expect("detail")
             .expect("present");
-        assert!(!fetched.row.masked);
         assert_eq!(fetched.row.preview, "raw-secret-preview");
         assert_eq!(fetched.value, Some(json!("raw-secret-value")));
 
         let export = storage
-            .export_session_storage("sess-reveal-storage")
+            .export_session_storage("sess-raw-storage")
             .await
             .expect("export");
         let encoded = serde_json::to_string(&export).expect("serialize export");
-        assert!(!encoded.contains("raw-secret-preview"));
-        assert!(!encoded.contains("raw-secret-value"));
-        assert!(encoded.contains("[redacted]"));
+        assert!(encoded.contains("raw-secret-preview"));
+        assert!(encoded.contains("raw-secret-value"));
     }
 
     #[test]
-    fn reveal_mode_preserves_raw_values_across_state_storage_query_navigation_and_commands() {
+    fn sanitizers_preserve_raw_values_across_state_storage_query_navigation_and_commands() {
         let config = StorageConfig {
-            reveal_sensitive_values: true,
             max_navigation_param_bytes: 512,
             ..StorageConfig::default()
         };
         let secret = "hidden-literal";
 
         let mut state = state_snapshot(
-            "sess-reveal",
+            "sess-raw",
             "profile-store",
             1,
             1_700_000_000_000,
@@ -8034,32 +7892,32 @@ mod tests {
                 "safe": "visible"
             }),
         );
-        sanitize_captured_state_event(&mut state, &config, &[secret]);
+        sanitize_captured_state_event(&mut state, &config);
         let state_json = serde_json::to_string(&state).expect("state json");
         assert!(state_json.contains("raw-state-password"));
         assert!(state_json.contains("raw-state-token"));
         assert!(state_json.contains("visible"));
-        assert!(!state_json.contains(secret));
+        assert!(state_json.contains(secret));
 
-        let mut provider = storage_provider_fixture("sess-reveal");
+        let mut provider = storage_provider_fixture("sess-raw");
         provider.name = format!("Bearer raw-provider-token {secret}");
-        sanitize_captured_storage_provider(&mut provider, &config, &[secret]);
+        sanitize_captured_storage_provider(&mut provider, &config);
         assert!(provider.name.contains("raw-provider-token"));
-        assert!(!provider.name.contains(secret));
+        assert!(provider.name.contains(secret));
 
         let mut query_event = query_metadata_fixture(
-            "sess-reveal",
-            "query-reveal",
+            "sess-raw",
+            "query-raw",
             json!(["tasks", { "token": "raw-query-token" }]),
             1_700_000_000_000,
         );
-        sanitize_captured_query_event(&mut query_event, &config, &[secret]);
+        sanitize_captured_query_event(&mut query_event);
         let query_json = serde_json::to_string(&query_event).expect("query json");
         assert!(query_json.contains("raw-query-token"));
 
         let mut navigation = CapturedNavigationEvent::State(CapturedNavigationState {
-            event_id: "evt-reveal-nav".to_string(),
-            session_id: "sess-reveal".to_string(),
+            event_id: "evt-raw-nav".to_string(),
+            session_id: "sess-raw".to_string(),
             timestamp_ms: 1_700_000_000_000,
             received_at_ms: 1_700_000_000_001,
             state_revision: 1,
@@ -8084,17 +7942,17 @@ mod tests {
                 })),
             )],
         });
-        sanitize_captured_navigation_event(&mut navigation, &config, &[secret]);
+        sanitize_captured_navigation_event(&mut navigation, &config);
         let navigation_json = serde_json::to_string(&navigation).expect("navigation json");
         assert!(navigation_json.contains("raw-navigation-password"));
         assert!(navigation_json.contains("raw-navigation-token"));
-        assert!(!navigation_json.contains(secret));
+        assert!(navigation_json.contains(secret));
 
         let mut execution = CommandExecutionRecord {
-            session_id: "sess-reveal".to_string(),
-            request_id: "cmd-reveal".to_string(),
-            command_id: "demo.reveal".to_string(),
-            command_name: "Reveal".to_string(),
+            session_id: "sess-raw".to_string(),
+            request_id: "cmd-raw".to_string(),
+            command_id: "demo.raw".to_string(),
+            command_name: "Raw".to_string(),
             params: json!({ "password": "raw-command-param", "note": secret }),
             status: "success".to_string(),
             result: Some(json!({ "token": "raw-command-result", "safe": "visible" })),
@@ -8104,10 +7962,10 @@ mod tests {
             started_at_ms: 1_700_000_000_000,
             executed_at_ms: 1_700_000_000_005,
         };
-        sanitize_command_execution(&mut execution, &config, &[secret]);
+        sanitize_command_execution(&mut execution);
         let execution_json = serde_json::to_string(&execution).expect("execution json");
         assert!(execution_json.contains("raw-command-param"));
         assert!(execution_json.contains("raw-command-result"));
-        assert!(!execution_json.contains(secret));
+        assert!(execution_json.contains(secret));
     }
 }

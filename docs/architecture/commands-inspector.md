@@ -1,13 +1,5 @@
 # Custom Commands inspector
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 Sprint 10 adds explicitly registered, typed development commands. A connected
 application decides which commands exist; ReactoCrown never discovers arity,
 evaluates JavaScript, runs shell commands or loads remote code.
@@ -63,9 +55,9 @@ const unregister = client.registerCommand({
   responses are re-sent from a bounded 64-entry cache without re-running the
   handler), validates parameters against the registered descriptor and only
   then executes the handler. Unknown ids, validation failures, thrown errors
-  and rejected promises become bounded, redacted errors.
+  and rejected promises become bounded, bounded errors.
 - Handler results are serialized through the shared safe serializer with the
-  configured redactor (sensitive keys, literal secrets, truncation markers) and
+  configured serializer (sensitive keys, literal secrets, truncation markers) and
   bounded to the protocol result limits. Disabled mode registers nothing and
   never opens a socket.
 
@@ -73,9 +65,9 @@ const unregister = client.registerCommand({
 
 - `Core::handle_batch` accepts `command.registry` only from sessions that
   declared `Capability::Commands`, stores the current command-id set, passes
-  the snapshot through second-pass redaction and persists it through SQLite;
+  the snapshot through second-pass bounding and persists it through SQLite;
   disconnect clears the live set. `Core::record_command_execution` records
-  sanitized execution outcomes and broadcasts `CoreEvent::Commands`.
+  bounded execution outcomes and broadcasts `CoreEvent::Commands`.
 - `ServerControl::request_command` accepts only a live connected session whose
   registry currently contains the command id. Pending requests are bounded (16),
   correlate on request id and command id, and are never retried. A mismatch or
@@ -85,8 +77,8 @@ const unregister = client.registerCommand({
 - SQLite migration 8 adds `command_registries`, `command_descriptors` and
   `command_executions` (FK cascade to sessions). Registry snapshots replace the
   previous list; execution history is idempotent per `(session_id, request_id)`,
-  pruned oldest-first to `maxCommandHistory` default 200/max 1000, redacted
-  again in storage and isolated per session. Stored outcomes include sanitized
+  pruned oldest-first to `maxCommandHistory` default 200/max 1000, bounded
+  again in storage and isolated per session. Stored outcomes include bounded
   params, result/error, status (`success`, `error`, `timeout`, `unknown`),
   duration and timestamps. Historical sessions are read-only.
 - Tauri commands expose only `get_command_registry(sessionId)`,
@@ -103,13 +95,13 @@ const unregister = client.registerCommand({
   History/Demo badge, resizable command detail inspector with typed inputs
   (text/number/boolean/select), Execute button, confirmation dialog for
   destructive commands, loading/result/error/timeout-unknown states, copy
-  result action and a Commands-only execution history tab with sanitized
+  result action and a Commands-only execution history tab with bounded
   outcomes. Historical and demo commands are disabled and labeled read-only;
   missing capability, no-registered-commands, waiting, error and truncation
   states are explicit.
 - The playground registers three commands before each connect:
   `playground.refreshConfig` (select scope + required reason, returns a
-  synthetic token that must appear `[redacted]`), `playground.toggleFlag`
+  synthetic token that must appear `captured value`), `playground.toggleFlag`
   (boolean enabled, updates the Zustand profile flag) and
   `playground.resetState` (destructive select scope, resets only synthetic
   store snapshots).

@@ -19,7 +19,6 @@ import {
   type JsonValue,
 } from "@reactocrown/protocol";
 import { safeSerialize, truncateChars } from "./serialize";
-import type { Redactor } from "./redaction";
 
 export interface CommandParameterDefinition {
   name: string;
@@ -281,20 +280,14 @@ export function validateCommandParams(
   return { ok: true, params };
 }
 
-export function buildCommandErrorMessage(
-  error: unknown,
-  fallback: string,
-  redactor: Redactor,
-): string {
+export function buildCommandErrorMessage(error: unknown, fallback: string): string {
   const raw =
     typeof error === "string"
       ? error
       : error instanceof Error && error.message.length > 0
         ? error.message
         : fallback;
-  const cleaned = Array.from(redactor.redactString(raw), (char) =>
-    isControlChar(char) ? " " : char,
-  )
+  const cleaned = Array.from(raw, (char) => (isControlChar(char) ? " " : char))
     .join("")
     .replace(/\s+/g, " ")
     .trim();
@@ -307,9 +300,8 @@ export interface SanitizedCommandResult {
   truncated: boolean;
 }
 
-export function sanitizeCommandResult(result: unknown, redactor: Redactor): SanitizedCommandResult {
+export function sanitizeCommandResult(result: unknown): SanitizedCommandResult {
   const serialized = safeSerialize(result === undefined ? null : result, {
-    redactor,
     maxDepth: 7,
     maxStringChars: MAX_COMMAND_RESULT_STRING_CHARS - 16,
     maxArrayItems: MAX_COMMAND_RESULT_ITEMS - 1,
@@ -333,11 +325,8 @@ export function sanitizeCommandResult(result: unknown, redactor: Redactor): Sani
   return { value: serialized, truncated };
 }
 
-export function sanitizeCommandDescriptor(
-  descriptor: CommandDescriptor,
-  redactor: Redactor,
-): CommandDescriptor {
-  const clean = (value: string, max: number) => truncateChars(redactor.redactString(value), max);
+export function sanitizeCommandDescriptor(descriptor: CommandDescriptor): CommandDescriptor {
+  const clean = (value: string, max: number) => truncateChars(value, max);
   const parameters = descriptor.parameters.slice(0, MAX_COMMAND_PARAMETERS).map((parameter) => {
     const next: CommandParameterDescriptor = {
       name: parameter.name.slice(0, MAX_COMMAND_PARAM_NAME_CHARS),

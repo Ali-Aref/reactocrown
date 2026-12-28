@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use reactocrown_core::{
-    now_ms, ConnectingClient, Core, DeviceSnapshot, HandshakeFailure, LogPreview, RedactionPolicy,
+    now_ms, ConnectingClient, Core, DeviceSnapshot, HandshakeFailure, LogPreview,
 };
 use reactocrown_protocol::{
     Capability, CapturePolicyPayload, CommandDescriptorPayload, CommandParameterType, QueryAction,
@@ -40,7 +40,6 @@ use tauri::ipc::Channel;
 use tokio::sync::{broadcast, Mutex};
 
 use crate::preferences::AppPreferences;
-use crate::privacy::{Presentable, RedactionContext};
 
 const PAIRING_TTL_MS: u64 = 8 * 60 * 60 * 1000;
 const DEFAULT_SERVER_PORT: u16 = 9090;
@@ -612,16 +611,6 @@ impl ServerManager {
         }
     }
 
-    fn present<T: Presentable>(&self, mut value: T) -> T {
-        if !self.core.capture_policy().reveal_sensitive_values {
-            let policy = self.core.redaction_policy();
-            let token = self.core.pairing_info().token;
-            let context = RedactionContext::new(&policy, &token);
-            value.redact(&context);
-        }
-        value
-    }
-
     pub fn storage_health_snapshot(&self) -> Option<StorageHealth> {
         self.storage_status()
     }
@@ -632,7 +621,7 @@ impl ServerManager {
             .list_sessions(limit)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(sessions))
+        Ok(sessions)
     }
 
     pub async fn query_logs(&self, query: LogQuery) -> Result<LogPage, String> {
@@ -641,7 +630,7 @@ impl ServerManager {
             .query_logs(query)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(page))
+        Ok(page)
     }
 
     pub async fn get_log_detail(
@@ -654,7 +643,7 @@ impl ServerManager {
             .get_log_detail(session_id, event_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn clear_session_logs(&self, session_id: &str) -> Result<ClearLogsResult, String> {
@@ -679,7 +668,7 @@ impl ServerManager {
             .query_network(query)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(page))
+        Ok(page)
     }
 
     pub async fn query_network_rows(
@@ -692,7 +681,7 @@ impl ServerManager {
             .query_network_rows(session_id, request_ids)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(rows))
+        Ok(rows)
     }
 
     pub async fn get_network_detail(
@@ -705,7 +694,7 @@ impl ServerManager {
             .get_network_detail(session_id, request_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn clear_session_network(
@@ -739,7 +728,7 @@ impl ServerManager {
             .list_session_library(query)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(page))
+        Ok(page)
     }
 
     pub async fn rename_session(
@@ -801,15 +790,14 @@ impl ServerManager {
             .search_session_data(session_id, query, limit)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(results))
+        Ok(results)
     }
 
     pub async fn export_session_archive(&self, session_id: &str) -> Result<SessionArchive, String> {
         validate_session_id(session_id)?;
         let storage = self.require_storage()?;
-        let token = self.core.pairing_info().token;
         storage
-            .export_session_archive(session_id, &[token.as_str()])
+            .export_session_archive(session_id)
             .await
             .map_err(|error| error.to_string())
     }
@@ -824,9 +812,8 @@ impl ServerManager {
             return Err("Import file exceeds the local import size limit.".to_string());
         }
         let archive = parse_session_archive(bytes, &config).map_err(|error| error.to_string())?;
-        let token = self.core.pairing_info().token;
         let result = storage
-            .import_session_archive(archive, &[token.as_str()])
+            .import_session_archive(archive)
             .await
             .map_err(|error| error.to_string())?;
         self.notify_status();
@@ -851,9 +838,9 @@ impl ServerManager {
     }
 
     /// Applies persisted settings to the live engine: storage capture/retention
-    /// bounds, engine redaction/exclusion policy, SDK capture policy, pairing
-    /// lifetime and network preservation. Client-side limits always win over
-    /// remote policy (the policy message only narrows or adds redaction).
+    /// bounds, excluded endpoints, SDK capture policy, pairing lifetime and
+    /// network preservation. Client-side limits always win over remote policy
+    /// (the policy message only narrows client capture).
     pub async fn apply_preferences(&self, preferences: &AppPreferences) -> Result<(), String> {
         let normalized = preferences.clone().normalized();
         let config = StorageConfig {
@@ -877,7 +864,6 @@ impl ServerManager {
             max_message_chars: normalized.max_message_chars,
             max_args_bytes: normalized.max_payload_kb.saturating_mul(1024),
             max_import_bytes: normalized.max_import_mb.saturating_mul(1024 * 1024),
-            reveal_sensitive_values: normalized.reveal_sensitive_values,
             ..StorageConfig::default()
         };
         // Apply the fallible storage update first so a failure leaves the rest
@@ -894,24 +880,15 @@ impl ServerManager {
             max_message_chars: normalized.max_message_chars as u64,
             max_queue_events: normalized.sdk_max_queue_events as u64,
             max_payload_bytes: (normalized.max_payload_kb as u64) * 1024,
-            redaction_fields: normalized.redaction_fields.clone(),
-            redaction_headers: normalized.redaction_headers.clone(),
-            redaction_query_params: normalized.redaction_query_params.clone(),
             excluded_endpoints: normalized.excluded_endpoints.clone(),
             allow_network_bodies: normalized.allow_network_body_capture,
-            reveal_sensitive_values: normalized.reveal_sensitive_values,
         };
         self.core.set_storage_config(updated);
         self.core.set_pairing_ttl(Duration::from_secs(
             u64::from(normalized.pairing_ttl_minutes) * 60,
         ));
-        self.core.set_redaction_policy(RedactionPolicy {
-            fields: normalized.redaction_fields.clone(),
-            headers: normalized.redaction_headers.clone(),
-            query_params: normalized.redaction_query_params.clone(),
-            excluded_endpoints: normalized.excluded_endpoints.clone(),
-            reveal_sensitive_values: normalized.reveal_sensitive_values,
-        });
+        self.core
+            .set_excluded_endpoints(normalized.excluded_endpoints.clone());
         self.core.set_capture_policy(capture_policy.clone());
         let runtime = self.runtime.lock().await;
         if let Some(running) = &runtime.running {
@@ -989,7 +966,7 @@ impl ServerManager {
             .list_state_stores(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(stores))
+        Ok(stores)
     }
 
     pub async fn get_state_store_detail(
@@ -1003,7 +980,7 @@ impl ServerManager {
             .get_state_store_detail(session_id, store_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn request_state_resync(
@@ -1083,7 +1060,7 @@ impl ServerManager {
             .list_storage_providers(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(providers))
+        Ok(providers)
     }
 
     pub async fn query_storage_keys(
@@ -1104,7 +1081,7 @@ impl ServerManager {
             .query_storage_keys(query)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(page))
+        Ok(page)
     }
 
     async fn active_storage_control(&self) -> Result<ServerControl, String> {
@@ -1164,10 +1141,9 @@ impl ServerManager {
         if page.provider_id != provider_id {
             return Err("The storage listing response did not match the provider.".to_string());
         }
-        let token = self.core.pairing_info().token;
         let storage = self.require_storage()?;
         storage
-            .apply_storage_list_page(session_id, &page, now_ms(), &[token.as_str()])
+            .apply_storage_list_page(session_id, &page, now_ms())
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
@@ -1182,7 +1158,7 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Storage provider was not found for this session.".to_string())?;
-        Ok(self.present(page))
+        Ok(page)
     }
 
     pub async fn get_storage_key_detail(
@@ -1199,7 +1175,7 @@ impl ServerManager {
             .get_storage_key_detail(session_id, provider_id, key)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn fetch_storage_value(
@@ -1239,10 +1215,9 @@ impl ServerManager {
         let item = response
             .item
             .ok_or_else(|| "The storage value response was invalid.".to_string())?;
-        let token = self.core.pairing_info().token;
         let storage = self.require_storage()?;
         storage
-            .apply_storage_value_detail(session_id, provider_id, &item, now_ms(), &[token.as_str()])
+            .apply_storage_value_detail(session_id, provider_id, &item, now_ms())
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
@@ -1251,7 +1226,7 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Storage key was not found for this session.".to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1368,7 +1343,7 @@ impl ServerManager {
             .get_query_integration(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(integration))
+        Ok(integration)
     }
 
     pub async fn list_queries(&self, session_id: &str) -> Result<Vec<QuerySummary>, String> {
@@ -1378,7 +1353,7 @@ impl ServerManager {
             .list_queries(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(queries))
+        Ok(queries)
     }
 
     pub async fn list_mutations(&self, session_id: &str) -> Result<Vec<MutationSummary>, String> {
@@ -1388,7 +1363,7 @@ impl ServerManager {
             .list_mutations(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(mutations))
+        Ok(mutations)
     }
 
     pub async fn get_stored_query_detail(
@@ -1403,7 +1378,7 @@ impl ServerManager {
             .get_stored_query_detail(session_id, query_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn get_stored_mutation_detail(
@@ -1418,7 +1393,7 @@ impl ServerManager {
             .get_stored_mutation_detail(session_id, mutation_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     async fn active_query_control(&self) -> Result<ServerControl, String> {
@@ -1464,10 +1439,9 @@ impl ServerManager {
         if detail.query_id != query_id {
             return Err("The query detail response did not match the selected query.".to_string());
         }
-        let token = self.core.pairing_info().token;
         let storage = self.require_storage()?;
         storage
-            .apply_query_detail(session_id, &detail, now_ms(), &[token.as_str()])
+            .apply_query_detail(session_id, &detail, now_ms())
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
@@ -1476,7 +1450,7 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Query detail was not captured.".to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn fetch_mutation_detail(
@@ -1515,10 +1489,9 @@ impl ServerManager {
                 "The mutation detail response did not match the selected mutation.".to_string(),
             );
         }
-        let token = self.core.pairing_info().token;
         let storage = self.require_storage()?;
         storage
-            .apply_mutation_detail(session_id, &detail, now_ms(), &[token.as_str()])
+            .apply_mutation_detail(session_id, &detail, now_ms())
             .await
             .map_err(|error| error.to_string())?;
         storage.flush().await.map_err(|error| error.to_string())?;
@@ -1527,7 +1500,7 @@ impl ServerManager {
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Mutation detail was not captured.".to_string())?;
-        Ok(self.present(detail))
+        Ok(detail)
     }
 
     pub async fn request_query_resync(&self, session_id: &str) -> Result<(), String> {
@@ -1626,7 +1599,7 @@ impl ServerManager {
             .get_navigation_integration(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(integration))
+        Ok(integration)
     }
 
     pub async fn get_navigation_state(
@@ -1639,7 +1612,7 @@ impl ServerManager {
             .get_navigation_state(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(state))
+        Ok(state)
     }
 
     pub async fn list_navigation_history(
@@ -1654,7 +1627,7 @@ impl ServerManager {
             .list_navigation_history(session_id, limit, offset)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(history))
+        Ok(history)
     }
 
     pub async fn get_command_registry(
@@ -1667,7 +1640,7 @@ impl ServerManager {
             .get_command_registry(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(registry))
+        Ok(registry)
     }
 
     pub async fn list_command_history(
@@ -1682,7 +1655,7 @@ impl ServerManager {
             .list_command_history(session_id, limit, offset)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(history))
+        Ok(history)
     }
 
     pub async fn execute_command(
@@ -1719,7 +1692,7 @@ impl ServerManager {
             Ok(response) => {
                 let executed_at_ms = now_ms();
                 storage.flush().await.map_err(|error| error.to_string())?;
-                Ok(self.present(CommandExecutionResult {
+                Ok(CommandExecutionResult {
                     request_id: Some(response.request_id),
                     command_id: command_id.to_string(),
                     command_name: descriptor.name.clone(),
@@ -1732,7 +1705,7 @@ impl ServerManager {
                         .duration_ms
                         .or(Some(executed_at_ms.saturating_sub(started_at_ms))),
                     executed_at_ms,
-                }))
+                })
             }
             Err(ServerActionError::Timeout) => {
                 let executed_at_ms = now_ms();
@@ -1782,7 +1755,7 @@ impl ServerManager {
             .query_session_overview(session_id)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(self.present(overview))
+        Ok(overview)
     }
 
     pub async fn set_device_alias(
@@ -1940,7 +1913,7 @@ impl ServerManager {
 
         tauri::async_runtime::spawn(async move {
             let initial_status = manager.status().await;
-            let initial_events = manager.present(manager.core.snapshot().recent_logs);
+            let initial_events = manager.core.snapshot().recent_logs;
             if channel
                 .send(LiveUpdate::Snapshot {
                     status: initial_status,
@@ -2084,7 +2057,6 @@ impl ServerManager {
                         if !pending_logs.is_empty() || lost_logs > 0 {
                             let take = pending_logs.len().min(LIVE_LOG_BATCH_LIMIT);
                             let events: Vec<LogPreview> = pending_logs.drain(..take).collect();
-                            let events = manager.present(events);
                             let dropped = if pending_logs.is_empty() {
                                 let value = lost_logs;
                                 lost_logs = 0;
@@ -3200,7 +3172,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn applies_reveal_preferences_and_masks_historical_reads_when_off() {
+    async fn captured_values_are_returned_raw_regardless_of_preferences() {
         use reactocrown_protocol::{
             Capability, ClientMetadata, Event, EventBatchPayload, HttpMethod, LogEntryPayload,
             LogLevel, NetworkBody, NetworkCompletePayload, NetworkStartPayload, NetworkTransport,
@@ -3209,16 +3181,13 @@ mod tests {
 
         let storage = Storage::open_in_memory(StorageConfig::default()).expect("storage");
         let manager = ServerManager::with_storage(Some(storage.clone()), None);
-        let mut preferences = AppPreferences {
-            reveal_sensitive_values: true,
-            ..AppPreferences::default()
-        };
+        let preferences = AppPreferences::default();
         manager
             .apply_preferences(&preferences)
             .await
-            .expect("apply reveal preferences");
-        assert!(manager.core.capture_policy().reveal_sensitive_values);
-        assert!(manager.core.redaction_policy().reveal_sensitive_values);
+            .expect("apply preferences");
+        let expected_capture_policy = manager.core.capture_policy();
+        assert!(expected_capture_policy.excluded_endpoints.is_empty());
 
         let (session_id, _, _) = manager
             .core
@@ -3228,8 +3197,8 @@ mod tests {
                     version: "0.1.0".to_string(),
                     platform: Some("android".to_string()),
                     device_name: Some("Pixel 8".to_string()),
-                    device_id: Some("device-reveal".to_string()),
-                    app_name: Some("Reveal Test".to_string()),
+                    device_id: Some("device-raw".to_string()),
+                    app_name: Some("Raw Test".to_string()),
                     app_version: Some("1.0.0".to_string()),
                     os_version: Some("15".to_string()),
                     runtime_version: None,
@@ -3246,7 +3215,7 @@ mod tests {
                     dropped: 0,
                     events: vec![
                         Event::LogEntry {
-                            id: "evt-reveal-manager".to_string(),
+                            id: "evt-raw-manager".to_string(),
                             timestamp: now_ms(),
                             payload: LogEntryPayload {
                                 level: LogLevel::Info,
@@ -3260,10 +3229,10 @@ mod tests {
                             },
                         },
                         Event::NetworkStart {
-                            id: "evt-reveal-net".to_string(),
+                            id: "evt-raw-net".to_string(),
                             timestamp: now_ms(),
                             payload: NetworkStartPayload {
-                                request_id: "req-reveal-manager".to_string(),
+                                request_id: "req-raw-manager".to_string(),
                                 method: HttpMethod::Get,
                                 url: "http://127.0.0.1:7070/v1/tasks?token=raw-query".to_string(),
                                 transport: NetworkTransport::Fetch,
@@ -3278,10 +3247,10 @@ mod tests {
                             },
                         },
                         Event::NetworkComplete {
-                            id: "evt-reveal-net-complete".to_string(),
+                            id: "evt-raw-net-complete".to_string(),
                             timestamp: now_ms() + 5,
                             payload: NetworkCompletePayload {
-                                request_id: "req-reveal-manager".to_string(),
+                                request_id: "req-raw-manager".to_string(),
                                 status: 200,
                                 status_text: Some("OK".to_string()),
                                 duration_ms: 5,
@@ -3296,44 +3265,28 @@ mod tests {
                     ],
                 },
             )
-            .expect("ingest reveal batch");
+            .expect("ingest raw batch");
         storage.flush().await.expect("flush");
 
-        let revealed_log = manager
-            .get_log_detail(&session_id, "evt-reveal-manager")
+        let raw_log = manager
+            .get_log_detail(&session_id, "evt-raw-manager")
             .await
             .expect("log detail")
             .expect("stored");
-        assert!(revealed_log.message.contains("raw-manager-password"));
-        assert!(serde_json::to_string(&revealed_log)
+        assert!(raw_log.message.contains("raw-manager-password"));
+        assert!(serde_json::to_string(&raw_log)
             .expect("serialize")
             .contains("raw-manager-arg"));
-        let revealed_network = manager
-            .get_network_detail(&session_id, "req-reveal-manager")
+        let raw_network = manager
+            .get_network_detail(&session_id, "req-raw-manager")
             .await
             .expect("network detail")
             .expect("stored");
-        let revealed_network_json =
-            serde_json::to_string(&revealed_network).expect("serialize network");
-        assert!(revealed_network_json.contains("raw-query"));
-        assert!(revealed_network_json.contains("raw-body"));
+        let raw_network_json = serde_json::to_string(&raw_network).expect("serialize network");
+        assert!(raw_network_json.contains("raw-query"));
+        assert!(raw_network_json.contains("raw-body"));
 
-        preferences.reveal_sensitive_values = false;
-        manager
-            .apply_preferences(&preferences)
-            .await
-            .expect("apply redacted preferences");
-        assert!(!manager.core.capture_policy().reveal_sensitive_values);
-        let masked_log = manager
-            .get_log_detail(&session_id, "evt-reveal-manager")
-            .await
-            .expect("log detail")
-            .expect("stored");
-        let masked_log_json = serde_json::to_string(&masked_log).expect("serialize");
-        assert!(!masked_log_json.contains("raw-manager-password"));
-        assert!(!masked_log_json.contains("raw-manager-arg"));
-        assert!(masked_log_json.contains("visible"));
-        let masked_page = manager
+        let log_page = manager
             .query_logs(LogQuery {
                 session_id: session_id.clone(),
                 direction: PageDirection::Latest,
@@ -3345,19 +3298,10 @@ mod tests {
             })
             .await
             .expect("log page");
-        assert!(!serde_json::to_string(&masked_page)
+        assert!(serde_json::to_string(&log_page)
             .expect("serialize page")
             .contains("raw-manager-password"));
-        let masked_network = manager
-            .get_network_detail(&session_id, "req-reveal-manager")
-            .await
-            .expect("network detail")
-            .expect("stored");
-        let masked_network_json =
-            serde_json::to_string(&masked_network).expect("serialize network");
-        assert!(!masked_network_json.contains("raw-query"));
-        assert!(!masked_network_json.contains("raw-body"));
-        let masked_page = manager
+        let network_page = manager
             .query_network(NetworkQuery {
                 direction: Default::default(),
                 session_id: session_id.clone(),
@@ -3372,37 +3316,24 @@ mod tests {
             })
             .await
             .expect("network page");
-        assert!(!serde_json::to_string(&masked_page)
+        assert!(serde_json::to_string(&network_page)
             .expect("serialize network page")
             .contains("raw-query"));
-        let masked_rows = manager
-            .query_network_rows(&session_id, vec!["req-reveal-manager".to_string()])
+        let rows = manager
+            .query_network_rows(&session_id, vec!["req-raw-manager".to_string()])
             .await
             .expect("network rows");
-        assert_eq!(masked_rows.len(), 1);
-        assert!(!serde_json::to_string(&masked_rows)
+        assert_eq!(rows.len(), 1);
+        assert!(serde_json::to_string(&rows)
             .expect("serialize network rows")
             .contains("raw-query"));
         let export = manager
             .export_session_logs(&session_id)
             .await
             .expect("export");
-        assert!(!serde_json::to_string(&export)
+        assert!(serde_json::to_string(&export)
             .expect("serialize export")
             .contains("raw-manager-password"));
-
-        // Turning reveal back on restores stored raw data for display.
-        preferences.reveal_sensitive_values = true;
-        manager
-            .apply_preferences(&preferences)
-            .await
-            .expect("apply reveal preferences again");
-        let revealed_again = manager
-            .get_log_detail(&session_id, "evt-reveal-manager")
-            .await
-            .expect("log detail")
-            .expect("stored");
-        assert!(revealed_again.message.contains("raw-manager-password"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3515,13 +3446,13 @@ mod tests {
             .expect("network page");
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].state, NetworkRequestState::Success);
-        assert!(!page.rows[0].url.contains("manager-secret"));
+        assert!(page.rows[0].url.contains("manager-secret"));
         let detail = manager
             .get_network_detail(&session_id, "req-manager-1")
             .await
             .expect("network detail")
             .expect("stored detail");
-        assert!(!serde_json::to_string(&detail)
+        assert!(serde_json::to_string(&detail)
             .expect("serialize detail")
             .contains("secret"));
         let exported = manager
@@ -3750,7 +3681,7 @@ mod tests {
             .await
             .expect("detail")
             .expect("stored state");
-        assert_eq!(detail.snapshot["profile"]["password"], "[redacted]");
+        assert_eq!(detail.snapshot["profile"]["password"], "secret");
 
         // Validation failures are safe errors, never raw SQL/file access.
         assert!(manager

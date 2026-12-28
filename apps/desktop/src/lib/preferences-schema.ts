@@ -39,10 +39,6 @@ export interface AppPreferences {
   maxImportMb: number;
   sdkMaxQueueEvents: number;
   allowNetworkBodyCapture: boolean;
-  revealSensitiveValues: boolean;
-  redactionFields: string[];
-  redactionHeaders: string[];
-  redactionQueryParams: string[];
   excludedEndpoints: string[];
   shortcutsEnabled: boolean;
   shortcutPalette: PaletteShortcutKey;
@@ -83,9 +79,6 @@ export const THEME_CACHE_KEY = "reactocrown.theme-cache.v1";
 function clonePreferences(preferences: AppPreferences): AppPreferences {
   return {
     ...preferences,
-    redactionFields: [...preferences.redactionFields],
-    redactionHeaders: [...preferences.redactionHeaders],
-    redactionQueryParams: [...preferences.redactionQueryParams],
     excludedEndpoints: [...preferences.excludedEndpoints],
   };
 }
@@ -119,10 +112,6 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   maxImportMb: DEFAULT_MAX_IMPORT_MB,
   sdkMaxQueueEvents: DEFAULT_SDK_MAX_QUEUE_EVENTS,
   allowNetworkBodyCapture: true,
-  revealSensitiveValues: true,
-  redactionFields: [],
-  redactionHeaders: [],
-  redactionQueryParams: [],
   excludedEndpoints: [],
   shortcutsEnabled: true,
   shortcutPalette: "k",
@@ -328,13 +317,6 @@ export function normalizePreferences(input: unknown): AppPreferences {
       input.allowNetworkBodyCapture,
       DEFAULT_PREFERENCES.allowNetworkBodyCapture,
     ),
-    revealSensitiveValues: parseBoolean(
-      input.revealSensitiveValues,
-      DEFAULT_PREFERENCES.revealSensitiveValues,
-    ),
-    redactionFields: parseRuleList(input.redactionFields),
-    redactionHeaders: parseRuleList(input.redactionHeaders),
-    redactionQueryParams: parseRuleList(input.redactionQueryParams),
     excludedEndpoints: parseRuleList(
       input.excludedEndpoints,
       MAX_EXCLUDED_ENDPOINT_CHARS,

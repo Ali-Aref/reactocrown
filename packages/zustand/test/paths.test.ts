@@ -4,8 +4,6 @@ import {
   computeStateChanges,
   formatStatePath,
   isStatePathAllowed,
-  isSensitivePath,
-  maskSensitivePaths,
   parseStatePath,
   pathMatchesPattern,
   readValueAtSegments,
@@ -35,27 +33,6 @@ describe("@reactocrown/zustand path utilities", () => {
     expect(isStatePathAllowed("items.0.quantity.extra", ["items.*.quantity"])).toBe(false);
     expect(isStatePathAllowed("", ["*"])).toBe(false);
     expect(pathMatchesPattern(["a", "b"], ["a", "*"])).toBe(true);
-    expect(isSensitivePath("auth.token", ["auth.*"])).toBe(true);
-  });
-
-  it("masks values at sensitive paths without mutating the input", () => {
-    const input = {
-      apiToken: "raw-token",
-      nested: { secret: "nested-secret", visible: "ok" },
-      items: [{ password: "first" }, { password: "second" }],
-    };
-    const masked = maskSensitivePaths(input, [
-      ["apiToken"],
-      ["nested", "*"],
-      ["items", "*", "password"],
-    ]);
-    expect(masked).toEqual({
-      apiToken: "[redacted]",
-      nested: { secret: "[redacted]", visible: "[redacted]" },
-      items: [{ password: "[redacted]" }, { password: "[redacted]" }],
-    });
-    expect(input.apiToken).toBe("raw-token");
-    expect(input.nested.secret).toBe("nested-secret");
   });
 
   it("computes bounded nested set/delete/add diffs", () => {

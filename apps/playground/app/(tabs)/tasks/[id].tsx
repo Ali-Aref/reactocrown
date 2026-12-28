@@ -53,9 +53,9 @@ export default function TaskDetailScreen() {
         <Text style={styles.mono}>filter: {params.filter ?? "not set"}</Text>
       </View>
       <Text style={styles.body}>
-        In ReactoCrown Navigation, token, password, customerEmail and the synthetic literal secret
-        are shown as [redacted]; the route path, id and filter remain visible. The snapshot and
-        history record actual stack transitions without changing app navigation behavior.
+        In ReactoCrown Navigation, token, password, customerEmail and the synthetic note are
+        captured as route params alongside the route path, id and filter. The snapshot and history
+        record actual stack transitions without changing app navigation behavior.
       </Text>
       <Pressable
         testID="task-push-another"

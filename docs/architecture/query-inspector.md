@@ -1,13 +1,5 @@
 # TanStack Query inspector (Sprint 08)
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 Status: implemented on Linux with automated SDK/Rust/UI tests and browser web
 bundle verification. Figma visual acceptance remains blocked (no Figma
 connection/exports in this environment); see `docs/sprints/sprint-08.md`.
@@ -25,7 +17,7 @@ createReactQueryExtension({
   name?: string,
   client: QueryClient,
   actions?: { enabled?: boolean, allowed?: ("refetch" | "invalidate" | "reset" | "remove")[] },
-  redaction?: RedactionConfig,
+  bounding?: BoundingConfig,
   maxQueries?: number,       // default 100, ceiling 200
   maxMutations?: number,     // default 50, ceiling 100
   maxValueBytes?: number,    // default 32 KiB, ceiling 48 KiB
@@ -62,16 +54,16 @@ errors and variables are read only when a lazy detail request arrives.
 - Queries: status (`pending|error|success`), fetch status
   (`fetching|paused|idle`), stale/invalidated state, active flag, observer
   count, `dataUpdatedAt`, `errorUpdatedAt`, `fetchFailureCount`, `hasData`/
-  `hasError`, and a redacted bounded query key.
+  `hasError`, and a bounded bounded query key.
 - Mutations: status (`idle|pending|success|error`), paused flag, `submittedAt`,
-  failure count, `hasVariables`/`hasData`/`hasError`, and optional redacted
+  failure count, `hasVariables`/`hasData`/`hasError`, and optional bounded
   mutation key.
-- `query.detail` (`get_query`/`get_mutation`) returns a bounded, redacted
+- `query.detail` (`get_query`/`get_mutation`) returns a bounded, bounded
   `QueryDetail` or `MutationDetail` including cached data/list error objects or
   mutation variables/data, captured size/truncation flags and scalar query
   config (`staleTime`, `gcTime`, `retry`, `refetchOnWindowFocus`,
   `networkMode`). Sensitive object keys, configured fields/secrets and the
-  pairing credential are redacted in the SDK and again in Rust. Oversized
+  pairing credential are bounded in the SDK and again in Rust. Oversized
   values become explicit truncation markers with `truncated` flags.
 - Query action responses (`changed: true`) are correlated; mutations are
   never re-executed or replayed. Refetch runs the real `query.fetch()`, resets
@@ -106,7 +98,7 @@ with FK cascade to sessions. `StorageConfig` adds:
 | `max_query_value_bytes`     | 32 KiB  | 1 KiB–48 KiB |
 
 Inserts prune oldest entries beyond the cap. Query keys/values/errors/variables
-get a second-pass redaction (sensitive keys, common text secret patterns and
+get a second-pass bounding (sensitive keys, common text secret patterns and
 literal pairing tokens), container/string bounds and explicit truncation
 markers. Details are stored only after a lazy fetch and survive reopen; list
 rows show `hasDetail`/`detailCapturedAtMs` while historical sessions never
@@ -157,4 +149,4 @@ package and exposes successful, slow, failed, stale and inactive queries plus
 synthetic create/failing mutations against the loopback fixture API
 (`pnpm dev:fixtures`). A next-connect toggle enables the four allowlisted test
 actions (off by default). Synthetic query keys include a token and cached
-values include synthetic sensitive fields to verify redaction end to end.
+values include synthetic sensitive fields to verify bounding end to end.

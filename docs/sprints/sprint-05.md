@@ -170,7 +170,7 @@ updated_at_ms)` (existing v1/v2 databases upgrade in place). Added
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Identity       | Derive stable bounded `identityKey` in core; mirror derivation in storage session metadata                                                      | Reconnect identity/alias continuity without a wire schema change and without trusting client IDs for authorization.                          |
 | Reconnect      | Each handshake always creates a fresh `sess_*`; no resume; old session stays disconnected/read-only                                             | Keeps per-session isolation and existing `welcome.resume: false` contract; UI follows identity to new live session while preserving history. |
-| Alias storage  | SQLite migration 3 `device_aliases` table + in-memory manager map lazily loaded                                                                 | Local-only display metadata, survives restart, avoids putting aliases in protocol/export; empty/64-char/control sanitized.                   |
+| Alias storage  | SQLite migration 3 `device_aliases` table + in-memory manager map lazily loaded                                                                 | Local-only display metadata, survives restart, avoids putting aliases in protocol/export; empty/64-char/control bounded.                     |
 | Overview query | Single bounded worker command over existing indexed tables; metadata only; 30 fixed 1-minute buckets; 8-row recent lists                        | Keeps SQLite off async runtime, avoids full payload reads/unbounded UI history, keeps aggregates consistent with stored data.                |
 | Frontend state | Zustand in-memory active selection + route-local selection; TanStack Query keys include session ID; `releaseSessionQueries` cancels/removes old | Prevents mixed sessions during rapid switches and bounds cache memory; no full history/payloads in global stores.                            |
 | Charts         | Plain CSS bars with semantic tokens, bounded buckets/lists                                                                                      | Low render cost, no chart dependency, theme-aware light/dark, accessible labels; avoids decorative chart libraries/effects.                  |
@@ -322,10 +322,10 @@ Use only synthetic data. Start from repository root after `pnpm install`.
   memory/CPU benchmark was run (Sprint 13).
 - **Privacy/security:** loopback-only bind unchanged; pairing credential in
   memory only, required in handshake, rate-limited; aliases are local display
-  metadata only, sanitized/bounded and persisted in local SQLite; Overview
-  reads sanitized stored metadata/previews only; exports remain sanitized JSON
+  metadata only, bounded/bounded and persisted in local SQLite; Overview
+  reads bounded stored metadata/previews only; exports remain bounded JSON
   `0600` under app-data; demo fixture remains isolated; no telemetry/accounts/
-  network exposure added. Redaction remains best-effort as documented.
+  network exposure added. Bounding remains best-effort as documented.
 
 ## Known limitations and blockers
 

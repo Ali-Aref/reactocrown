@@ -7,11 +7,7 @@
     "maxMessageChars": 4096,
     "maxQueueEvents": 500,
     "maxPayloadBytes": 16384,
-    "redactionFields": ["customerEmail", "demoSecret"],
-    "redactionHeaders": ["x-synthetic-key"],
-    "redactionQueryParams": ["syntheticKey"],
     "excludedEndpoints": ["/v1/health"],
-    "allowNetworkBodies": false,
-    "revealSensitiveValues": true
+    "allowNetworkBodies": false
   }
 }

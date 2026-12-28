@@ -831,7 +831,7 @@ export function NetworkWorkspace({
           description={
             isDemo
               ? "Adjust the search text, method, status or type filter. Only the bundled fictional fixture rows are searched."
-              : "Search covers sanitized URLs in this session. Adjust or clear the active filters."
+              : "Search covers captured URLs in this session. Adjust or clear the active filters."
           }
           action={
             <Button variant="secondary" size="sm" onClick={clearFilters}>
@@ -1079,7 +1079,7 @@ export function NetworkWorkspace({
         <div className="min-w-2 flex-1" />
         {isStorage && live ? (
           <span className="shrink-0 font-mono text-[10px] leading-4 text-muted">
-            {paused ? "Live rows frozen while capture continues" : "Metadata + sanitized headers"}
+            {paused ? "Live rows frozen while capture continues" : "Metadata + captured headers"}
           </span>
         ) : null}
       </div>
@@ -1160,7 +1160,7 @@ export function NetworkWorkspace({
                 exportDisabledReason={
                   isDemo
                     ? "Demo fixture rows are fictional and cannot be exported."
-                    : "Export this sanitized request to the app data exports folder"
+                    : "Export this request to the app data exports folder"
                 }
               />
             }

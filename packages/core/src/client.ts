@@ -56,7 +56,6 @@ import {
   registerNetworkCapture,
   type ResolvedNetworkCaptureConfig,
 } from "./network";
-import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize, truncateChars } from "./serialize";
 import {
   buildCommandErrorMessage,
@@ -93,7 +92,6 @@ import {
   type ExtensionActionOutcome,
   type ExtensionActionRequest,
   type ExtensionContext,
-  type ExtensionRedactionPolicy,
   type LogEntryInput,
   type QueueConfig,
   type ReactoCrownClient,
@@ -116,14 +114,6 @@ interface ResolvedConfig {
   token: string;
   clientInfo: ClientMetadata;
   capabilities: Capability[];
-  redactor: Redactor;
-  baseRedaction: {
-    fields: string[];
-    headers: string[];
-    queryParams: string[];
-    secrets: string[];
-    builtInDefaults: boolean;
-  };
   queue: QueueConfig;
   baseQueue: QueueConfig;
   batching: BatchConfig;
@@ -249,15 +239,11 @@ function isDisabledByGuard(config: ReactoCrownConfig): boolean {
   return false;
 }
 
-function sanitizeMetadataField(
-  value: string | undefined,
-  maxChars: number,
-  redactor: Redactor,
-): string | undefined {
+function sanitizeMetadataField(value: string | undefined, maxChars: number): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
-  const cleaned = truncateChars(redactor.redactString(value), maxChars);
+  const cleaned = truncateChars(value, maxChars);
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
@@ -270,22 +256,10 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
   if (typeof config.token !== "string") {
     throw new Error("ReactoCrown requires a pairing credential.");
   }
-  const toRedactionList = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-  const baseRedaction = {
-    fields: toRedactionList(config.redaction?.fields),
-    headers: toRedactionList(config.redaction?.headers),
-    queryParams: toRedactionList(config.redaction?.queryParams),
-    secrets: [...toRedactionList(config.redaction?.secrets), config.token].filter(
-      (secret) => secret.length > 0,
-    ),
-    builtInDefaults: config.redaction?.builtInDefaults === true,
-  };
-  const redactor = createRedactor(baseRedaction);
   const rawClient = config.client ?? {};
   const clientInfo: ClientMetadata = {
-    name: sanitizeMetadataField(rawClient.name, 64, redactor) ?? "@reactocrown/core",
-    version: sanitizeMetadataField(rawClient.version, 32, redactor) ?? CORE_VERSION,
+    name: sanitizeMetadataField(rawClient.name, 64) ?? "@reactocrown/core",
+    version: sanitizeMetadataField(rawClient.version, 32) ?? CORE_VERSION,
   };
   const optional: ReadonlyArray<[keyof ClientMetadata, number]> = [
     ["platform", 32],
@@ -298,8 +272,7 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
   ];
   for (const [key, max] of optional) {
     const value = rawClient[key];
-    const sanitized =
-      typeof value === "string" ? sanitizeMetadataField(value, max, redactor) : undefined;
+    const sanitized = typeof value === "string" ? sanitizeMetadataField(value, max) : undefined;
     if (sanitized !== undefined) {
       (clientInfo as unknown as Record<string, unknown>)[key] = sanitized;
     }
@@ -325,8 +298,6 @@ function resolveConfig(config: ReactoCrownConfig): ResolvedConfig {
     token: config.token,
     clientInfo,
     capabilities,
-    redactor,
-    baseRedaction,
     queue: { ...queue },
     baseQueue: { ...queue },
     batching: {
@@ -425,61 +396,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   const resolved = resolveConfig(config);
 
-  // Desktop capture policy controls built-in defaults and desktop-configured
-  // redaction lists. Explicit SDK redaction and the pairing token still mask.
-  // Client-side configuration never loosens privacy.
   let effectiveMaxMessageChars = MAX_MESSAGE_TEXT;
   let effectiveMaxPayloadBytes = MAX_EVENT_BYTES;
-  let extensionRedactionPolicy: ExtensionRedactionPolicy = {
-    builtInDefaults: resolved.baseRedaction.builtInDefaults,
-    fields: [],
-    headers: [],
-    queryParams: [],
-  };
-  const redactionListeners = new Set<(policy: ExtensionRedactionPolicy) => void>();
-
-  const cloneExtensionRedactionPolicy = (
-    policy: ExtensionRedactionPolicy,
-  ): ExtensionRedactionPolicy => ({
-    builtInDefaults: policy.builtInDefaults,
-    fields: [...policy.fields],
-    headers: [...policy.headers],
-    queryParams: [...policy.queryParams],
-  });
-
   function applyCapturePolicy(policy: CapturePolicyPayload): void {
-    const revealSensitiveValues = policy.revealSensitiveValues === true;
-    const redactionActive = !revealSensitiveValues;
-    const builtInDefaults = resolved.baseRedaction.builtInDefaults || redactionActive;
-    resolved.redactor.configure({
-      fields: [
-        ...resolved.baseRedaction.fields,
-        ...(redactionActive ? policy.redactionFields : []),
-      ],
-      headers: [
-        ...resolved.baseRedaction.headers,
-        ...(redactionActive ? policy.redactionHeaders : []),
-      ],
-      queryParams: [
-        ...resolved.baseRedaction.queryParams,
-        ...(redactionActive ? policy.redactionQueryParams : []),
-      ],
-      secrets: resolved.baseRedaction.secrets,
-      builtInDefaults,
-    });
-    extensionRedactionPolicy = {
-      builtInDefaults,
-      fields: redactionActive ? [...policy.redactionFields] : [],
-      headers: redactionActive ? [...policy.redactionHeaders] : [],
-      queryParams: redactionActive ? [...policy.redactionQueryParams] : [],
-    };
-    for (const listener of Array.from(redactionListeners)) {
-      try {
-        listener(cloneExtensionRedactionPolicy(extensionRedactionPolicy));
-      } catch {
-        // Extension policy callbacks must not break capture.
-      }
-    }
     resolved.queue.maxEvents = Math.min(resolved.baseQueue.maxEvents, policy.maxQueueEvents);
     resolved.queue.maxBytes = resolved.baseQueue.maxBytes;
     resolved.queue.maxAgeMs = resolved.baseQueue.maxAgeMs;
@@ -614,7 +533,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
 
   function describeError(error: unknown, fallback: string): string {
     const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-    const clean = resolved.redactor.redactString(raw.trim());
+    const clean = raw.trim();
     return truncateChars(clean.length > 0 ? clean : fallback, 240);
   }
 
@@ -633,10 +552,9 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     return Array.from(combined);
   }
 
-  // ---- serialization / redaction of payloads ----
+  // ---- serialization of payloads ----
   function serializeArg(value: unknown): ReturnType<typeof safeSerialize> {
     return safeSerialize(value, {
-      redactor: resolved.redactor,
       maxBytes: effectiveMaxPayloadBytes,
     });
   }
@@ -656,20 +574,16 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     const level = input.level ?? "info";
     const rawMessage =
       typeof input.message === "string" ? input.message : String(input.message ?? "");
-    const redactedMessage = resolved.redactor.redactString(rawMessage);
     const message = boundedText(
-      redactedMessage.length > 0 ? redactedMessage : "(empty log message)",
+      rawMessage.length > 0 ? rawMessage : "(empty log message)",
       effectiveMaxMessageChars,
     );
     const payload: LogEntryPayload = { level, message };
     if (typeof input.source === "string" && input.source.trim().length > 0) {
-      payload.source = boundedText(resolved.redactor.redactString(input.source), MAX_SOURCE_TEXT);
+      payload.source = boundedText(input.source, MAX_SOURCE_TEXT);
     }
     if (input.stack) {
-      payload.stack = boundedText(
-        resolved.redactor.redactString(input.stack),
-        effectiveMaxMessageChars,
-      );
+      payload.stack = boundedText(input.stack, effectiveMaxMessageChars);
     }
     if (input.args && input.args.length > 0) {
       payload.args = input.args.slice(0, 20).map(serializeArg);
@@ -737,7 +651,6 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     maxBytes: number,
   ): { value: JsonValue; truncated: boolean } {
     const serialized = safeSerialize(value, {
-      redactor: resolved.redactor,
       maxDepth: 7,
       maxStringChars: Math.max(16, MAX_STATE_STRING_CHARS - TRUNCATION_MARKER_CHARS),
       maxArrayItems: 49,
@@ -753,10 +666,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       return null;
     }
     const rawName = typeof input.name === "string" ? input.name : "";
-    const cleanedName = boundedStateText(
-      normalizeSingleLine(resolved.redactor.redactString(rawName)).trim(),
-      MAX_STATE_NAME_CHARS,
-    );
+    const cleanedName = boundedStateText(normalizeSingleLine(rawName).trim(), MAX_STATE_NAME_CHARS);
     if (cleanedName.length === 0) {
       return null;
     }
@@ -767,10 +677,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         if (typeof candidate !== "string") {
           continue;
         }
-        const cleanPath = boundedStateText(
-          resolved.redactor.redactString(candidate),
-          MAX_STATE_PATH_CHARS,
-        );
+        const cleanPath = boundedStateText(candidate, MAX_STATE_PATH_CHARS);
         if (
           isValidStatePath(cleanPath) &&
           !allowedPaths.includes(cleanPath) &&
@@ -808,10 +715,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       if (typeof candidate.path !== "string") {
         continue;
       }
-      const path = boundedStateText(
-        resolved.redactor.redactString(candidate.path),
-        MAX_STATE_PATH_CHARS,
-      );
+      const path = boundedStateText(candidate.path, MAX_STATE_PATH_CHARS);
       if (!isValidStatePath(path)) {
         continue;
       }
@@ -868,7 +772,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     for (const [key, max] of fields) {
       const value = payload[key];
       if (typeof value === "string" && value.length > 0) {
-        result[key] = truncateChars(resolved.redactor.redactString(value), max);
+        result[key] = truncateChars(value, max);
       }
     }
     return result;
@@ -1474,7 +1378,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       }
       const reason =
         event.reason && event.reason.length > 0
-          ? resolved.redactor.redactString(event.reason)
+          ? event.reason
           : event.code === 1000
             ? "Connection closed."
             : `Connection closed (code ${event.code}).`;
@@ -1515,7 +1419,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
       if (!resolved.consoleCapture.levels.has(method)) {
         return;
       }
-      pushLogEntry(consoleArgsToLog(method, args, resolved.redactor));
+      pushLogEntry(consoleArgsToLog(method, args));
     });
   }
 
@@ -1534,7 +1438,6 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     }
     networkTeardown = registerNetworkCapture({
       config: resolved.networkCapture.config,
-      redactor: resolved.redactor,
       sink: {
         nextRequestId: () => nextId("req"),
         emitStart: (payload) => {
@@ -1629,8 +1532,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
   function safeActionError(error: unknown, fallback: string): string {
     const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
     const normalized = normalizeSingleLine(raw).trim();
-    const redacted = resolved.redactor.redactString(normalized);
-    return boundedStateText(redacted.length > 0 ? redacted : fallback, 256);
+    return boundedStateText(normalized.length > 0 ? normalized : fallback, 256);
   }
 
   function sendStateEditResult(payload: StateEditResultPayload): void {
@@ -1658,7 +1560,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     commandRegistryRevision += 1;
     const descriptors = Array.from(commands.values())
       .slice(0, 50)
-      .map((record) => sanitizeCommandDescriptor(record.descriptor, resolved.redactor));
+      .map((record) => sanitizeCommandDescriptor(record.descriptor));
     const payload: CommandRegistryPayload = {
       registryRevision: commandRegistryRevision,
       capturedAtMs: now(),
@@ -1734,7 +1636,6 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         error: buildCommandErrorMessage(
           "Command is not registered in the connected application.",
           "Command is not registered.",
-          resolved.redactor,
         ),
         durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
       });
@@ -1746,17 +1647,13 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         requestId,
         commandId: payload.commandId,
         ok: false,
-        error: buildCommandErrorMessage(
-          validation.error,
-          "Invalid command input.",
-          resolved.redactor,
-        ),
+        error: buildCommandErrorMessage(validation.error, "Invalid command input."),
         durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
       });
       return;
     }
     const success = (result: unknown): void => {
-      const sanitized = sanitizeCommandResult(result, resolved.redactor);
+      const sanitized = sanitizeCommandResult(result);
       finish({
         requestId,
         commandId: payload.commandId,
@@ -1771,7 +1668,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         requestId,
         commandId: payload.commandId,
         ok: false,
-        error: buildCommandErrorMessage(error, "Command failed.", resolved.redactor),
+        error: buildCommandErrorMessage(error, "Command failed."),
         durationMs: Math.min(3_600_000, Math.max(0, now() - startedAt)),
       });
     };
@@ -1927,7 +1824,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     if (action.type === "storage.list") {
       const page =
         outcome.list && outcome.list.providerId === action.payload.providerId
-          ? sanitizeStorageListPage(outcome.list, resolved.redactor)
+          ? sanitizeStorageListPage(outcome.list)
           : null;
       if (!page || page.providerId !== action.payload.providerId) {
         return storageErrorResponse(action, "Storage listing response was invalid.");
@@ -1942,7 +1839,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     }
     if (action.type === "storage.get") {
       const item = outcome.item
-        ? sanitizeStorageValueDetail(outcome.item, resolved.redactor, MAX_STORAGE_RESPONSE_BYTES)
+        ? sanitizeStorageValueDetail(outcome.item, MAX_STORAGE_RESPONSE_BYTES)
         : null;
       if (!item) {
         return storageErrorResponse(action, "Storage value response was invalid.");
@@ -2070,7 +1967,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         : raw instanceof Error && raw.message.trim().length > 0
           ? raw.message
           : fallback;
-    return buildQueryErrorMessage(message, fallback, resolved.redactor);
+    return buildQueryErrorMessage(message, fallback);
   }
 
   function buildQueryResponse(
@@ -2101,11 +1998,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
     if (action.type === "query.detail") {
       if (action.payload.target === "query") {
         const detail = outcome.query
-          ? sanitizeQueryDetailPayload(
-              outcome.query,
-              resolved.redactor,
-              MAX_QUERY_RESPONSE_VALUE_BYTES,
-            )
+          ? sanitizeQueryDetailPayload(outcome.query, MAX_QUERY_RESPONSE_VALUE_BYTES)
           : null;
         if (!detail || detail.queryId !== action.payload.targetId) {
           return queryErrorResponse(action, "Query detail response was invalid.");
@@ -2119,11 +2012,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         };
       }
       const detail = outcome.mutation
-        ? sanitizeMutationDetailPayload(
-            outcome.mutation,
-            resolved.redactor,
-            MAX_QUERY_RESPONSE_VALUE_BYTES,
-          )
+        ? sanitizeMutationDetailPayload(outcome.mutation, MAX_QUERY_RESPONSE_VALUE_BYTES)
         : null;
       if (!detail || detail.mutationId !== action.payload.targetId) {
         return queryErrorResponse(action, "Mutation detail response was invalid.");
@@ -2294,13 +2183,6 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         return currentCapabilities();
       },
       status: () => cloneStatus(currentStatus),
-      redaction: () => cloneExtensionRedactionPolicy(extensionRedactionPolicy),
-      onRedactionChange: (listener) => {
-        redactionListeners.add(listener);
-        return () => {
-          redactionListeners.delete(listener);
-        };
-      },
       publish: (event) => {
         if (!enabled) {
           return null;
@@ -2325,7 +2207,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           return enqueueEvent(built);
         }
         if (event.type === "storage.provider") {
-          const payload = sanitizeStorageProviderPayload(event.payload, resolved.redactor);
+          const payload = sanitizeStorageProviderPayload(event.payload);
           if (!payload) {
             return null;
           }
@@ -2336,7 +2218,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           return enqueueEvent(built);
         }
         if (event.type === "query.integration") {
-          const payload = sanitizeQueryIntegrationPayload(event.payload, resolved.redactor);
+          const payload = sanitizeQueryIntegrationPayload(event.payload);
           if (!payload) {
             return null;
           }
@@ -2347,7 +2229,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           return enqueueEvent(built);
         }
         if (event.type === "query.query") {
-          const payload = sanitizeQueryMetadataPayload(event.payload, resolved.redactor);
+          const payload = sanitizeQueryMetadataPayload(event.payload);
           if (!payload) {
             return null;
           }
@@ -2358,7 +2240,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           return enqueueEvent(built);
         }
         if (event.type === "query.mutation") {
-          const payload = sanitizeMutationMetadataPayload(event.payload, resolved.redactor);
+          const payload = sanitizeMutationMetadataPayload(event.payload);
           if (!payload) {
             return null;
           }
@@ -2391,7 +2273,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           return enqueueEvent(built);
         }
         if (event.type === "navigation.state") {
-          const payload = sanitizeNavigationStatePayload(event.payload, resolved.redactor);
+          const payload = sanitizeNavigationStatePayload(event.payload);
           if (!payload) {
             return null;
           }
@@ -2402,7 +2284,7 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           return enqueueEvent(built);
         }
         if (event.type === "navigation.action") {
-          const payload = sanitizeNavigationActionPayload(event.payload, resolved.redactor);
+          const payload = sanitizeNavigationActionPayload(event.payload);
           if (!payload) {
             return null;
           }

@@ -1,9 +1,9 @@
 //! Captured TanStack Query integration metadata, lazy query/mutation details
 //! and bounded SQLite persistence.
 //!
-//! The SDK redacts and bounds keys, cached values, errors and mutation
-//! variables before transmission; this module applies a second redaction pass,
-//! enforces storage caps and keeps every lookup scoped to one session.
+//! The SDK bounds keys, cached values, errors and mutation variables before
+//! transmission; this module enforces storage caps and keeps every lookup
+//! scoped to one session.
 
 use reactocrown_protocol::{
     MutationDetailPayload, QueryAction, QueryConfigSummary, QueryDetailPayload, QueryFetchStatus,
@@ -15,7 +15,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{truncate_chars, StorageConfig, StorageError};
 
 pub const MAX_QUERY_VALUE_BYTES_CEILING: usize = 48 * 1024;
@@ -221,42 +220,25 @@ fn is_valid_query_id(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
 }
 
-fn redact_query_strings(
-    value: &mut JsonValue,
-    secrets: &[&str],
-    max_chars: usize,
-    reveal_sensitive_values: bool,
-) {
+fn bound_query_strings(value: &mut JsonValue, max_chars: usize) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
-            let (bounded, _) = truncate_chars(&cleaned, max_chars);
+            let (bounded, _) = truncate_chars(text, max_chars);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             for item in items {
-                redact_query_strings(item, secrets, max_chars, reveal_sensitive_values);
+                bound_query_strings(item, max_chars);
             }
         }
         JsonValue::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                let safe_key = truncate_chars(
-                    &redact_text_for_mode(&key, secrets, &[], reveal_sensitive_values),
-                    128,
-                )
-                .0;
-                if !reveal_sensitive_values && is_sensitive_key(&key) {
-                    if safe_key != key {
-                        map.remove(&key);
-                    }
-                    map.insert(safe_key, JsonValue::String(REDACTED.to_string()));
-                    continue;
-                }
+                let safe_key = truncate_chars(&key, 128).0;
                 let Some(mut entry) = map.remove(&key) else {
                     continue;
                 };
-                redact_query_strings(&mut entry, secrets, max_chars, reveal_sensitive_values);
+                bound_query_strings(&mut entry, max_chars);
                 map.entry(safe_key).or_insert(entry);
             }
         }
@@ -308,31 +290,18 @@ fn trim_container(value: &mut JsonValue, max_items: usize) -> bool {
     }
 }
 
-fn sanitize_query_key(key: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
-    if !reveal_sensitive_values {
-        redact_json_value(key);
-    }
-    redact_query_strings(
-        key,
-        secrets,
-        MAX_QUERY_KEY_STRING_CHARS,
-        reveal_sensitive_values,
-    );
+fn sanitize_query_key(key: &mut JsonValue) {
+    bound_query_strings(key, MAX_QUERY_KEY_STRING_CHARS);
     trim_container(key, MAX_QUERY_KEY_ITEMS);
 }
 
 fn sanitize_query_value(
     value: &mut JsonValue,
-    secrets: &[&str],
     max_string_chars: usize,
     max_items: usize,
     max_bytes: usize,
-    reveal_sensitive_values: bool,
 ) -> bool {
-    if !reveal_sensitive_values {
-        redact_json_value(value);
-    }
-    redact_query_strings(value, secrets, max_string_chars, reveal_sensitive_values);
+    bound_query_strings(value, max_string_chars);
     let mut truncated = trim_container(value, max_items);
     let oversized_strings = contains_oversized_strings(value, max_string_chars);
     truncated |= oversized_strings;
@@ -387,25 +356,19 @@ fn sanitize_mutation_status(value: &str) -> Option<String> {
     QueryMutationStatus::parse(value).map(|status| status.as_str().to_string())
 }
 
-/// Applies a second redaction and bounds pass to a captured event before it is
-/// persisted. Invalid identifiers reject the event safely.
-pub fn sanitize_captured_query_event(
-    event: &mut CapturedQueryEvent,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
-    let reveal = config.reveal_sensitive_values;
+/// Applies a bounds pass to a captured event before it is persisted. Invalid
+/// identifiers reject the event safely.
+pub fn sanitize_captured_query_event(event: &mut CapturedQueryEvent) {
     match event {
         CapturedQueryEvent::Integration(integration) => {
             integration.actions = sanitize_action_list(&integration.actions);
-            let _ = reveal;
         }
         CapturedQueryEvent::Query(query) => {
-            sanitize_query_key(&mut query.query_key, secrets, reveal);
+            sanitize_query_key(&mut query.query_key);
         }
         CapturedQueryEvent::Mutation(mutation) => {
             if let Some(key) = &mut mutation.mutation_key {
-                sanitize_query_key(key, secrets, reveal);
+                sanitize_query_key(key);
             }
         }
         CapturedQueryEvent::Removed(removed) => {
@@ -416,13 +379,8 @@ pub fn sanitize_captured_query_event(
     }
 }
 
-fn sanitize_query_detail(
-    detail: &mut QueryDetailPayload,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
-    let reveal = config.reveal_sensitive_values;
-    sanitize_query_key(&mut detail.query_key, secrets, reveal);
+fn sanitize_query_detail(detail: &mut QueryDetailPayload, config: &StorageConfig) {
+    sanitize_query_key(&mut detail.query_key);
     if !detail.has_data {
         detail.data = JsonValue::Null;
         detail.data_truncated = false;
@@ -430,11 +388,9 @@ fn sanitize_query_detail(
     } else {
         let truncated = sanitize_query_value(
             &mut detail.data,
-            secrets,
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             config.max_query_value_bytes,
-            reveal,
         );
         detail.data_truncated |= truncated;
         detail.data_bytes = serde_json::to_vec(&detail.data)
@@ -447,11 +403,9 @@ fn sanitize_query_detail(
     } else {
         let truncated = sanitize_query_value(
             &mut detail.error,
-            secrets,
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             4096,
-            reveal,
         );
         detail.error_truncated |= truncated;
     }
@@ -460,14 +414,9 @@ fn sanitize_query_detail(
     detail.fetch_failure_count = detail.fetch_failure_count.min(MAX_QUERY_FAILURE_COUNT);
 }
 
-fn sanitize_mutation_detail(
-    detail: &mut MutationDetailPayload,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
-    let reveal = config.reveal_sensitive_values;
+fn sanitize_mutation_detail(detail: &mut MutationDetailPayload, config: &StorageConfig) {
     if let Some(key) = &mut detail.mutation_key {
-        sanitize_query_key(key, secrets, reveal);
+        sanitize_query_key(key);
     }
     if !detail.has_variables {
         detail.variables = JsonValue::Null;
@@ -476,11 +425,9 @@ fn sanitize_mutation_detail(
     } else {
         let truncated = sanitize_query_value(
             &mut detail.variables,
-            secrets,
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             config.max_query_value_bytes,
-            reveal,
         );
         detail.variables_truncated |= truncated;
         detail.variables_bytes = serde_json::to_vec(&detail.variables)
@@ -494,11 +441,9 @@ fn sanitize_mutation_detail(
     } else {
         let truncated = sanitize_query_value(
             &mut detail.data,
-            secrets,
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             config.max_query_value_bytes,
-            reveal,
         );
         detail.data_truncated |= truncated;
         detail.data_bytes = serde_json::to_vec(&detail.data)
@@ -511,11 +456,9 @@ fn sanitize_mutation_detail(
     } else {
         let truncated = sanitize_query_value(
             &mut detail.error,
-            secrets,
             MAX_QUERY_VALUE_STRING_CHARS,
             MAX_QUERY_VALUE_ITEMS,
             4096,
-            reveal,
         );
         detail.error_truncated |= truncated;
     }
@@ -912,7 +855,6 @@ pub(crate) fn apply_query_detail(
     session_id: &str,
     detail: &QueryDetailPayload,
     received_at_ms: u64,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     if !session_exists(connection, session_id)? {
         return Err(StorageError::SessionNotFound);
@@ -921,7 +863,7 @@ pub(crate) fn apply_query_detail(
         return Err(StorageError::InvalidQuery);
     }
     let mut clean = detail.clone();
-    sanitize_query_detail(&mut clean, config, secrets);
+    sanitize_query_detail(&mut clean, config);
     let detail_json = serde_json::to_string(&clean).map_err(|_| StorageError::WriteFailed)?;
     let key_json = serde_json::to_string(&clean.query_key).unwrap_or_else(|_| "null".to_string());
     let transaction = connection
@@ -1026,7 +968,6 @@ pub(crate) fn apply_mutation_detail(
     session_id: &str,
     detail: &MutationDetailPayload,
     received_at_ms: u64,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     if !session_exists(connection, session_id)? {
         return Err(StorageError::SessionNotFound);
@@ -1035,7 +976,7 @@ pub(crate) fn apply_mutation_detail(
         return Err(StorageError::InvalidQuery);
     }
     let mut clean = detail.clone();
-    sanitize_mutation_detail(&mut clean, config, secrets);
+    sanitize_mutation_detail(&mut clean, config);
     let detail_json = serde_json::to_string(&clean).map_err(|_| StorageError::WriteFailed)?;
     let key_json = clean
         .mutation_key

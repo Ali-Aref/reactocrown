@@ -33,8 +33,7 @@ export function registerPlaygroundCommands(client: ReactoCrownClient): () => voi
     client.registerCommand({
       id: "playground.refreshConfig",
       name: "Refresh demo config",
-      description:
-        "Reloads fictional playground configuration and returns a redacted synthetic token.",
+      description: "Reloads fictional playground configuration and returns a synthetic token.",
       shortcut: "Ctrl+Shift+R",
       permissions: { mutating: true },
       parameters: [

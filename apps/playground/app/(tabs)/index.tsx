@@ -361,7 +361,7 @@ export default function SetupScreen() {
     labSequenceRef.current += 1;
     client.info("Nested and circular synthetic object", circular, {
       sequence: labSequenceRef.current,
-      note: "Sensitive keys should be masked before storage",
+      note: "Synthetic sensitive keys in captured log",
     });
     void client.flush();
   };
@@ -659,8 +659,8 @@ export default function SetupScreen() {
             <View style={styles.toggleText}>
               <Text style={styles.toggleTitle}>Capture request / response bodies</Text>
               <Text style={styles.helperText}>
-                On by default. Request and response bodies are captured with the active redaction
-                policy and bounded by the capture limits.
+                On by default. Request and response bodies are captured and bounded by the capture
+                limits.
               </Text>
             </View>
             <Badge
@@ -792,8 +792,8 @@ export default function SetupScreen() {
             ) : null}
           </View>
           <Text style={styles.bodyText}>
-            Press the button to send an explicit info log with synthetic structured data. The
-            guaranteed-redacted event shows up in ReactoCrown with this device's identity.
+            Press the button to send an explicit info log with synthetic structured data. The sample
+            event shows up in ReactoCrown with this device's identity.
           </Text>
           <Pressable
             testID="sample-log-button"
@@ -823,7 +823,7 @@ export default function SetupScreen() {
           </View>
           <Text style={styles.bodyText}>
             Send every log level, nested/circular values, an error stack, a long message, a
-            redaction sample and console interception. All values are synthetic.
+            synthetic secret sample and console interception. All values are synthetic.
           </Text>
           <View style={styles.buttonGrid}>
             {(["trace", "debug", "info", "warning", "error"] as const).map((level) => (
@@ -964,7 +964,7 @@ export default function SetupScreen() {
             <Text style={styles.inlineCode}>@reactocrown/zustand</Text> when the client is created.
             Cart Store is read-only by default. Profile Store explicitly allows edits only to{" "}
             <Text style={styles.inlineCode}>profile.displayName</Text>. Fake password, session and
-            token fields are masked before transmission and storage.
+            token fields are captured with the rest of the state.
           </Text>
           <View style={styles.buttonGrid}>
             <Pressable
@@ -1031,7 +1031,7 @@ export default function SetupScreen() {
                 mutatePlaygroundState(() => {
                   useCartStore.getState().rotateSensitive();
                   useProfileStore.getState().rotateToken();
-                }, "Rotated fake sensitive fields (must remain masked in ReactoCrown)")
+                }, "Rotated fake sensitive fields")
               }
               disabled={!isConnected}
               style={({ pressed }) => [
@@ -1104,8 +1104,7 @@ export default function SetupScreen() {
             Registers one real MMKV instance and the default AsyncStorage through{" "}
             <Text style={styles.inlineCode}>@reactocrown/mmkv</Text> and{" "}
             <Text style={styles.inlineCode}>@reactocrown/async-storage</Text>. Only synthetic keys
-            are used; sensitive keys are masked before leaving the app and values are fetched lazily
-            page by page.
+            are used; synthetic keys are captured and values are fetched lazily page by page.
           </Text>
           <Pressable
             testID="storage-mutations-toggle"
@@ -1176,7 +1175,7 @@ export default function SetupScreen() {
               onPress={() =>
                 void runStorageLabAction(
                   () => rotatePlaygroundStorageSecrets(),
-                  "Rotated fake secrets (must remain masked in ReactoCrown)",
+                  "Rotated fake secrets",
                 )
               }
               style={({ pressed }) => [
@@ -1212,8 +1211,8 @@ export default function SetupScreen() {
           ) : (
             <Text style={styles.helperText}>
               Open Storage in ReactoCrown to inspect Playground MMKV and AsyncStorage (default),
-              search keys, page through results and open values lazily. Masked keys show [redacted]
-              only; large values and buffers show explicit truncation/type notes.
+              search keys, page through results and open values lazily. Large values and buffers
+              show explicit truncation/type notes.
             </Text>
           )}
         </View>
@@ -1227,7 +1226,7 @@ export default function SetupScreen() {
             Registers the real QueryClient through{" "}
             <Text style={styles.inlineCode}>@reactocrown/react-query</Text>. Queries and mutations
             run against the local fixture API; cached data, errors and variables are fetched lazily
-            and redacted before leaving the app.
+            and bounded before leaving the app.
           </Text>
           <Pressable
             testID="query-actions-toggle"
@@ -1364,7 +1363,7 @@ export default function SetupScreen() {
           ) : (
             <Text style={styles.helperText}>
               Runs against the fixture API URL below. Open Queries in ReactoCrown to inspect cached
-              data, errors and configuration lazily; sensitive keys and values are masked.
+              data, errors and configuration lazily.
             </Text>
           )}
         </View>
@@ -1693,8 +1692,8 @@ export default function SetupScreen() {
             </Pressable>
           </View>
           <Text style={styles.helperText}>
-            Params include synthetic token/password/customerEmail/note values that must appear only
-            as [redacted] in ReactoCrown; the filter and id stay visible.
+            Params include synthetic token/password/customerEmail/note values that are captured in
+            ReactoCrown; the filter and id stay visible.
           </Text>
         </View>
 
@@ -1707,9 +1706,9 @@ export default function SetupScreen() {
             Three explicit commands are registered with client.registerCommand(...) before each
             connect: Refresh demo config (select scope + optional note), Toggle fake development
             flag (boolean enabled) and Reset fictional state (destructive select scope). Open
-            Commands in ReactoCrown to execute them, confirm destructive resets, and inspect
-            redacted results and execution-only history. No arbitrary eval, shell or remote code
-            loading is registered.
+            Commands in ReactoCrown to execute them, confirm destructive resets, and inspect results
+            and execution-only history. No arbitrary eval, shell or remote code loading is
+            registered.
           </Text>
           <View style={styles.statusGrid}>
             <Row
@@ -1780,11 +1779,11 @@ export default function SetupScreen() {
             actions before Connect to exercise confirmed refetch/invalidate/reset/remove.{"\n"}
             9. For Navigation: open the Tasks or RN fixture tab after connecting, push dynamic
             routes, switch tabs, toggle params and go back; inspect Navigation in ReactoCrown for
-            hierarchy, redacted params and navigation-only history. Choose the navigation source
+            hierarchy, captured params and navigation-only history. Choose the navigation source
             before Connect.{"\n"}
             10. For Commands: open Commands in ReactoCrown to inspect the three registered commands,
             run a parameterized command, toggle the fake flag, test invalid input and a destructive
-            reset confirmation, and inspect redacted results/history.
+            reset confirmation, and inspect results/history.
           </Text>
         </View>
 

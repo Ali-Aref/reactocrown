@@ -73,7 +73,6 @@ function baseConfig(factory: TransportFactory, overrides: Partial<ReactoCrownCon
     client: { name: "@reactocrown/react-native", version: "0.1.0" },
     consoleCapture: false,
     networkCapture: false,
-    redaction: { builtInDefaults: true },
     reconnect: { enabled: false },
     random: () => 0.5,
     transportFactory: factory,
@@ -282,9 +281,8 @@ describe("@reactocrown/core extension lifecycle", () => {
       .filter((event) => event.type.startsWith("state."));
     expect(stateFrames).toHaveLength(2);
     const encoded = JSON.stringify(stateFrames);
-    expect(encoded).not.toContain("synthetic-password");
-    expect(encoded).not.toContain("rc_extension_pairing_secret");
-    expect(encoded).toContain("[redacted]");
+    expect(encoded).toContain("synthetic-password");
+    expect(encoded).toContain("rc_extension_pairing_secret");
 
     const before = fake.sent.length;
     fake.receive({
@@ -316,7 +314,7 @@ describe("@reactocrown/core extension lifecycle", () => {
     if (results[0]?.type === "control.state_edit_result") {
       expect(results[0].payload.ok).toBe(false);
       expect(results[0].payload.error).not.toContain("\n");
-      expect(results[0].payload.error).not.toContain("rc_extension_pairing_secret");
+      expect(results[0].payload.error).toContain("rc_extension_pairing_secret");
     }
   });
 

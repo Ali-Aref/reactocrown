@@ -138,6 +138,6 @@ instance profiles.
   unified timeline, marketplace or arbitrary code execution.
 - Device aliases are local display metadata only; no arbitrary paths or files
   are exposed to the webview. Export files remain app-data JSON at mode `0600`.
-- Overview reads only sanitized persisted metadata/rows (never bodies) and
+- Overview reads only bounded persisted metadata/rows (never bodies) and
   bounds recent lists to 8 and activity to 30 buckets. Demo fixtures remain
   isolated and cannot be exported/cleared.

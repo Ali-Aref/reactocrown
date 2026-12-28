@@ -1,6 +1,5 @@
 import type { JsonValue } from "@reactocrown/protocol";
 import { utf8ByteLength } from "@reactocrown/protocol";
-import { REDACTED, createRedactor, type Redactor } from "./redaction";
 
 export interface SafeSerializeOptions {
   maxDepth?: number;
@@ -8,7 +7,6 @@ export interface SafeSerializeOptions {
   maxArrayItems?: number;
   maxObjectKeys?: number;
   maxBytes?: number;
-  redactor?: Redactor;
 }
 
 const DEFAULT_LIMITS = {
@@ -45,7 +43,6 @@ interface ResolvedLimits {
   maxArrayItems: number;
   maxObjectKeys: number;
   maxBytes: number;
-  redactor: Redactor;
 }
 
 function resolveLimits(options: SafeSerializeOptions): ResolvedLimits {
@@ -68,7 +65,6 @@ function resolveLimits(options: SafeSerializeOptions): ResolvedLimits {
       Math.min(options.maxObjectKeys ?? DEFAULT_LIMITS.maxObjectKeys, MAX_ITEMS_LIMIT),
     ),
     maxBytes: Math.max(64, options.maxBytes ?? DEFAULT_LIMITS.maxBytes),
-    redactor: options.redactor ?? createRedactor(),
   };
 }
 
@@ -87,7 +83,7 @@ function serializeValue(
     case "number":
       return Number.isFinite(value) ? value : String(value);
     case "string":
-      return truncateChars(limits.redactor.redactString(value), limits.maxStringChars);
+      return truncateChars(value, limits.maxStringChars);
     case "bigint":
       return value.toString();
     case "undefined":
@@ -104,14 +100,11 @@ function serializeValue(
 
   if (objectValue instanceof Error) {
     const stack = objectValue.stack
-      ? truncateChars(limits.redactor.redactString(objectValue.stack), limits.maxStringChars)
+      ? truncateChars(objectValue.stack, limits.maxStringChars)
       : undefined;
     const result: Record<string, JsonValue> = {
-      name: truncateChars(limits.redactor.redactString(objectValue.name || "Error"), 128),
-      message: truncateChars(
-        limits.redactor.redactString(objectValue.message || ""),
-        limits.maxStringChars,
-      ),
+      name: truncateChars(objectValue.name || "Error", 128),
+      message: truncateChars(objectValue.message || "", limits.maxStringChars),
     };
     if (stack) {
       result.stack = stack;
@@ -204,11 +197,7 @@ function serializeValue(
       if (key === undefined) {
         continue;
       }
-      const safeKey = truncateChars(limits.redactor.redactString(key), 128);
-      if (limits.redactor.isSensitiveKey(key)) {
-        result[safeKey] = REDACTED;
-        continue;
-      }
+      const safeKey = truncateChars(key, 128);
       let property: unknown;
       try {
         property = (objectValue as Record<string, unknown>)[key];
@@ -228,8 +217,8 @@ function serializeValue(
 }
 
 /**
- * Converts any value into a bounded JSON value, masking sensitive keys and
- * configured secrets before the data can enter the offline queue or a batch.
+ * Converts any value into a bounded JSON value before the data can enter the
+ * offline queue or a batch.
  */
 export function safeSerialize(value: unknown, options: SafeSerializeOptions = {}): JsonValue {
   const limits = resolveLimits(options);

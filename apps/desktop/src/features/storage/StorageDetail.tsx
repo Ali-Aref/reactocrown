@@ -1,4 +1,3 @@
-import { usePreferencesStore } from "@/app/preferences-store";
 import { AlertTriangle, Database, KeyRound, LoaderCircle, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { JsonValue } from "@reactocrown/protocol";
@@ -94,9 +93,6 @@ export function StorageDetail({
   onRetry,
   onMutate,
 }: StorageDetailProps) {
-  const revealSensitiveValues = usePreferencesStore(
-    (state) => state.preferences.revealSensitiveValues,
-  );
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -221,10 +217,6 @@ export function StorageDetail({
     readOnlyReason = "The connected application did not report storage capability.";
   } else if (!provider.mutationsEnabled) {
     readOnlyReason = "Read-only. The connected adapter has not enabled storage mutations.";
-  } else if (detail.masked) {
-    readOnlyReason = revealSensitiveValues
-      ? "Sensitive storage keys masked by storage configuration are read-only."
-      : "Sensitive storage keys are masked while Show sensitive values is off and are read-only.";
   } else if (!provider.allowedKeys.includes(detail.key)) {
     readOnlyReason = "Read-only key. It is not in the provider allowlist.";
   } else if (detail.type === "unsupported") {
@@ -247,7 +239,6 @@ export function StorageDetail({
     capabilityAvailable &&
     provider.mutationsEnabled &&
     provider.canDelete &&
-    !detail.masked &&
     provider.allowedKeys.includes(detail.key) &&
     detail.type !== "unsupported" &&
     detail.type !== "buffer";
@@ -361,11 +352,6 @@ export function StorageDetail({
         <Badge tone={isLive ? "info" : "neutral"} className="font-mono uppercase tracking-[0.04em]">
           {isLive ? "Live" : "History · read-only"}
         </Badge>
-        {detail.masked ? (
-          <Badge tone="warning" className="font-mono uppercase tracking-[0.04em]">
-            Masked
-          </Badge>
-        ) : null}
         {detail.truncated ? (
           <Badge tone="warning" className="font-mono uppercase tracking-[0.04em]">
             Truncated
@@ -390,15 +376,6 @@ export function StorageDetail({
             : []),
         ]}
       />
-
-      {detail.masked ? (
-        <div className="flex items-start gap-1.5 rounded-[4px] border border-warning/40 bg-background p-2.5 text-[11px] leading-4 text-warning">
-          <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-          {revealSensitiveValues
-            ? "Sensitive value masked by storage configuration before transmission. The raw value is not available in this view."
-            : "Sensitive value masked because Show sensitive values is off. The raw value is hidden from this view."}
-        </div>
-      ) : null}
 
       {detail.type === "unsupported" ? (
         <div className="flex items-start gap-1.5 rounded-[4px] border border-border bg-background p-2.5 text-[11px] leading-4 text-warning">
@@ -426,8 +403,6 @@ export function StorageDetail({
             </div>
             <JsonView value={detail.preview} />
           </div>
-        ) : detail.masked ? (
-          <JsonView value="[redacted]" />
         ) : (
           <Tabs defaultValue="raw" className="gap-2">
             <TabsList aria-label="Storage value view" className="h-8 border-b border-border px-0">
@@ -575,8 +550,8 @@ export function StorageDetail({
               </div>
             ) : (
               <p className="text-[10px] leading-4 text-muted">
-                Type is preserved from the existing value. Sensitive and allowlist rules are
-                enforced by the connected adapter again.
+                Type is preserved from the existing value. Allowlist rules are enforced by the
+                connected adapter again.
               </p>
             )}
             <div

@@ -12,12 +12,12 @@ in `tools/fixture-api/server.mjs`.
 ```text
 App uses global fetch / XMLHttpRequest (including Axios' XHR adapter)
   -> opt-in reversible SDK wrappers (packages/core/src/network.ts)
-       ├─ redacts URL/headers/bodies/errors before queueing
+       ├─ bounds URL/headers/bodies/errors before queueing
        ├─ emits network.start, network.complete / network.failure / network.cancel
        └─ preserves original promise, Response, errors, aborts and XHR behavior
   -> @reactocrown/core bounded queue/batching (same queue as logs)
   -> crates/server authenticated v1 WebSocket batch
-  -> crates/core normalizes events and applies pairing-credential redaction
+  -> crates/core normalizes events and applies pairing-credential bounding
        ├─ non-blocking bounded enqueue ──> dedicated SQLite worker
        └─ CoreEvent::Network ──> Tauri channel trigger (coalesced, 50 ms)
   -> typed Tauri network commands
@@ -32,7 +32,7 @@ validated by both languages and must serialize to at most 32 MiB.
 
 - `network.start`: `requestId` (correlation ID matching protocol `id`),
   `method` (`GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS`), `url` (1–65,536 chars,
-  already redacted), `transport` (`fetch|xhr`), optional `requestHeaders`
+  already bounded), `transport` (`fetch|xhr`), optional `requestHeaders`
   (≤512 entries, value ≤65,536 chars, no CR/LF), optional `requestBody`
   (`{value, bytes?, truncated?}`), optional `requestBodyOmitted`
   (`capture_disabled|empty|too_large|streaming|unsupported|read_error`),
@@ -43,7 +43,7 @@ validated by both languages and must serialize to at most 32 MiB.
   optional `responseSizeBytes`, optional `timing`
   (`dnsMs/connectMs/tlsMs/waitingMs/downloadMs` each 0–3,600,000 when a future
   SDK/extensions can report them).
-- `network.failure`: `requestId`, optional `durationMs`, required sanitized
+- `network.failure`: `requestId`, optional `durationMs`, required bounded
   `errorMessage` (1–512 chars), optional `timedOut`.
 - `network.cancel`: `requestId`, optional `durationMs`, optional `reason`.
 
@@ -100,16 +100,16 @@ No Reactotron message, field or compatibility mode exists.
   as `too_large`; binary/blob/document response types are marked unsupported.
 - Fetch/XHR rejections map to `network.failure` (timeout flag only when actually
   timeout-like), abort-like rejections and XHR `abort` map to `network.cancel`.
-  Errors are sanitized and bounded. Duration is measured from call/send to
+  Errors are bounded and bounded. Duration is measured from call/send to
   response; no DNS/connect/TLS/TTFB/download phases are invented. Timing tab
   shows only reported phases and labels missing phases "Not reported by SDK".
-- Redaction before queueing (when **Show sensitive values** is off; default on
+- Bounding before queueing (when **raw value capture** is off; default on
   skips built-in and desktop-configured lists): URL query/secret patterns,
   sensitive headers (`authorization`, `cookie`, `x-api-key`, `token`, etc. →
-  `[redacted]`), structured body keys and free-form strings, plus configured
+  `captured value`), structured body keys and free-form strings, plus configured
   literal secrets and the current pairing credential. The pairing credential is
-  always masked and excluded endpoints are always dropped. This remains
-  best-effort pattern/key redaction, not a guarantee for every secret shape.
+  always bounded and excluded endpoints are always dropped. This remains
+  best-effort pattern/key bounding, not a guarantee for every secret shape.
 - Coverage limits: native networking modules, Axios through non-XHR custom
   adapters or native transports not backed by global fetch/XHR, binaries,
   streams that yield no data before the read timeout, and requests made before
@@ -130,7 +130,7 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 | `POST /v1/tasks`        | `201` JSON created task (reads bounded body; never logged)                  |
 | `GET /v1/missing`       | `404` deterministic JSON error                                              |
 | `GET /v1/error`         | `500` deterministic JSON error                                              |
-| `GET /v1/demo-auth`     | `200` with synthetic `Set-Cookie` header for redaction tests                |
+| `GET /v1/demo-auth`     | `200` with synthetic `Set-Cookie` header for bounding tests                 |
 | `GET /v1/not-modified`  | `304` with ETag and no body                                                 |
 | `GET /v1/slow?ms=N`     | delayed `200` (default 1200 ms, clamp 0–15000)                              |
 | `GET /v1/timeout?ms=N`  | delayed `200` for client cancellation/timeout (default 10000 ms)            |
@@ -166,24 +166,24 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   global overflow evict oldest rows and update session counts. `clear_session_network`
   deletes only that session’s requests/details and leaves logs/other sessions
   intact.
-- Second-pass sanitization bounds before write: URL capped 65,536 chars;
+- Second-pass bounding bounds before write: URL capped 65,536 chars;
   headers max 512 entries with values up to 65,536 chars; body JSON above 64 MiB
-  after redaction is omitted; status/error/cancel text bounded. When **Show sensitive values** is off,
-  built-in and desktop-configured rules also redact URL query/secret patterns,
+  after bounding is omitted; status/error/cancel text bounded. When **raw value capture** is off,
+  built-in and desktop-configured rules also bound URL query/secret patterns,
   sensitive header values, body keys recursively and text; when on (default)
-  raw bounded values are stored. Pairing-credential literal masking and
+  raw bounded values are stored. Pairing-credential literal bounding and
   excluded endpoints apply in both modes.
 - Exports: `reactocrown.network.v1` session document and
   `reactocrown.network-request.v1` single request document written under
   `app-data/exports/` (mode `0600`, atomic temp+rename) with all values
-  re-redacted. No credentials/cookies/auth headers are included.
+  re-bounded. No credentials/cookies/auth headers are included.
 
 ## Tauri backend and preservation preference
 
 - New commands: `query_network`, `query_network_rows`,
   `get_network_request_detail`, `clear_session_network`, `export_session_network`,
   `export_network_request`, `set_network_preservation`. `query_network_rows`
-  refreshes metadata-only rows by session + request IDs (bounded, privacy-masked
+  refreshes metadata-only rows by session + request IDs (bounded, privacy-bounded
   at the IPC read boundary) so the live view can update pending requests when
   they complete/fail/cancel without loading detail bodies. Storage health includes
   `networkRequestsWritten`; `StorageHealth` error/drop accounting is shared.
@@ -202,7 +202,7 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 
 - Figma-derived page header: title, LIVE/PAUSED/HISTORY/Demo badge, HTTP
   inspector subtitle, session selector (live/recent stored/fictional demo
-  fixture) and sanitized session Export. Storage error banner mirrors Logs.
+  fixture) and bounded session Export. Storage error banner mirrors Logs.
 - Collapsible summary strip: total/failed/pending/average response/transferred,
   plus "N new" jump badge for live rows that arrived while not at the bottom.
 - Toolbar: search with `Ctrl/Cmd+F`, method/status/type selects, Pause/Resume
@@ -219,7 +219,7 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   paused, and catches up from SQLite on resume without duplicates. Other sorts
   refresh the latest page and merge/sort loaded rows with a cap.
 - Detail inspector: dock right/bottom, resizable, close/Escape, loading/error/
-  retry/not-found states. Overview, Headers (redacted badges + explanation),
+  retry/not-found states. Overview, Headers (bounded badges + explanation),
   Payload (query parameters + full request body/omitted states), Response
   (full response body, omitted/legacy-truncated explanations, error callout),
   Timing (reported phases only + honest explanation). Request and response
@@ -229,7 +229,7 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   Enter/Shift+Enter in the search steps through matches (wrapping) and scrolls
   the active match into view. Footer Copy
   URL, Copy Response (captured response body), Copy cURL (captured request
-  headers including authentication unless masked as `[redacted]`, body
+  headers including authentication unless bounded as `captured value`, body
   truncated note) and Export selected request. No replay action.
 - Honest states: no connected session, connected with no requests, no stored
   requests, no filter matches, storage unavailable, historical read-only,
@@ -240,14 +240,14 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
 
 - Protocol: new valid/invalid client fixtures (`batch-network*.json`) parsed by
   both TS and Rust validators; `pnpm test:contracts`.
-- Storage: network correlation/out-of-order/duplicate completions, redaction
+- Storage: network correlation/out-of-order/duplicate completions, bounding
   before storage/detail/export, filtering/sorting/keyset chronological windows,
   retention, clear isolation, disconnect/reopen interruption, v1->v2 migration.
-- Core/manager: network ingestion + pairing-secret redaction + preservation
+- Core/manager: network ingestion + pairing-secret bounding + preservation
   toggle; Tauri manager query/detail/export/clear/preservation commands.
-- SDK: `packages/core/test/network.test.ts` (fetch defaults with full redacted
+- SDK: `packages/core/test/network.test.ts` (fetch defaults with full bounded
   bodies, full bearer tokens/large bodies/arrays without truncation,
-  promise/response preservation, body redaction/too_large, abort/failure,
+  promise/response preservation, body bounding/too_large, abort/failure,
   disconnect teardown, disabled inert) and
   `packages/react-native/test/network.test.ts` (XHR success/abort/timeout,
   fetch-over-XHR single capture, real Axios XHR adapter exactly once).
@@ -255,7 +255,7 @@ query values. For Android USB testing run `adb reverse tcp:7070 tcp:7070`.
   the Rust server harness.
 - UI: `NetworkPage.test.tsx` (demo summary/table/detail/tabs/filters/sort/
   resize/visibility/cURL/dock/Escape), `network-format.test.ts` (cURL header
-  inclusion/masking) and `NetworkPage.storage.test.tsx` (lazy detail, redacted
+  inclusion/bounding) and `NetworkPage.storage.test.tsx` (lazy detail, bounded
   cURL, exports, confirmed clear, filters/sort, live newer pages, pause/resume,
   preservation switch, empty/error states).
 

@@ -114,19 +114,16 @@ export const useProfileStore = create<ProfileState>()((set) => ({
 export function createPlaygroundStateExtension(): ReactoCrownExtension {
   return createZustandStateExtension({
     name: "playground-zustand-state",
-    redaction: { fields: ["customerEmail"] },
     stores: [
       {
         storeId: "playground-cart",
         name: "Cart Store",
         store: useCartStore,
-        sensitivePaths: ["checkout.sessionSecret"],
       },
       {
         storeId: "playground-profile",
         name: "Profile Store",
         store: useProfileStore,
-        sensitivePaths: ["apiToken"],
         edits: {
           enabled: true,
           allowedPaths: ["profile.displayName"],

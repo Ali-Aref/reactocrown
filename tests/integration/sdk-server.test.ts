@@ -41,9 +41,7 @@ interface ServerHarness {
 
 const devServerBinary = resolve(process.cwd(), "target/debug/examples/dev_server");
 
-function spawnHarness(
-  options: { port?: number; token?: string; revealSensitiveValues?: boolean } = {},
-): Promise<ServerHarness> {
+function spawnHarness(options: { port?: number; token?: string } = {}): Promise<ServerHarness> {
   return new Promise((resolvePromise, reject) => {
     if (!existsSync(devServerBinary)) {
       reject(
@@ -56,9 +54,6 @@ function spawnHarness(
     const args = ["--port", String(options.port ?? 0)];
     if (options.token) {
       args.push("--token", options.token);
-    }
-    if (options.revealSensitiveValues) {
-      args.push("--reveal-sensitive-values");
     }
     const child = spawn(devServerBinary, args, {
       stdio: ["pipe", "pipe", "pipe"],
@@ -440,37 +435,7 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     await server.stop();
   });
 
-  it("shows raw log values when reveal policy is enabled while masking the pairing token", async () => {
-    const revealServer = await spawnHarness({ revealSensitiveValues: true });
-    const client = createReactoCrown({
-      url: revealServer.ready.address,
-      token: revealServer.ready.token,
-      client: { deviceName: "Reveal Pixel", appName: "Reveal Playground" },
-      capabilities: ["logs"],
-      consoleCapture: false,
-      networkCapture: false,
-      reconnect: { enabled: false },
-      batching: { intervalMs: 20, maxEvents: 20 },
-    });
-    try {
-      await client.connect();
-      client.info(`password=integration-visible-secret token=${revealServer.ready.token}`, {
-        password: "integration-raw-arg",
-        safe: "visible",
-      });
-      const line = await revealServer.waitForLog((entry) =>
-        entry.includes("integration-visible-secret"),
-      );
-      expect(line).toContain("password=integration-visible-secret");
-      expect(line).not.toContain(revealServer.ready.token);
-      expect(line).toContain("token=[redacted]");
-    } finally {
-      client.disconnect();
-      await revealServer.stop();
-    }
-  });
-
-  it("handshakes, sends a redacted live log and rejects a wrong credential", async () => {
+  it("handshakes, sends a live log and rejects a wrong credential", async () => {
     expect(server.ready.token).toMatch(/^rc_/);
     expect(server.ready.address).toBe(`ws://127.0.0.1:${server.ready.port}`);
 
@@ -524,8 +489,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     expect(log.appName).toBe("Integration Playground");
     expect(log.level).toBe("info");
     expect(log.message).toBe("hello from real SDK integration");
-    expect(logLine).not.toContain("integration-secret-token");
-    expect(logLine).not.toContain("integration-password");
 
     client.warn("warning from real SDK");
     const warningLine = await server.waitForLog((line) => line.includes("warning from real SDK"));
@@ -554,11 +517,10 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     expect(unauthorized.status.state).toBe("rejected");
     expect(unauthorized.status.lastError).toContain("rejected");
     expect(unauthorized.status.lastError).not.toContain("rc_wrong_credential");
-    expect(server.logLines.join("\n")).not.toContain(server.ready.token);
     unauthorized.disconnect();
   });
 
-  it("delivers a redacted network lifecycle batch over a real loopback socket", async () => {
+  it("delivers a network lifecycle batch over a real loopback socket", async () => {
     const originalFetch = globalThis.fetch;
     const fakeFetch = async () =>
       new Response(JSON.stringify({ ok: true, token: "integration-response-secret" }), {
@@ -611,17 +573,13 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       await client.flush();
       await server.waitForNetwork();
-      expect(server.logLines.join("\n")).not.toContain("integration-query-secret");
-      expect(server.logLines.join("\n")).not.toContain("integration-auth-secret");
-      expect(server.logLines.join("\n")).not.toContain("integration-body-secret");
-      expect(server.logLines.join("\n")).not.toContain("integration-response-secret");
     } finally {
       client.disconnect();
       globalThis.fetch = originalFetch;
     }
   });
 
-  it("publishes redacted Zustand state snapshots and updates over a real socket", async () => {
+  it("publishes Zustand state snapshots and updates over a real socket", async () => {
     interface IntegrationState {
       profile: { displayName: string; password: string };
       token: string;
@@ -676,7 +634,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
             storeId: "integration-store",
             name: "Integration Store",
             store: stateStore,
-            sensitivePaths: ["token"],
             edits: { enabled: true, allowedPaths: ["profile.displayName"] },
           },
         ],
@@ -708,8 +665,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
         (line) =>
           JSON.parse(line).sessionId === sessionId && JSON.parse(line).status === "disconnected",
       );
-      expect(server.logLines.join("\n")).not.toContain("integration-state-password");
-      expect(server.logLines.join("\n")).not.toContain("integration-state-token");
     } finally {
       unregister();
       client.disconnect();
@@ -727,7 +682,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       adapter: "mmkv",
       readableTypes: ["string"],
       writableTypes: ["string"],
-      sensitivity: { sensitiveKeys: ["apiToken"] },
       listKeys: () => Array.from(values.keys()),
       readEntry: (key: string, options: { maxBytes: number }) => {
         const value = values.get(key);
@@ -773,7 +727,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       createStorageExtension({
         name: "integration-storage",
         providers: [provider],
-        redaction: { secrets: ["integration-literal-secret"] },
       }),
     );
     try {
@@ -793,7 +746,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
         (line) =>
           JSON.parse(line).sessionId === sessionId && JSON.parse(line).status === "disconnected",
       );
-      expect(server.logLines.join("\n")).not.toContain("integration-storage-secret");
     } finally {
       unregister();
       client.disconnect();
@@ -838,8 +790,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       await client.flush();
       await server.waitForQueryCount(baseline + 1);
       expect(server.queryLines.length).toBeGreaterThanOrEqual(baseline + 1);
-      expect(server.logLines.join("\n")).not.toContain("raw-query-key-token");
-      expect(server.logLines.join("\n")).not.toContain("raw-query-data-password");
     } finally {
       unregister();
       client.disconnect();
@@ -847,7 +797,7 @@ describe("real TypeScript SDK to Rust loopback server", () => {
     }
   });
 
-  it("registers the real navigation extension and publishes redacted route snapshots over a real socket", async () => {
+  it("registers the real navigation extension and publishes route snapshots over a real socket", async () => {
     let rootState: Record<string, unknown> = {
       type: "stack",
       index: 1,
@@ -891,13 +841,7 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       batching: { intervalMs: 20, maxEvents: 20 },
     });
     const baseline = server.navigationLines.length;
-    const extension = createReactNavigationExtension({
-      navigationRef,
-      redaction: {
-        fields: ["customerEmail"],
-        secrets: ["integration-navigation-secret"],
-      },
-    });
+    const extension = createReactNavigationExtension({ navigationRef });
     const unregister = client.use(extension);
     try {
       await client.connect();
@@ -927,8 +871,6 @@ describe("real TypeScript SDK to Rust loopback server", () => {
       await client.flush();
       await server.waitForNavigationCount(baseline + 2);
       expect(listeners.size).toBe(1);
-      expect(server.logLines.join("\n")).not.toContain("integration-navigation-password");
-      expect(server.logLines.join("\n")).not.toContain("integration-navigation-secret");
     } finally {
       unregister();
       expect(listeners.size).toBe(0);

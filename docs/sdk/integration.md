@@ -22,16 +22,16 @@ pnpm add @reactocrown/zustand @reactocrown/mmkv @reactocrown/async-storage @reac
 
 Packages are published on npm under the `@reactocrown` scope:
 
-| Package                      | Purpose                                                             | Peer dependencies                                                                    |
-| ---------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `@reactocrown/protocol`      | Wire types and validators                                           | none                                                                                 |
-| `@reactocrown/core`          | Framework-independent client, transport, redaction, queue, batching | none                                                                                 |
-| `@reactocrown/react-native`  | React Native/Expo entry point and metadata defaults                 | `react-native >=0.74 <1`                                                             |
-| `@reactocrown/zustand`       | Zustand state inspector extension                                   | `zustand >=4.5 <6`                                                                   |
-| `@reactocrown/mmkv`          | MMKV storage provider                                               | `react-native-mmkv >=3 <5`                                                           |
-| `@reactocrown/async-storage` | AsyncStorage provider                                               | `@react-native-async-storage/async-storage >=2 <4`                                   |
-| `@reactocrown/react-query`   | TanStack Query inspector extension                                  | `@tanstack/react-query >=5 <6`                                                       |
-| `@reactocrown/navigation`    | Expo Router / React Navigation inspector                            | optional `expo-router >=58 <59`, `@react-navigation/native >=7 <8`, `react >=19 <20` |
+| Package                      | Purpose                                                                 | Peer dependencies                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `@reactocrown/protocol`      | Wire types and validators                                               | none                                                                                 |
+| `@reactocrown/core`          | Framework-independent client, transport, serialization, queue, batching | none                                                                                 |
+| `@reactocrown/react-native`  | React Native/Expo entry point and metadata defaults                     | `react-native >=0.74 <1`                                                             |
+| `@reactocrown/zustand`       | Zustand state inspector extension                                       | `zustand >=4.5 <6`                                                                   |
+| `@reactocrown/mmkv`          | MMKV storage provider                                                   | `react-native-mmkv >=3 <5`                                                           |
+| `@reactocrown/async-storage` | AsyncStorage provider                                                   | `@react-native-async-storage/async-storage >=2 <4`                                   |
+| `@reactocrown/react-query`   | TanStack Query inspector extension                                      | `@tanstack/react-query >=5 <6`                                                       |
+| `@reactocrown/navigation`    | Expo Router / React Navigation inspector                                | optional `expo-router >=58 <59`, `@react-navigation/native >=7 <8`, `react >=19 <20` |
 
 For local development against a ReactoCrown checkout, `pnpm build:sdk` compiles
 all eight packages to ESM + declarations, rewrites workspace dependencies to
@@ -72,16 +72,11 @@ const crown = __DEV__
         xhr: true,
         // Set captureRequestBodies or captureResponseBodies to false to opt out.
       },
-      redaction: {
-        fields: ["customerEmail"],
-        headers: ["x-tenant-secret"],
-        queryParams: ["shareToken"],
-      },
     })
   : null;
 
 await crown?.connect();
-crown?.info("Hello from ReactoCrown", { safe: "visible", password: "masked" });
+crown?.info("Hello from ReactoCrown", { safe: "visible", password: "example-value" });
 ```
 
 Never put the pairing credential in the URL. The server accepts loopback URLs
@@ -101,10 +96,10 @@ const disposeState = crown.use(
 );
 ```
 
-- `@reactocrown/zustand`: named stores, bounded/redacted snapshots and diffs,
+- `@reactocrown/zustand`: named stores, bounded snapshots and diffs,
   optional explicitly allowlisted primitive edits.
 - `@reactocrown/mmkv` / `@reactocrown/async-storage`: explicit real instances,
-  lazy paginated keys/values, sensitive key masking, mutations off by default
+  lazy paginated keys/values, mutations off by default
   and limited to provider allowlists.
 - `@reactocrown/react-query`: register one `QueryClient`; bounded metadata,
   lazy details and allowlisted cache actions off by default.
@@ -115,21 +110,15 @@ const disposeState = crown.use(
 ## 4. Limits, privacy and troubleshooting
 
 - SDK queues/batches are bounded; overflow is reported as dropped events.
-- By default, desktop **Show sensitive values** is on and the capture policy
-  tells SDKs to skip built-in and desktop-configured redaction so raw captured
-  values are visible in the app. The pairing credential remains a literal secret
-  and is never exposed. Explicit SDK `redaction` config (or
-  `redaction.builtInDefaults: true`) is always honored.
-- Turning **Show sensitive values** off broadcasts `control.capture_policy`
-  with `revealSensitiveValues: false`; redaction then happens before queueing
-  and again in the desktop engine, and historical raw rows are masked at the
-  desktop read boundary. Desktop settings can still narrow SDK capture
-  (message/payload/queue limits, allowing body capture off, excluded endpoints).
-- Exports and imports remain redacted in both modes. Copy cURL includes captured
-  request headers (including authentication) unless masked as `[redacted]`.
-- Older strict-v1 SDK builds must be rebuilt after upgrading the desktop /
-  protocol packages because `control.capture_policy` now carries
-  `revealSensitiveValues`.
+- Captured application values — including tokens, authorization headers, passwords,
+  bodies, state, storage values, query keys/details, navigation parameters and
+  command results — are shown as captured within the configured bounds. The
+  pairing credential is never written to captured data, exports or preferences.
+- Desktop capture settings can narrow SDK capture (message/payload/queue limits,
+  allowing body capture off, excluded endpoints). Excluded endpoints are dropped
+  before capture.
+- Exports and imports preserve captured values within bounds. Copy cURL includes
+  captured request headers (including authentication) and body.
 - Manual SDK capture toggles: `consoleCapture` default off; `networkCapture`
   default off; once network capture is enabled, request/response bodies are
   captured by default. Requests default to a 16 MiB body cap; responses have
@@ -143,7 +132,7 @@ const disposeState = crown.use(
 - `unsupported_protocol`: desktop and SDK protocol versions must both be v1.
 - Timeout/disconnect during commands or inspector actions is reported as
   unknown and never retried automatically; inspect results visibly.
-- Export sanitized archives from Sessions; pairing credentials and device
+- Export session archives from Sessions; pairing credentials and device
   aliases are never included.
 - Local data storage stays in the OS app-data directory
   (`dev.reactocrown.desktop` on Linux/Windows/macOS) with SQLite and `0600`

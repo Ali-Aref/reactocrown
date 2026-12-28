@@ -20,7 +20,7 @@ device authorization, and completes the Settings UI:
 - **Real runtime application**: `save_preferences` persists then applies to the
   running `ServerManager`; startup applies before optionally auto-starting the
   server. Storage config updates prune existing rows immediately and drive new
-  capture sanitization; engine privacy policy masks custom fields/headers/query
+  capture bounding; engine privacy policy bounds custom fields/headers/query
   params and drops excluded endpoints before SQLite/export; pairing TTL updates;
   network preservation stays in sync.
 - **SDK capture policy control channel**: additive protocol v1
@@ -28,7 +28,7 @@ device authorization, and completes the Settings UI:
   fixtures, Rust + TS validators, schema round-trip tests). Server sends policy
   after welcome and broadcasts it on settings changes. `@reactocrown/core` only
   narrows client limits (message chars, payload bytes, queue events, body
-  capture bounds/disable, excluded endpoints) and adds redaction lists; client
+  capture bounds/disable, excluded endpoints) and adds bounding lists; client
   configuration always wins over remote widening.
 - **Connection hardening**: configurable pairing credential lifetime (5–120
   minutes, clamping current expiry if shortened), in-memory device authorization
@@ -44,7 +44,7 @@ device authorization, and completes the Settings UI:
   layout), Connection (server/port, pairing card, lifetime, device revocation,
   LAN unavailable, connection policy), Capture & performance (validated numeric
   limits, auto cleanup, SDK queue/body policy), Privacy & security (built-in
-  rules summary, custom redaction/exclusion editors, local data deletion dialog),
+  rules summary, custom bounding/exclusion editors, local data deletion dialog),
   Keyboard shortcuts (enable toggle + palette/sidebar/search key selection wired
   into the global handler and labels) and About (version, build stage, policy,
   license summary, acknowledgements).
@@ -66,7 +66,7 @@ and report deviations.
 ## Implemented
 
 - `apps/desktop/src-tauri/src/preferences.rs`: schema v2 fields/enums/defaults,
-  normalization/rule-list/shortcut sanitization, v1 migration support, tests,
+  normalization/rule-list/shortcut bounding, v1 migration support, tests,
   and `save_preferences` applying runtime settings through `ServerManager`.
 - `apps/desktop/src-tauri/src/server_manager.rs` + `lib.rs`: `apply_preferences`,
   `revoke_device_identity`, `restore_device_identity`, `clear_all_local_data`,
@@ -74,18 +74,18 @@ and report deviations.
   option, new Tauri commands registered.
 - `crates/protocol`: `CapturePolicyPayload`, `ServerMessage::CapturePolicy`,
   constructor, strict validation; `schemas/v1/server-message.schema.json` updated.
-- `crates/core`: `RedactionPolicy`, configurable storage/redaction/capture
+- `crates/core`: `ValueBoundingPolicy`, configurable storage/bounding/capture
   policy state, revoked identity tracking, excluded endpoint filtering (start
-  and correlated completion events), custom field/header/query/text redaction
+  and correlated completion events), custom field/header/query/text bounding
   applied before storage, pairing TTL setter, `network_preservation`, helpers.
 - `crates/storage`: dynamic `Storage::update_config` with immediate log/network
   cap pruning and quota/retention enforcement, `clear_all_data`, configurable
-  redaction helpers (`redact_json_value_with`, `redact_text_with_keys`), tests.
+  bounding helpers (`bound_json_value_with`, `bound_text_with_keys`), tests.
 - `crates/server`: revoked identity rejection during handshake, initial capture
   policy after welcome, `ServerControl::broadcast_capture_policy`, tests.
 - `packages/protocol` + fixtures: `CapturePolicyPayload`, validation and parse,
   valid/invalid fixtures.
-- `packages/core`: `control.capture_policy` handling (`Redactor.configure` in
+- `packages/core`: `control.capture_policy` handling (`Serializer.configure` in
   place, effective message/payload/queue limits, body policy and excluded
   endpoints merged into active network config), tests including policy
   precedence, exclusion/body disable and production-disabled global inertness.
@@ -103,7 +103,7 @@ and report deviations.
 
 - No new npm or Rust dependencies were introduced. Tauri capabilities and CSP
   are unchanged; new commands remain typed and scoped, with no raw SQL or
-  filesystem access. Custom redaction is additive on top of built-in rules;
+  filesystem access. Custom bounding is additive on top of built-in rules;
   rules cannot be disabled to weaken privacy.
 - Capture policy is an additive v1 control message rather than a protocol bump
   because it is optional for older peers and strict validation rejects malformed
@@ -184,10 +184,10 @@ Use only synthetic data.
    disconnects and is rejected on reconnect with “authorization was revoked”,
    then Restore authorization and reconnect with the current credential.
 4. **Capture/retention/privacy.** Set low log/payload limits and add custom
-   redaction fields/headers/query params and an excluded endpoint such as
+   bounding fields/headers/query params and an excluded endpoint such as
    `/v1/health`; generate synthetic logs/requests (including secrets and
    oversized values), and verify persisted rows, UI details and archive exports
-   respect the limits/redaction/exclusions. Confirm previously stored rows are
+   respect the limits/bounding/exclusions. Confirm previously stored rows are
    not rewritten and cleanup runs immediately.
 5. **Local data deletion.** Disconnect live devices, use Privacy & security →
    Delete all local data, confirm the warning/cancel/confirm flow, and verify
@@ -207,12 +207,12 @@ Use only synthetic data.
   recomputes worker counts in the dedicated SQLite thread; UI saves are
   asynchronous with visible error toasts on failure.
 - Capture policy lists are bounded (32 entries, 64/256 chars) and update the
-  existing `Redactor` in place plus active network capture config without
+  existing `Serializer` in place plus active network capture config without
   reinstalling wrappers; queue overflow trims immediately and increments drop
   accounting.
-- Engine redaction applies extra JSON key masking, header masking and text/query
-  pattern masking before SQLite/export; excluded network endpoints never reach
-  storage. Built-in redaction remains always-on; previously stored data is not
+- Engine bounding applies extra JSON key bounding, header bounding and text/query
+  pattern bounding before SQLite/export; excluded network endpoints never reach
+  storage. Built-in bounding remains always-on; previously stored data is not
   retroactively rewritten.
 - No telemetry, accounts, network exposure beyond loopback, or new webview
   capabilities were added. Native preferences remain `0600` on Unix.
@@ -229,9 +229,9 @@ Use only synthetic data.
   LAN remains deferred and documented; no insecure fallback.
 - **Device revocation is in-memory** for the current desktop run (restart
   clears revoked list; pairing credential still rotates/expires).
-- **Custom redaction/exclusion changes only affect new captures**; old rows are
+- **Custom bounding/exclusion changes only affect new captures**; old rows are
   not rewritten. Additional sensitive storage key patterns beyond built-in
-  masking are not exposed.
+  bounding are not exposed.
 - Accent is locked to approved teal and language to English with explanation;
   additional accents/locales are hidden until approved.
 - Physical Android runtime was not re-run for this sprint; only

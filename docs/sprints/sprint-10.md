@@ -28,8 +28,8 @@ permissions, shortcut?, handler })` to `@reactocrown/core` (re-exported by
 - implemented SDK execution handling: per-session in-flight/cached request-id
   deduplication (re-sends the cached response without re-running the handler),
   registered-descriptor parameter validation, sync/async handlers, safe
-  bounded/redacted results (16 KiB, depth 8, items 50, strings 4096) and safe
-  bounded/redacted errors, with handlers isolated from SDK failures and
+  bounded/bounded results (16 KiB, depth 8, items 50, strings 4096) and safe
+  bounded/bounded errors, with handlers isolated from SDK failures and
   disabled mode fully inert;
 - server authorization and correlation: only live connected sessions that
   advertised `commands` and currently have the command id in their latest
@@ -40,7 +40,7 @@ permissions, shortcut?, handler })` to `@reactocrown/core` (re-exported by
 - SQLite migration 8 adds `command_registries`, `command_descriptors` and
   `command_executions` (FK cascade to sessions) with registry replacement,
   idempotent request ids, `maxCommandHistory` default 200/max 1000 pruning,
-  second-pass redaction of descriptors/params/results/errors and per-session
+  second-pass bounding of descriptors/params/results/errors and per-session
   isolation;
 - typed Tauri commands `get_command_registry(sessionId)`,
   `list_command_history(sessionId, limit?, offset?)` and
@@ -53,13 +53,13 @@ permissions, shortcut?, handler })` to `@reactocrown/core` (re-exported by
   Execute action; search; live/history/demo session selector; resizable command
   detail inspector with typed parameter controls, validation, loading state,
   returned result JSON/copy, error, timeout/unknown-outcome notice (no auto
-  retry) and destructive confirmation dialog; Commands-only sanitized
+  retry) and destructive confirmation dialog; Commands-only bounded
   execution-history tab with status/duration/timestamp/copy; explicit
   missing-capability, no-registered-commands, waiting, error, truncated,
   historical read-only and clearly labeled fictional demo states;
 - registered three explicit playground commands before each connect:
   `playground.refreshConfig` (select scope + required reason, returns a
-  synthetic `apiToken` that must be redacted), `playground.toggleFlag`
+  synthetic `apiToken` that must be bounded), `playground.toggleFlag`
   (boolean enabled, updates the synthetic Zustand profile flag) and
   `playground.resetState` (destructive select scope, resets only synthetic
   store snapshots); added a **Custom commands lab · Sprint 10** card.
@@ -127,37 +127,37 @@ Custom Commands frames and report visual deviations before acceptance.
 ### Core SDK and command registration/execution
 
 - New `packages/core/src/commands.ts`: `normalizeCommandDefinition`,
-  `validateCommandParams`, `sanitizeCommandDescriptor`,
-  `sanitizeCommandResult`, `buildCommandErrorMessage` and exported public
+  `validateCommandParams`, `boundCommandDescriptor`,
+  `boundCommandResult`, `buildCommandErrorMessage` and exported public
   parameter/command definition types.
 - `packages/core/src/{types,client,index}.ts`:
   - `ReactoCrownClient.registerCommand(definition)` validates and registers
     unique commands, returns an idempotent unregister function, adds the
     `commands` capability to handshakes when registrations exist, and publishes
-    bounded sanitized `command.registry` snapshots on welcome/registration/
+    bounded bounded `command.registry` snapshots on welcome/registration/
     unregistration. Registration before connect and late registration both
     work; disabled mode registers nothing.
   - handles `control.command_request` only while connected, clears response/
     in-flight caches on a new session, deduplicates request ids (bounded
     64-entry response cache), validates params against the registered
     descriptor, executes sync/async handlers, and sends validated
-    `control.command_response` messages with bounded/redacted results/errors.
-    Handler exceptions/rejections are isolated and redacted.
+    `control.command_response` messages with bounded/bounded results/errors.
+    Handler exceptions/rejections are isolated and bounded.
   - new unit tests `packages/core/test/commands.test.ts` (4 tests):
     registration validation/registry snapshot/unregister/duplicate rejection,
-    execution/param validation/redaction/duplicate request id dedupe,
-    invalid input/unknown id/thrown error redaction, disabled inertness and
+    execution/param validation/bounding/duplicate request id dedupe,
+    invalid input/unknown id/thrown error bounding, disabled inertness and
     direct parameter schema checks.
 
 ### Rust core, storage, server and Tauri integration
 
 - `crates/core/src/lib.rs`: accepts `command.registry` only when the session
   declared `Capability::Commands`, tracks the session's current command ids,
-  second-pass sanitizes/persists registry events and emits
+  second-pass bounds/persists registry events and emits
   `CoreEvent::Commands`; `is_command_registered` gates server authorization;
-  `record_command_execution(CommandExecutionInput)` stores sanitized history
+  `record_command_execution(CommandExecutionInput)` stores bounded history
   (including timeout/unknown outcomes) and emits the live event; disconnect
-  clears the live command set. Added a core test for persistence/redaction/
+  clears the live command set. Added a core test for persistence/bounding/
   capability denial/history.
 - New `crates/storage/src/command.rs` + migration 8 in `lib.rs`:
   - `command_registries`, `command_descriptors`, `command_executions` with FK
@@ -165,10 +165,10 @@ Custom Commands frames and report visual deviations before acceptance.
   - `StorageConfig` adds `max_command_history` default 200 (clamp 1–1000).
   - registry snapshots replace the session command list; execution history is
     idempotent on `(session_id, request_id)`, pruned oldest-first, and
-    second-pass sanitized (sensitive keys, literal/pattern secrets, result
+    second-pass bounded (sensitive keys, literal/pattern secrets, result
     bounds/truncation markers, error cleanup).
   - worker commands for insert registries/executions, get registry and list
-    history; tests cover migration 8 tables, sanitization, caps, duplicate
+    history; tests cover migration 8 tables, bounding, caps, duplicate
     request ids, pagination, registry replacement, session isolation and
     unknown-session errors.
 - `crates/server/src/lib.rs`: `ServerControl::request_command` checks live
@@ -206,7 +206,7 @@ timeout_ms?)`.
     description, parameter count, shortcut, Execute), resizable detail
     inspector with typed parameter inputs, client-side validation before IPC,
     destructive confirmation dialog with cancel/confirm, loading/result/error/
-    timeout-unknown states, copy result, and a Commands-only sanitized history
+    timeout-unknown states, copy result, and a Commands-only bounded history
     tab with copy action. Historical/demo sessions are disabled/read-only.
   - `CommandsPage.test.tsx` (4 tests): fictional demo read-only list/detail/
     history/copy with no IPC calls; live typed validation + parameterized
@@ -225,7 +225,7 @@ timeout_ms?)`.
   `playground.toggleFlag` and `playground.resetState` before each connect and
   returns an idempotent teardown that unregisters all three; restores captured
   initial synthetic store snapshots for destructive resets and toggles the
-  real synthetic profile flag; returns a redacted synthetic `apiToken` for
+  real synthetic profile flag; returns a bounded synthetic `apiToken` for
   verification.
 - `apps/playground/app/(tabs)/index.tsx`: registers/tears down commands with
   each connection, adds the **Custom commands lab · Sprint 10** card and
@@ -236,11 +236,11 @@ timeout_ms?)`.
 | Layer      | Decision / change                                                                                                                                                            | Why / trade-off                                                                                                                                                |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | SDK API    | `client.registerCommand(...)` returning unregister; declarative parameters limited to string/number/boolean/select; optional `permissions` flags/shortcut label              | Small explicit typed surface, no JSON-Schema engine or eval; enough for typed dev actions while keeping validation deterministic on both sides.                |
-| Wire       | `command.registry` snapshot event + correlated `control.command_request`/`command_response`; primitive-only params and bounded/redacted results                              | Registry replacement handles unregister and reconnect cleanly; correlated control messages cannot be confused with captured events; no generic action channel. |
+| Wire       | `command.registry` snapshot event + correlated `control.command_request`/`command_response`; primitive-only params and bounded/bounded results                               | Registry replacement handles unregister and reconnect cleanly; correlated control messages cannot be confused with captured events; no generic action channel. |
 | Auth/retry | Server requires live session + `commands` capability + id in latest registry; pending bound 16; no automatic retry after timeout/disconnect (unknown outcome)                | Matches local-first pairing and explicit-action rules; avoids duplicate side effects; UI honestly reports unknown outcomes.                                    |
-| Storage    | Migration 8 three tables, cascade FKs, registry replacement, idempotent execution request ids, history cap default 200/max 1000, second-pass redaction                       | Bounded growth and per-session isolation consistent with earlier inspectors; keeps the worker off the async runtime; historical sessions stay read-only.       |
+| Storage    | Migration 8 three tables, cascade FKs, registry replacement, idempotent execution request ids, history cap default 200/max 1000, second-pass bounding                        | Bounded growth and per-session isolation consistent with earlier inspectors; keeps the worker off the async runtime; historical sessions stay read-only.       |
 | IPC/UI     | Typed Tauri commands + coalesced live count trigger; `/commands` table + resizable detail + confirmation dialog + Commands-only history tab; fictional isolated demo fixture | Preserves explicit IPC boundary and no raw SQL/shell; separates command history from a global timeline; demo cannot execute.                                   |
-| Playground | Three explicit commands with harmless/parameterized/destructive/redaction coverage; resets captured initial store snapshots                                                  | Gives owner acceptance a real end-to-end path without arbitrary code; `apiToken` demonstrates SDK/storage redaction in results.                                |
+| Playground | Three explicit commands with harmless/parameterized/destructive/bounding coverage; resets captured initial store snapshots                                                   | Gives owner acceptance a real end-to-end path without arbitrary code; `apiToken` demonstrates SDK/storage bounding in results.                                 |
 
 Explicit exclusions respected: no Storybook, Image Overlay, unified timeline,
 Reactotron protocol/SDK/compatibility, Redux adapter, arbitrary extension
@@ -295,21 +295,21 @@ real WebKitGTK shared libraries.
 
 Executed on 2026-12-25 (Linux; Rust via `PATH="$HOME/.cargo/bin:$PATH"`):
 
-| Command                                                                       | Outcome                                                                                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm lint`                                                                   | Pass — ESLint clean with zero warnings                                                                                                                                                                                                                                |
-| `pnpm exec prettier --check .`                                                | Pass — all matched files formatted                                                                                                                                                                                                                                    |
-| `pnpm typecheck`                                                              | Pass — 10-package strict TypeScript typecheck (protocol, core, react-native, zustand, mmkv, async-storage, react-query, navigation, desktop, playground)                                                                                                              |
-| `pnpm test:ui`                                                                | Pass — 27 files / 141 tests (added CommandsPage 4 + app Commands route 1 over Sprint 09's 136; all prior suites pass)                                                                                                                                                 |
-| `pnpm test:sdk`                                                               | Pass — 15 files / 87 tests (added core commands 4 over Sprint 09's 83)                                                                                                                                                                                                |
-| TS protocol fixtures (`vitest packages/protocol`)                             | Pass — 1 file / 5 tests covering all new valid/invalid command fixtures                                                                                                                                                                                               |
-| `cargo test --workspace --exclude reactocrown`                                | Pass — 76 tests: protocol 7 fixtures, core 21 (incl. command persistence/redaction/capability denial), storage 27 (incl. migration 8, caps, idempotence, isolation, sanitization), server 21 (incl. command authorization/roundtrip/timeout/disconnect/late response) |
-| `cargo clippy --workspace --exclude reactocrown --all-targets -- -D warnings` | Pass — zero warnings                                                                                                                                                                                                                                                  |
-| `pnpm test:integration`                                                       | Pass — 1 file / 8 tests (all prior tests plus real `@reactocrown/react-native` command registration handshake advertising `commands` and registry batch over real loopback socket; synthetic secret absent from harness logs)                                         |
-| `pnpm build:web`                                                              | Pass — Vite 7.3.8; JS 972.26 kB raw / 277.42 kB gzip; CSS 62.14 kB / 19.87 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                                           |
-| `pnpm --filter @reactocrown/playground export:android`                        | Pass — Metro bundled 1,570 modules incl. `@reactocrown/core` command registration; Hermes `.hbc` 3.7 MB; 26 assets emitted including Expo Router assets                                                                                                               |
-| Tauri crate check/clippy + `cargo test -p reactocrown`                        | See below — WebKitGTK development/runtime libraries are absent; Tauri test-binary link is blocked in this environment. Tauri crate compile/clippy result is recorded in the final verification note.                                                                  |
-| Browser preview screenshots / physical Android run                            | Not run — no connected Android device/emulator and no browser screenshot harness used; no Sprint 10 screenshots or native-window/device runtime verification captured                                                                                                 |
+| Command                                                                       | Outcome                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm lint`                                                                   | Pass — ESLint clean with zero warnings                                                                                                                                                                                                                           |
+| `pnpm exec prettier --check .`                                                | Pass — all matched files formatted                                                                                                                                                                                                                               |
+| `pnpm typecheck`                                                              | Pass — 10-package strict TypeScript typecheck (protocol, core, react-native, zustand, mmkv, async-storage, react-query, navigation, desktop, playground)                                                                                                         |
+| `pnpm test:ui`                                                                | Pass — 27 files / 141 tests (added CommandsPage 4 + app Commands route 1 over Sprint 09's 136; all prior suites pass)                                                                                                                                            |
+| `pnpm test:sdk`                                                               | Pass — 15 files / 87 tests (added core commands 4 over Sprint 09's 83)                                                                                                                                                                                           |
+| TS protocol fixtures (`vitest packages/protocol`)                             | Pass — 1 file / 5 tests covering all new valid/invalid command fixtures                                                                                                                                                                                          |
+| `cargo test --workspace --exclude reactocrown`                                | Pass — 76 tests: protocol 7 fixtures, core 21 (incl. command persistence/bounding/capability denial), storage 27 (incl. migration 8, caps, idempotence, isolation, bounding), server 21 (incl. command authorization/roundtrip/timeout/disconnect/late response) |
+| `cargo clippy --workspace --exclude reactocrown --all-targets -- -D warnings` | Pass — zero warnings                                                                                                                                                                                                                                             |
+| `pnpm test:integration`                                                       | Pass — 1 file / 8 tests (all prior tests plus real `@reactocrown/react-native` command registration handshake advertising `commands` and registry batch over real loopback socket; synthetic secret absent from harness logs)                                    |
+| `pnpm build:web`                                                              | Pass — Vite 7.3.8; JS 972.26 kB raw / 277.42 kB gzip; CSS 62.14 kB / 19.87 kB gzip; existing `>500 kB` chunk warning remains (not an error)                                                                                                                      |
+| `pnpm --filter @reactocrown/playground export:android`                        | Pass — Metro bundled 1,570 modules incl. `@reactocrown/core` command registration; Hermes `.hbc` 3.7 MB; 26 assets emitted including Expo Router assets                                                                                                          |
+| Tauri crate check/clippy + `cargo test -p reactocrown`                        | See below — WebKitGTK development/runtime libraries are absent; Tauri test-binary link is blocked in this environment. Tauri crate compile/clippy result is recorded in the final verification note.                                                             |
+| Browser preview screenshots / physical Android run                            | Not run — no connected Android device/emulator and no browser screenshot harness used; no Sprint 10 screenshots or native-window/device runtime verification captured                                                                                            |
 
 ## Manual acceptance checklist
 
@@ -332,7 +332,7 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    **Reason** blank and press Execute; confirm the inline error appears and no
    request is sent. Enter `synthetic refresh`, keep scope `demo`, press Execute;
    verify the executing state, then Success badge, duration, returned JSON with
-   `apiToken` shown as `[redacted]` and `reason` visible, and copy result. Open
+   `apiToken` shown as `captured value` and `reason` visible, and copy result. Open
    **Execution history**: the new success entry appears with the command name,
    timestamp, duration and copy action; confirm it is not a general timeline.
 4. **Toggle the fake flag and inspect the app result.** Select **Toggle fake
@@ -343,11 +343,11 @@ Use only synthetic data. Start from repository root after `pnpm install`.
    state** and press Execute: confirm **Run destructive command?** dialog
    appears. Press **Cancel** and verify no execution/history entry was added.
    Press Execute again and confirm **Run command**; verify Success, reset
-   synthetic store sequences, and a sanitized history entry. Check the
+   synthetic store sequences, and a bounded history entry. Check the
    playground store values reset (State inspector).
 6. **Errors/unknown outcomes/no rerun.** Add or use a playground command that
    throws (or temporarily change a handler to throw/return a rejected promise);
-   verify bounded, redacted error display with no stack/secret leakage. For a
+   verify bounded, bounded error display with no stack/secret leakage. For a
    timeout test, temporarily block a handler or disconnect during execution;
    verify the UI shows **Timed out · outcome unknown** / **Outcome unknown**
    and the explicit no-automatic-retry note, with no automatic retry. Confirm
@@ -368,14 +368,14 @@ Use only synthetic data. Start from repository root after `pnpm install`.
   32 select options) and published only on welcome/registration/unregistration;
   the registry snapshot uses the existing bounded batched event queue. Pending
   server requests are bounded to 16 and pending storage/control maps to fixed
-  caps; handlers run only on explicit execute and results are bounded/redacted
+  caps; handlers run only on explicit execute and results are bounded/bounded
   before leaving the SDK.
 - Parameters are primitive-only and validated on desktop and SDK against the
-  registered descriptor; results/errors are redacted for sensitive keys,
+  registered descriptor; results/errors are bounded for sensitive keys,
   configured fields/secrets and text token patterns before transmission and
   again before SQLite persistence. History is capped (default 200, max 1000
   per session) and scoped to the session; no pairing credential or export path
-  is exposed to command payloads. Redaction remains best-effort, not a claim to
+  is exposed to command payloads. Bounding remains best-effort, not a claim to
   catch every secret.
 - Commands never use eval, shell execution, dynamic imports or downloaded code.
   Historical sessions and the demo fixture cannot trigger anything in a

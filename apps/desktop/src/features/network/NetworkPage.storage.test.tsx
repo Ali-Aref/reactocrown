@@ -148,7 +148,7 @@ function makeRow(id: number, overrides: Partial<NetworkRow> = {}): NetworkRow {
     requestId: `req-${id}`,
     transport: id === 2 ? "xhr" : "fetch",
     method: id === 2 ? "POST" : "GET",
-    url: `http://127.0.0.1:7070/v1/tasks/${id}?token=[redacted]`,
+    url: `http://127.0.0.1:7070/v1/tasks/${id}?token=demo-query-token`,
     state: id === 3 ? "failed" : "success",
     statusCode: id === 3 ? null : id === 2 ? 201 : 200,
     statusText: id === 3 ? null : "OK",
@@ -210,18 +210,18 @@ function makeDetail(row: NetworkRow): NetworkDetail {
   return {
     ...row,
     requestHeaders: {
-      authorization: "[redacted]",
+      authorization: "Bearer demo-auth-token",
       accept: "application/json",
     },
     responseHeaders: {
       "content-type": "application/json",
-      "set-cookie": "[redacted]",
+      "set-cookie": "demo_session=fixture-cookie",
     },
     requestBody: row.hasRequestBody
-      ? { value: { title: "Synthetic task", password: "[redacted]" }, bytes: 48 }
+      ? { value: { title: "Synthetic task", password: "demo-password-2026" }, bytes: 48 }
       : null,
     responseBody: row.hasResponseBody
-      ? { value: { ok: true, token: "[redacted]" }, bytes: 512 }
+      ? { value: { ok: true, token: "demo-response-token" }, bytes: 512 }
       : null,
     timing: null,
   };
@@ -280,12 +280,12 @@ beforeEach(() => {
 });
 
 describe("NetworkPage persisted capture", () => {
-  it("loads stored requests, lazily loads detail, copies sanitized cURL, exports and clears", async () => {
+  it("loads stored requests, lazily loads detail, copies cURL, exports and clears", async () => {
     const user = userEvent.setup();
     seedConnectionForTests({ mode: "desktop", status: makeStatus() });
     renderNetworkPage();
 
-    expect(await screen.findByText("/v1/tasks/1?token=[redacted]")).toBeInTheDocument();
+    expect(await screen.findByText("/v1/tasks/1?token=demo-query-token")).toBeInTheDocument();
     expect(rowsInTable()).toHaveLength(3);
     expect(screen.getByText("History")).toBeInTheDocument();
     expect(screen.getByText(/Showing 3 of 3 requests · 3 total · 1 failed/)).toBeInTheDocument();
@@ -305,7 +305,7 @@ describe("NetworkPage persisted capture", () => {
     expect(mocks.fetchNetworkDetail).not.toHaveBeenCalled();
 
     await user.click(
-      screen.getByText("/v1/tasks/2?token=[redacted]").closest("[data-request-id]")!,
+      screen.getByText("/v1/tasks/2?token=demo-query-token").closest("[data-request-id]")!,
     );
     expect(mocks.fetchNetworkDetail).toHaveBeenCalledWith("sess_hist", "req-2");
 
@@ -314,20 +314,15 @@ describe("NetworkPage persisted capture", () => {
       expect(within(inspector).queryByText(/Loading request details/)).not.toBeInTheDocument();
     });
     await user.click(within(inspector).getByRole("tab", { name: "Headers" }));
-    expect(
-      within(inspector).getAllByText(
-        /Values marked \[redacted\] were captured while Show sensitive values was off/,
-      ).length,
-    ).toBeGreaterThan(0);
-    expect(within(inspector).getAllByText("[redacted]").length).toBeGreaterThan(0);
+    expect(within(inspector).getAllByText("Bearer demo-auth-token").length).toBeGreaterThan(0);
+    expect(within(inspector).getAllByText("demo_session=fixture-cookie").length).toBeGreaterThan(0);
 
     await user.click(within(inspector).getByRole("button", { name: "Copy cURL" }));
     const curl = await navigator.clipboard.readText();
     expect(curl).toContain("curl -X POST");
-    expect(curl).toContain("http://127.0.0.1:7070/v1/tasks/2?token=[redacted]");
-    expect(curl).not.toContain("authorization");
+    expect(curl).toContain("http://127.0.0.1:7070/v1/tasks/2?token=demo-query-token");
+    expect(curl).toContain("authorization: Bearer demo-auth-token");
     expect(curl).not.toContain("set-cookie");
-    expect(curl).not.toContain("secret-");
 
     await waitFor(() => {
       expect(within(inspector).getByRole("button", { name: "Export" })).toBeEnabled();
@@ -366,7 +361,7 @@ describe("NetworkPage persisted capture", () => {
     const user = userEvent.setup();
     seedConnectionForTests({ mode: "desktop", status: makeStatus() });
     renderNetworkPage();
-    await screen.findByText("/v1/tasks/1?token=[redacted]");
+    await screen.findByText("/v1/tasks/1?token=demo-query-token");
 
     const search = screen.getByRole("textbox", { name: "Filter network requests" });
     await user.type(search, "tasks");
@@ -456,7 +451,7 @@ describe("NetworkPage persisted capture", () => {
     );
 
     renderNetworkPage();
-    expect(await screen.findByText("/v1/tasks/1?token=[redacted]")).toBeInTheDocument();
+    expect(await screen.findByText("/v1/tasks/1?token=demo-query-token")).toBeInTheDocument();
     expect(screen.getByText("Live")).toBeInTheDocument();
     expect(
       screen.getByText(/2 events reported dropped by SDK queues on the server/),
@@ -677,7 +672,7 @@ describe("NetworkPage persisted capture", () => {
         sessionId: "sess_a",
       });
     });
-    expect(await screen.findByText("/v1/tasks/1?token=[redacted]")).toBeInTheDocument();
+    expect(await screen.findByText("/v1/tasks/1?token=demo-query-token")).toBeInTheDocument();
     expect(screen.queryByText("/v1/target-b")).not.toBeInTheDocument();
   });
 });

@@ -1,13 +1,5 @@
 # Zustand State Inspector and first-party extension lifecycle (Sprint 06)
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 ## Scope and boundaries
 
 Sprint 06 delivers the first complete application-state inspection workflow:
@@ -94,7 +86,7 @@ session identity for authorization.
   unregister closure cannot tear down a later re-registration of the same
   name.
 - `context.publish(event)` accepts typed log/device/state events through the
-  normal bounded queue and redaction path. State payloads are sanitized and
+  normal bounded queue and bounding path. State payloads are bounded and
   bounds-checked before enqueueing; oversized/invalid payloads return `null`
   instead of entering the queue.
 - `onConnect` runs on every welcome (including reconnects) so adapters can
@@ -120,19 +112,16 @@ internals.
 const unregister = client.use(
   createZustandStateExtension({
     name: "playground-zustand-state", // optional, defaults to "zustand-state"
-    redaction: { fields: ["customerEmail"] }, // passed to core's redactor
     stores: [
       {
         storeId: "playground-cart",
         name: "Cart Store",
         store: useCartStore,
-        sensitivePaths: ["checkout.sessionSecret"], // masked before publish
       },
       {
         storeId: "playground-profile",
         name: "Profile Store",
         store: useProfileStore,
-        sensitivePaths: ["apiToken"],
         edits: {
           enabled: true, // must be explicit; default false
           allowedPaths: ["profile.displayName"], // exact path or single-segment '*'
@@ -157,18 +146,14 @@ Behavior:
   with a monotonic revision; each connection/reconnect publishes fresh
   snapshots via `onConnect`. Revisions increment by one for every snapshot or
   update.
-- **Safe capture + redaction:** raw state is converted through the core's
-  bounded serializer (circular references, functions, errors, limits), masked
-  by configured sensitive paths and the core redactor (default sensitive keys
-  plus configured fields/secrets), and bounded by per-store
-  `maxSnapshotBytes` (default 16 KiB, ceiling 24 KiB). Sensitive values never
-  enter the queue.
+- **Safe capture + bounds:** raw state is converted through the core's bounded
+  serializer (circular references, functions, errors, limits) and bounded by
+  per-store `maxSnapshotBytes` (default 16 KiB, ceiling 24 KiB).
 - **Coalescing and diffs:** synchronous/rapid updates are coalesced in a
   microtask into one revision with path-level `set`/`delete` changes (including
   previous values). If a diff exceeds `maxChangesPerUpdate` (default/cap 24),
   serialized change bytes exceed 20 KiB, the snapshot is truncated, or root
   shape changes, the adapter publishes a replacement `state.snapshot` instead.
-  Masked fields that change only in their hidden value produce no diff/event.
 - **Resync:** `state.resync` (all stores or one store) publishes a fresh
   replacement snapshot with the next revision. `state.edit` validates and
   applies allowlisted edits synchronously. State update batches are flushed
@@ -176,9 +161,8 @@ Behavior:
 - **Edits are opt-in and validated:** `edits.enabled` must be true and
   `allowedPaths` non-empty. Only primitive values matching the existing
   runtime type (string/number/boolean/null) are allowed; object/array/function
-  edits are rejected. Sensitive keys/paths are rejected even if listed.
-  `expectedRevision` must match the adapter's current revision. The custom
-  `validate` hook may reject with a message (bounded and redacted).
+  edits are rejected. `expectedRevision` must match the adapter's current
+  revision. The custom `validate` hook may reject with a bounded message.
   `setState(nextState, true)` receives an immutable raw-state update that
   preserves sibling functions and object references; validation/state errors
   never mutate the app store.
@@ -190,9 +174,8 @@ Behavior:
 
 `crates/core` normalizes state events in `handle_batch`: capability check,
 per-session event de-duplication, server receive timestamp, metadata counters
-and storage enqueue. `crates/storage/src/state.rs` performs a second-pass
-redaction (sensitive JSON keys, sensitive path segments, configured literal
-secrets including the pairing credential), truncation and bounded writes.
+and storage enqueue. `crates/storage/src/state.rs` applies storage limits,
+truncation and bounded writes.
 
 SQLite migration 4 adds:
 
@@ -277,7 +260,7 @@ Route `#/state` (`apps/desktop/src/features/state/`):
 before connect through `createPlaygroundStateExtension()`:
 
 - `playground-cart` (Cart Store, read-only): nested checkout/items/total,
-  actions kept as functions, fake `password` (default key redaction) and
+  actions kept as functions, fake `password` (default key bounding) and
   `checkout.sessionSecret` (sensitive path).
 - `playground-profile` (Profile Store, edits enabled only for
   `profile.displayName`): nested profile/preferences/flags, fake `apiToken`
@@ -292,11 +275,11 @@ client; release builds stay inert.
 
 ## Verification and known limitations
 
-- Automated coverage: Rust protocol fixtures, storage state/redaction/
+- Automated coverage: Rust protocol fixtures, storage state/bounding/
   revision-gap/history bounds/reopen/retention tests, core capability/state
   persistence tests, server state edit/resync correlation/timeout tests, SDK
-  extension lifecycle/state sanitization tests, `@reactocrown/zustand` path/
-  diff/redaction/edit validation/coalescing/resync/teardown tests, real
+  extension lifecycle/state bounding tests, `@reactocrown/zustand` path/
+  diff/bounding/edit validation/coalescing/resync/teardown tests, real
   TS SDK↔Rust loopback integration for state snapshots/updates, desktop demo/
   live/historical/edit/resync/error UI tests and full regression suites.
 - Figma frames for the State Inspector are unavailable in this environment;
@@ -311,5 +294,5 @@ client; release builds stay inert.
   deleted paths are represented in captured change history but the tree only
   lists paths present in the current snapshot; edits require a live session
   and are unavailable in history/demo; callbacks/streams not representable as
-  JSON are rendered as bounded markers. Redaction is best-effort defense in
+  JSON are rendered as bounded markers. Bounding is best-effort defense in
   depth, not a guarantee to find every secret.

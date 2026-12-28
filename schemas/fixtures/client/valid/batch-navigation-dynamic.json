@@ -34,7 +34,7 @@
               "active": true,
               "stackIndex": 0,
               "params": {
-                "password": "[redacted]",
+                "password": "synthetic-fixture-value",
                 "filter": {
                   "status": "open"
                 }

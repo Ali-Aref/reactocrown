@@ -12,7 +12,7 @@ playground or work on the project.
 - [Desktop architecture](architecture/desktop-shell.md) — desktop shell,
   embedded server manager, IPC/channel bridge and security boundaries.
 - [Protocol v1 and connection security](architecture/protocol.md) — wire
-  contract, pairing, bounds, loss semantics, redaction and SDK surface.
+  contract, pairing, bounds, loss semantics and SDK surface.
 - [Log storage and Logs inspector](architecture/log-storage.md) — SQLite
   worker, schema, bounds, cursors, retention, export, console hook and Logs UI.
 - [Network capture and Network Requests inspector](architecture/network-capture.md) —
@@ -30,11 +30,11 @@ playground or work on the project.
   5, Tauri commands, Storage UI and playground storage lab.
 - [TanStack Query inspector](architecture/query-inspector.md) —
   `@reactocrown/react-query`, bounded query/mutation metadata, lazy bounded
-  details and redaction, allowlisted refetch/invalidate/reset/remove actions,
+  details, allowlisted refetch/invalidate/reset/remove actions,
   SQLite migration 6, Tauri commands and the Queries UI/playground lab.
 - [Navigation inspector](architecture/navigation-inspector.md) —
   `@reactocrown/navigation`, explicit Expo Router hook bridge and React
-  Navigation ref integration, bounded nested route hierarchy/redacted params,
+  Navigation ref integration, bounded nested route hierarchy/params,
   navigation-only observed history, SQLite migration 7, Tauri commands and the
   Navigation UI/playground routes/fixture.
 - [Custom Commands inspector](architecture/commands-inspector.md) —
@@ -47,9 +47,9 @@ playground or work on the project.
   `reactocrown.session.v1` bounded export/import with Rust-only scoped dialogs,
   FTS5 indexed Logs/Network search and feature-separated command palette results.
 - [Settings, privacy and secure connections](architecture/settings-and-privacy.md) —
-  schema v2 preferences, runtime application to storage/SDK/server, capture
-  policy control message, redaction/exclusion rules, revocation, pairing TTL,
-  local data deletion and Settings UI.
+  preferences schema, runtime application to storage/SDK/server, capture
+  policy control message, exclusion rules, revocation, pairing TTL, local data
+  deletion and Settings UI.
 - [Dependency licenses](licenses.md) — Sprint 12/13 runtime license audit.
 - [SDK integration guide](sdk/integration.md) — independent Expo app setup with
   local tarballs, extensions, limits, privacy and troubleshooting.
@@ -69,8 +69,6 @@ playground or work on the project.
   sprint roadmap and quality gates.
 - [Figma design brief](plans/figma-design.md) — approved HUD Minimalism visual
   direction and design requirements.
-- [Show sensitive values plan](plans/show-sensitive-values.md) — proposed
-  post-MVP default-reveal feature and Settings toggle.
 
 ## Sprint reports
 
@@ -105,10 +103,8 @@ playground or work on the project.
 - [Sprint 13](sprints/sprint-13.md) — QA/regression coverage, release benchmarks,
   SDK package/tarball smoke build, release/CI documentation and platform audit
   (native Linux package/device run blocked in this environment).
-- [Sprint 14](sprints/sprint-14.md) — default-on Show sensitive values
-  preference, Settings toggle, capture-policy reveal field, SDK/extension live
-  redaction mode, Rust engine/storage reveal mode, IPC read-boundary masking and
-  docs/tests.
+- [Sprint 14](sprints/sprint-14.md) — raw sensitive-value capture preference,
+  Settings toggle, capture-policy field and SDK/engine propagation tests.
 - [Sprint 15](sprints/sprint-15.md) — request/response body capture enabled by
   default within bounded limits, playground toggle default and desktop copy.
 - [Sprint 16](sprints/sprint-16.md) — full network capture without truncation:

@@ -21,7 +21,7 @@
           "requestBody": {
             "value": {
               "title": "Synthetic task",
-              "password": "[redacted]"
+              "password": "synthetic-fixture-value"
             },
             "bytes": 48
           },
@@ -38,7 +38,9 @@
           "durationMs": 120,
           "responseBodyOmitted": "too_large",
           "responseSizeBytes": 819200,
-          "timing": { "waitingMs": 120 }
+          "timing": {
+            "waitingMs": 120
+          }
         }
       }
     ]

@@ -170,15 +170,13 @@ function makeRows(): StorageKeyRow[] {
       type: "string",
       sizeBytes: 23,
       preview: "Editable synthetic note",
-      masked: false,
       truncated: false,
     },
     {
       key: "playground.apiToken",
       type: "string",
       sizeBytes: 30,
-      preview: "[redacted]",
-      masked: true,
+      preview: "playground-token-synthetic",
       truncated: false,
     },
     {
@@ -186,7 +184,6 @@ function makeRows(): StorageKeyRow[] {
       type: "string",
       sizeBytes: 41_000,
       preview: "Synthetic large value…",
-      masked: false,
       truncated: true,
     },
     {
@@ -194,7 +191,6 @@ function makeRows(): StorageKeyRow[] {
       type: "unsupported",
       sizeBytes: 0,
       preview: "[Unsupported storage value]",
-      masked: false,
       truncated: false,
       unsupportedReason: "unsupported_type",
     },
@@ -223,7 +219,6 @@ function makeDetail(overrides: Partial<StorageKeyDetail> = {}): StorageKeyDetail
     type: "string",
     sizeBytes: 23,
     preview: "Editable synthetic note",
-    masked: false,
     truncated: false,
     value: "Editable synthetic note",
     updatedAtMs: 1_766_500_050_000,
@@ -298,7 +293,7 @@ beforeEach(() => {
 });
 
 describe("StoragePage", () => {
-  it("renders the labeled fictional demo fixture read-only with masked, truncated and unsupported states", async () => {
+  it("renders the labeled fictional demo fixture read-only with raw, truncated and unsupported states", async () => {
     mocks.desktop = false;
     const user = userEvent.setup();
     renderStoragePage();
@@ -314,17 +309,14 @@ describe("StoragePage", () => {
 
     const table = await screen.findByTestId("storage-table");
     expect(within(table).getByText("checkout.apiToken")).toBeInTheDocument();
-    expect(within(table).getByText("masked")).toBeInTheDocument();
+    expect(within(table).getByText("demo-token-1a2b3c4d5e6")).toBeInTheDocument();
     expect(within(table).getByText("truncated")).toBeInTheDocument();
     expect(within(table).getAllByText("unsupported").length).toBeGreaterThan(0);
-    expect(within(table).queryByText(/synthetic-secret/)).not.toBeInTheDocument();
 
     await user.click(
       within(table).getByRole("button", { name: "Inspect storage key checkout.apiToken" }),
     );
-    expect(
-      await screen.findByText(/Sensitive value masked by storage configuration/),
-    ).toBeInTheDocument();
+    expect((await screen.findAllByText("demo-token-1a2b3c4d5e6")).length).toBeGreaterThan(0);
     expect(screen.getByText(/Demo fixture is fictional and read-only/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit value" })).not.toBeInTheDocument();
 
@@ -622,7 +614,7 @@ describe("StoragePage", () => {
     });
   });
 
-  it("keeps mutations disabled by default, masks sensitive values and surfaces rejected edits", async () => {
+  it("keeps mutations disabled by default and shows raw values", async () => {
     seedLiveDesktop();
     mocks.fetchLiveStorageValue.mockImplementation(
       (_sessionId: string, _providerId: string, key: string) =>
@@ -630,9 +622,8 @@ describe("StoragePage", () => {
           key === "playground.apiToken"
             ? makeDetail({
                 key,
-                masked: true,
-                preview: "[redacted]",
-                value: "[redacted]",
+                preview: "playground-token-synthetic",
+                value: "playground-token-synthetic",
                 sizeBytes: 30,
               })
             : makeDetail({ key }),
@@ -648,9 +639,7 @@ describe("StoragePage", () => {
     await user.click(
       await screen.findByRole("button", { name: "Inspect storage key playground.apiToken" }),
     );
-    expect(
-      await screen.findByText(/Sensitive value masked by storage configuration/),
-    ).toBeInTheDocument();
+    expect((await screen.findAllByText("playground-token-synthetic")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "Edit value" })).not.toBeInTheDocument();
     expect(
       screen.getByText(/Read-only. The connected adapter has not enabled storage mutations./),
@@ -701,7 +690,7 @@ describe("StoragePage", () => {
     expect(within(dialog).getByRole("button", { name: "Add key" })).toBeEnabled();
   });
 
-  it("exports sanitized storage sessions from the header action", async () => {
+  it("exports storage sessions from the header action", async () => {
     seedLiveDesktop();
     const user = userEvent.setup();
     renderStoragePage();

@@ -114,7 +114,7 @@
               "stackIndex": 1,
               "params": {
                 "id": "42",
-                "token": "[redacted]",
+                "token": "synthetic-fixture-value",
                 "tab": "details"
               },
               "paramsTruncated": false

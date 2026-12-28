@@ -121,10 +121,6 @@ pub struct AppPreferences {
     pub max_import_mb: usize,
     pub sdk_max_queue_events: usize,
     pub allow_network_body_capture: bool,
-    pub reveal_sensitive_values: bool,
-    pub redaction_fields: Vec<String>,
-    pub redaction_headers: Vec<String>,
-    pub redaction_query_params: Vec<String>,
     pub excluded_endpoints: Vec<String>,
     pub shortcuts_enabled: bool,
     pub shortcut_palette: String,
@@ -163,10 +159,6 @@ impl Default for AppPreferences {
             max_import_mb: DEFAULT_MAX_IMPORT_MB,
             sdk_max_queue_events: DEFAULT_SDK_MAX_QUEUE_EVENTS,
             allow_network_body_capture: true,
-            reveal_sensitive_values: true,
-            redaction_fields: Vec::new(),
-            redaction_headers: Vec::new(),
-            redaction_query_params: Vec::new(),
             excluded_endpoints: Vec::new(),
             shortcuts_enabled: true,
             shortcut_palette: "k".to_string(),
@@ -241,9 +233,6 @@ impl AppPreferences {
                         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | ':' | '-'))
             })
             .map(str::to_string);
-        self.redaction_fields = normalize_rule_list(self.redaction_fields, 64);
-        self.redaction_headers = normalize_rule_list(self.redaction_headers, 64);
-        self.redaction_query_params = normalize_rule_list(self.redaction_query_params, 64);
         self.excluded_endpoints = normalize_rule_list(self.excluded_endpoints, 256);
         self.shortcut_palette = normalize_shortcut(self.shortcut_palette, &["k", "p"], "k");
         self.shortcut_sidebar = normalize_shortcut(self.shortcut_sidebar, &["b", "s"], "b");
@@ -430,7 +419,6 @@ mod tests {
         assert_eq!(preferences.max_payload_kb, 32);
         assert!(preferences.shortcuts_enabled);
         assert_eq!(preferences.shortcut_palette, "k");
-        assert!(preferences.reveal_sensitive_values);
     }
 
     #[test]
@@ -458,7 +446,6 @@ mod tests {
             pairing_ttl_minutes: 60,
             max_payload_kb: 12,
             allow_network_body_capture: false,
-            redaction_fields: vec!["customerEmail".to_string()],
             excluded_endpoints: vec!["/v1/health".to_string()],
             shortcut_palette: "p".to_string(),
             ..AppPreferences::default()
@@ -491,21 +478,25 @@ mod tests {
         assert_eq!(parsed.port, 9150);
         assert!(parsed.auto_start_server);
         assert_eq!(parsed.max_sessions, DEFAULT_MAX_SESSIONS);
-        assert!(parsed.reveal_sensitive_values);
         assert_eq!(parsed.pairing_ttl_minutes, 480);
     }
 
     #[test]
-    fn migrates_v2_preferences_to_reveal_and_preserves_explicit_false() {
+    fn migrates_v2_preferences_and_ignores_legacy_fields() {
         let defaulted = parse_preferences(r#"{"schemaVersion": 2, "theme": "light"}"#)
             .expect("migrate v2 preferences");
         assert_eq!(defaulted.schema_version, 4);
         assert_eq!(defaulted.theme, ThemePreference::Light);
-        assert!(defaulted.reveal_sensitive_values);
 
-        let explicit = parse_preferences(r#"{"schemaVersion": 4, "revealSensitiveValues": false}"#)
-            .expect("explicit false");
-        assert!(!explicit.reveal_sensitive_values);
+        let legacy = parse_preferences(
+            r#"{
+              "schemaVersion": 4,
+              "legacySetting": true
+            }"#,
+        )
+        .expect("ignore legacy fields");
+        assert_eq!(legacy.schema_version, 4);
+        assert!(legacy.excluded_endpoints.is_empty());
     }
 
     #[test]
@@ -520,8 +511,6 @@ mod tests {
               "maxMessageChars": 10,
               "maxPayloadKb": 999,
               "sdkMaxQueueEvents": 999999,
-              "redactionFields": [" customerEmail ", "customerEmail", "", "bad\nfield"],
-              "redactionHeaders": ["Authorization"],
               "excludedEndpoints": ["/v1/health", "/v1/health"],
               "shortcutPalette": "p",
               "shortcutSidebar": "z",
@@ -536,7 +525,6 @@ mod tests {
         assert_eq!(parsed.max_message_chars, 256);
         assert_eq!(parsed.max_payload_kb, 64);
         assert_eq!(parsed.sdk_max_queue_events, 20_000);
-        assert_eq!(parsed.redaction_fields, vec!["customerEmail".to_string()]);
         assert_eq!(parsed.shortcut_palette, "p");
         assert_eq!(parsed.shortcut_sidebar, "b");
         assert_eq!(parsed.excluded_endpoints, vec!["/v1/health".to_string()]);

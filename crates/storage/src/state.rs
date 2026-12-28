@@ -1,16 +1,15 @@
 //! Captured Zustand-style state stores: current snapshot, controlled change
 //! history and revision-gap detection.
 //!
-//! The SDK redacts and bounds state before transmission; this module applies a
-//! second-pass redaction, enforces storage limits and keeps only the current
-//! snapshot plus a bounded recent change history per store.
+//! The SDK bounds state before transmission; this module enforces storage
+//! limits and keeps only the current snapshot plus a bounded recent change
+//! history per store.
 
 use reactocrown_protocol::{StateChangeKind, MAX_STATE_ALLOWED_PATHS, MAX_STATE_PATH_CHARS};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
-use crate::redaction::{is_sensitive_key, redact_json_value, redact_text_for_mode, REDACTED};
 use crate::{truncate_chars, StorageConfig, StorageError};
 
 pub const MAX_STATE_SNAPSHOT_BYTES: usize = 48 * 1024;
@@ -119,40 +118,28 @@ pub struct StateStoreDetail {
     pub changes: Vec<StateChangeRecord>,
 }
 
-fn redact_state_strings(value: &mut JsonValue, secrets: &[&str], reveal_sensitive_values: bool) {
+fn bound_state_strings(value: &mut JsonValue) {
     match value {
         JsonValue::String(text) => {
-            let cleaned = redact_text_for_mode(text, secrets, &[], reveal_sensitive_values);
-            let (bounded, _) = truncate_chars(&cleaned, MAX_STATE_STRING_CHARS);
+            let (bounded, _) = truncate_chars(text, MAX_STATE_STRING_CHARS);
             *text = bounded;
         }
         JsonValue::Array(items) => {
             for item in items {
-                redact_state_strings(item, secrets, reveal_sensitive_values);
+                bound_state_strings(item);
             }
         }
         JsonValue::Object(map) => {
             for item in map.values_mut() {
-                redact_state_strings(item, secrets, reveal_sensitive_values);
+                bound_state_strings(item);
             }
         }
         _ => {}
     }
 }
 
-fn sanitize_state_value(
-    value: &mut JsonValue,
-    secrets: &[&str],
-    max_bytes: usize,
-    reveal_sensitive_values: bool,
-) -> bool {
-    if !reveal_sensitive_values {
-        redact_json_value(value);
-    }
-    if reveal_sensitive_values {
-        crate::redaction::redact_json_value_literals(value, secrets);
-    }
-    redact_state_strings(value, secrets, reveal_sensitive_values);
+fn sanitize_state_value(value: &mut JsonValue, max_bytes: usize) -> bool {
+    bound_state_strings(value);
     let size = serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX);
@@ -166,91 +153,55 @@ fn sanitize_state_value(
     }
 }
 
-fn sanitize_state_path(path: &str, secrets: &[&str], reveal_sensitive_values: bool) -> String {
-    let cleaned = redact_text_for_mode(path, secrets, &[], reveal_sensitive_values);
-    let (bounded, _) = truncate_chars(&cleaned, MAX_STATE_PATH_CHARS);
-    bounded
+fn sanitize_state_path(path: &str) -> String {
+    truncate_chars(path, MAX_STATE_PATH_CHARS).0
 }
 
 pub fn sanitize_captured_state_snapshot(
     snapshot: &mut CapturedStateSnapshot,
     config: &StorageConfig,
-    secrets: &[&str],
 ) {
-    let reveal = config.reveal_sensitive_values;
-    let (name, _) = truncate_chars(
-        &redact_text_for_mode(&snapshot.name, secrets, &[], reveal),
-        MAX_STATE_NAME_CHARS,
-    );
+    let (name, _) = truncate_chars(&snapshot.name, MAX_STATE_NAME_CHARS);
     snapshot.name = if name.is_empty() {
         "State store".to_string()
     } else {
         name
     };
-    if sanitize_state_value(
-        &mut snapshot.snapshot,
-        secrets,
-        config.max_state_snapshot_bytes,
-        reveal,
-    ) {
+    if sanitize_state_value(&mut snapshot.snapshot, config.max_state_snapshot_bytes) {
         snapshot.truncated = true;
     }
     snapshot.allowed_paths = snapshot
         .allowed_paths
         .iter()
         .take(MAX_STATE_ALLOWED_PATHS)
-        .map(|path| sanitize_state_path(path, secrets, reveal))
+        .map(|path| sanitize_state_path(path))
         .filter(|path| !path.is_empty())
         .collect();
 }
 
-pub fn sanitize_captured_state_update(
-    update: &mut CapturedStateUpdate,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
-    let reveal = config.reveal_sensitive_values;
+pub fn sanitize_captured_state_update(update: &mut CapturedStateUpdate, config: &StorageConfig) {
     update.changes.truncate(50);
     for change in &mut update.changes {
-        change.path = sanitize_state_path(&change.path, secrets, reveal);
-        let sensitive_path = !reveal
-            && parse_state_path(&change.path)
-                .map(|segments| segments.iter().any(|segment| is_sensitive_key(segment)))
-                .unwrap_or(false);
-        if sensitive_path {
-            if change.previous.is_some() {
-                change.previous = Some(JsonValue::String(REDACTED.to_string()));
-            }
-            if change.value.is_some() {
-                change.value = Some(JsonValue::String(REDACTED.to_string()));
-            }
-            continue;
-        }
+        change.path = sanitize_state_path(&change.path);
         if let Some(previous) = &mut change.previous {
-            if sanitize_state_value(previous, secrets, config.max_state_value_bytes, reveal) {
+            if sanitize_state_value(previous, config.max_state_value_bytes) {
                 change.previous = Some(JsonValue::String("[State value truncated]".to_string()));
             }
         }
         if let Some(value) = &mut change.value {
-            if sanitize_state_value(value, secrets, config.max_state_value_bytes, reveal) {
+            if sanitize_state_value(value, config.max_state_value_bytes) {
                 *value = JsonValue::String("[State value truncated]".to_string());
             }
         }
     }
 }
 
-pub fn sanitize_captured_state_event(
-    event: &mut CapturedStateEvent,
-    config: &StorageConfig,
-    secrets: &[&str],
-) {
+pub fn sanitize_captured_state_event(event: &mut CapturedStateEvent, config: &StorageConfig) {
     match event {
         CapturedStateEvent::Snapshot(snapshot) => {
-            sanitize_captured_state_snapshot(snapshot, config, secrets)
+            sanitize_captured_state_snapshot(snapshot, config)
         }
-        CapturedStateEvent::Update(update) => {
-            sanitize_captured_state_update(update, config, secrets)
-        }
+        CapturedStateEvent::Update(update) => sanitize_captured_state_update(update, config),
     }
 }
 
@@ -754,13 +705,12 @@ pub(crate) fn get_state_store_detail(
 }
 
 /// Imports one archived state store snapshot and its recent changes into a
-/// freshly created session, re-applying redaction and bounds.
+/// freshly created session, re-applying bounds.
 pub(crate) fn import_state_store_detail(
     connection: &mut Connection,
     config: &StorageConfig,
     session_id: &str,
     detail: &StateStoreDetail,
-    secrets: &[&str],
 ) -> Result<bool, StorageError> {
     let store = &detail.store;
     let mut snapshot = CapturedStateEvent::Snapshot(CapturedStateSnapshot {
@@ -776,7 +726,7 @@ pub(crate) fn import_state_store_detail(
         editable: store.editable,
         allowed_paths: store.allowed_paths.clone(),
     });
-    sanitize_captured_state_event(&mut snapshot, config, secrets);
+    sanitize_captured_state_event(&mut snapshot, config);
     let applied = apply_state_events(connection, config, vec![snapshot])
         .map_err(|_| StorageError::WriteFailed)?;
     if applied == 0 {
@@ -805,7 +755,7 @@ pub(crate) fn import_state_store_detail(
                 value: change.current.clone(),
             }],
         };
-        sanitize_captured_state_update(&mut update, config, secrets);
+        sanitize_captured_state_update(&mut update, config);
         let Some(sanitized) = update.changes.first() else {
             continue;
         };

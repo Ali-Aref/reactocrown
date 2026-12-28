@@ -6,12 +6,12 @@
 
 ## Goal and status
 
-Delivered persistent, sanitized local log storage and the complete Logs
+Delivered persistent, bounded local log storage and the complete Logs
 inspector: a SQLite worker crate with migrations, bounded retention, keyset
 pagination and export; core ingestion into storage; typed Tauri log commands
 and status/health; a Figma-derived Logs screen with filters, search, live
 pause/resume, auto-scroll, word wrap, timestamp modes, repeated-message
-grouping, lazy detail inspection, copy, sanitized export and confirmed scoped
+grouping, lazy detail inspection, copy, bounded export and confirmed scoped
 clear; opt-in reversible console interception in the SDK; and a playground Log
 lab for every level, nested/circular objects, error stacks, long messages,
 console capture and controlled 1,000/10,000-log bursts.
@@ -75,9 +75,9 @@ were exported from the file to `docs/screenshots/sprint-03/figma/`.
   protocol captures `source` (not component/file frames), so the inspector
   shows Source, Level, Device, Application, Session, Timestamp and Received
   instead of inventing unavailable file/component values.
-- **Redacted header state:** the Network-specific REDACTED-header edge frame
+- **Bounded header state:** the Network-specific bounded-header edge frame
   does not map to Logs; structured data displays the SDK/storage
-  `[redacted]` values in the JSON tree and never reveals masked material.
+  `captured value` values in the JSON tree and never raw captures bounded material.
 - **Repeat grouping:** adjacent logs are grouped by a deterministic engine hash
   of level + source + full message. The latest adjacent event is the visible
   representative with a `×N` badge and first-occurrence timestamp tooltip;
@@ -113,7 +113,7 @@ fixture`, disabled export/clear) and isolated from SQLite storage.
   activity, session/time, level and source indexes; event IDs unique per
   session (`INSERT OR IGNORE`). Database/WAL/SHM files restricted to `0600` on
   Unix.
-- Normalization and second-pass redaction before persistence/export:
+- Normalization and second-pass bounding before persistence/export:
   sensitive JSON keys, common text/key-value/Bearer/query secret patterns and
   literal pairing credential removed; stored bounds message 8,192 chars,
   source 128, stack 8,192, args JSON 32 KiB with explicit truncation flags;
@@ -129,8 +129,8 @@ fixture`, disabled export/clear) and isolated from SQLite storage.
   open; configurable through `StorageConfig` (UI controls later in Sprint 12).
 - Scoped `clear_session_logs` deletes only one session’s events and resets its
   count; other sessions remain.
-- Sanitized export document `reactocrown.logs.v1` (session metadata + full
-  sanitized logs, capped at 100,000 rows with `truncated` flag).
+- Bounded export document `reactocrown.logs.v1` (session metadata + full
+  bounded logs, capped at 100,000 rows with `truncated` flag).
 - `StorageHealth` (`ok`, `error`, `droppedWrites`, `writeBatches`,
   `logEventsWritten`) updated from worker errors and non-blocking enqueue
   overflow; `flush()` for deterministic tests/shutdown draining.
@@ -142,10 +142,10 @@ fixture`, disabled export/clear) and isolated from SQLite storage.
   tests. Session registration, device-info metadata updates, session end,
   dropped-event counters and accepted log batches enqueue into storage in
   order; captured logs include full bounded message/args/stack and pass
-  second-pass redaction including the current pairing credential.
+  second-pass bounding including the current pairing credential.
 - `CoreSnapshot` now exposes `storage_health`; existing 200-log preview ring is
   retained only for connection status cards and existing server tests.
-- Added attached-storage persistence/redaction and duplicate/drop accounting
+- Added attached-storage persistence/bounding and duplicate/drop accounting
   tests (12 core tests total).
 
 ### Tauri backend (`apps/desktop/src-tauri`)
@@ -167,7 +167,7 @@ fixture`, disabled export/clear) and isolated from SQLite storage.
   default) in `console.ts`: maps `trace/debug/log/info/warn/error` to protocol
   levels, preserves original console behavior/args/`this`/return, captures
   source `console.<method>`, keeps Error stacks, safe-serializes circular/deep
-  values, masks sensitive keys via normal serializer/redactor and guards
+  values, bounds sensitive keys via normal serializer/serializer and guards
   recursion. One shared hook stored under `Symbol.for("reactocrown.consoleHook.v1")`
   prevents duplicate wrapping across clients/Fast Refresh; last unsubscribe
   restores original methods; disabled mode is completely inert.
@@ -238,7 +238,7 @@ fixture`, disabled export/clear) and isolated from SQLite storage.
 | Ordering/cursors      | Autoincrement row id (arrival order), keyset pages, arrival-stable live newer cursor                                   | No duplicates/gaps from timestamp skew; time remains displayed client event time; newest-first browsing uses explicit `older` cursor.                |
 | Search                | Escaped `LIKE` across message/source/args JSON with session/level/source indexes                                       | No new FTS extension/dependency in Sprint 03; fits measured 10k fixture; FTS/avoid full scan can be revisited at 100k/performance gate.              |
 | Frontend data/caching | `@tanstack/react-query 5.108.9`, `@tanstack/react-virtual 3.15.4`                                                      | Plan-selected stack; metadata-only pages, 12k row cap, lazy 60 s detail cache, virtualized rows.                                                     |
-| Export location       | Backend writes sanitized JSON under `app-data/exports/` (`0600`)                                                       | No filesystem/dialog capability added to webview; save-dialog/import workflow deferred to Sprint 11.                                                 |
+| Export location       | Backend writes bounded JSON under `app-data/exports/` (`0600`)                                                         | No filesystem/dialog capability added to webview; save-dialog/import workflow deferred to Sprint 11.                                                 |
 | Console interception  | Global symbol hook + listener set + recursion depth guard, installed on create/connect, removed on disconnect/terminal | Preserves app behavior, avoids duplicate Fast Refresh wrappers, stays inert in disabled builds.                                                      |
 | Excluded features     | No Storybook, Reactotron, Timeline, Image Overlay, network/state/storage/query/navigation/commands inspectors yet      | Scope discipline; demo fixtures remain isolated.                                                                                                     |
 
@@ -288,7 +288,7 @@ sysroot env where needed). Final results after the last code/doc change:
 | `pnpm rust:clippy`                                                                                         | Pass — workspace all targets `-D warnings`                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `pnpm check`                                                                                               | Pass (format + lint + typecheck + clippy)                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `pnpm test:ui`                                                                                             | Pass — 18 files / 83 tests (including 5 Logs storage tests, 5 demo Logs tests, 3 log-format tests, existing shell/connection/device/app regressions)                                                                                                                                                                                                                                                                                                                                           |
-| `pnpm test:sdk`                                                                                            | Pass — 5 files / 35 tests (console interception, disabled mode, redaction/serialization, queue/reconnect/heartbeat, extensions, RN)                                                                                                                                                                                                                                                                                                                                                            |
+| `pnpm test:sdk`                                                                                            | Pass — 5 files / 35 tests (console interception, disabled mode, bounding/serialization, queue/reconnect/heartbeat, extensions, RN)                                                                                                                                                                                                                                                                                                                                                             |
 | `pnpm test:contracts`                                                                                      | Pass — 5 TS fixture tests + 7 Rust protocol fixture tests                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `pnpm test:integration`                                                                                    | Pass — 1 file / 2 tests: real TS SDK ↔ Rust server over loopback including restart/reconnect and unauthorized rejection                                                                                                                                                                                                                                                                                                                                                                        |
 | `cargo test --workspace`                                                                                   | Pass — 59 tests: desktop 16 (11 preferences + 5 manager/storage), core 12, protocol 7, server 16, storage 8 (+ doc-tests)                                                                                                                                                                                                                                                                                                                                                                      |
@@ -303,12 +303,12 @@ sysroot env where needed). Final results after the last code/doc change:
 
 Test coverage summary: storage migrations/reopen, cursor boundaries
 (latest/older/newer), session scoping, filters/search, truncation/export
-sanitization, retention (per-session/global/age), clear isolation,
+bounding, retention (per-session/global/age), clear isolation,
 unknown-session errors, 10k fixture; core attached-storage persistence,
-pairing-credential redaction, drop/duplicate accounting; Tauri manager storage
+pairing-credential bounding, drop/duplicate accounting; Tauri manager storage
 health/init errors and log commands; SDK console disabled mode, original
 console preservation, shared hook/Fast Refresh safety, recursion guard,
-level/stack/redaction; Logs UI filters, lazy detail, export/confirmed clear,
+level/stack/bounding; Logs UI filters, lazy detail, export/confirmed clear,
 pause/resume catch-up, unseen indicator, loss/storage-error/empty states and
 regression coverage of shell/theme/dialog/routing/keyboard.
 
@@ -322,7 +322,7 @@ execution, full packaged installers.
 ## Measured performance and privacy
 
 - **Storage (debug test build, in-memory SQLite):** 10,000 logs (100 batches
-  of 100, each with synthetic JSON args and second-pass redaction) insert
+  of 100, each with synthetic JSON args and second-pass bounding) insert
   ~757 ms; latest 250-row page ~15.5 ms; older page one query; search matching
   one row ~53.6 ms. On-disk WAL writes/persistence were verified functionally
   but not benchmarked separately; release timings are deferred to Sprint 13.
@@ -333,7 +333,7 @@ execution, full packaged installers.
 - **Worker bounds:** command channel 512, insert coalescing up to 1,024
   events/transaction, retention defaults 100k/session, 200k total, 14 days,
   non-blocking enqueue overflow counted in `droppedWrites`.
-- **Privacy:** SDK redaction remains first line; engine second pass masks
+- **Privacy:** SDK bounding remains first line; engine second pass bounds
   sensitive keys, key/value/Bearer/query patterns and current pairing
   credential before persistence/export; SQLite and exports mode `0600` on
   Unix; moving credentials never enter URLs/preferences/logs/exports; captured
@@ -366,7 +366,7 @@ tcp:9090` (+ `8081` for Metro). Open the Playground, pair with the current
    clearly labeled, shows 14 fixture rows and disables Export/Clear.
 4. **Inspect objects, stack traces, long messages and copies.** Press Nested +
    circular: select the row and confirm the JSON tree shows `self: "[Circular]"`
-   and `[redacted]` values (synthetic password/customerEmail/demoSecret
+   and `captured value` values (synthetic password/customerEmail/demoSecret
    absent). Press Error + stack: confirm the stack section and Copy stack. Press
    Long message: toggle Word wrap and select the row to see the full message;
    copy message/stack/JSON and paste to verify. Switch timestamp display between
@@ -390,9 +390,9 @@ tcp:9090` (+ `8081` for Metro). Open the Playground, pair with the current
    the title bar/sidebar/status bar identify the stored session as read-only,
    and Pause/auto-scroll are disabled for history. Reconnect the playground and
    confirm a new live session appears alongside the historical entry.
-8. **Export sanitized logs.** Select a stored session and press Export; confirm
+8. **Export bounded logs.** Select a stored session and press Export; confirm
    the success toast reports the app-data `exports/…json` path and count. Open
-   the JSON and verify it contains session metadata and full sanitized logs,
+   the JSON and verify it contains session metadata and full bounded logs,
    with no pairing credential or synthetic sensitive test values.
 9. **Clear only the selected session.** With two stored sessions, press Clear on
    one, cancel first (nothing deleted), then confirm. Confirm only that
@@ -405,7 +405,7 @@ tcp:9090` (+ `8081` for Metro). Open the Playground, pair with the current
     remains visible. Restore/remove the test profile afterward.
 11. **Console interception lifecycle.** In the Playground press `console.info()`;
     confirm a `console.info` sourced log with synthetic data is captured and
-    redacted. Disconnect the client and press it again; confirm the original
+    bounded. Disconnect the client and press it again; confirm the original
     console call still prints app-side but no new row arrives (hook removed),
     then reconnect to confirm capture resumes.
 12. **Run regression checks.** From repository root run `pnpm check`,

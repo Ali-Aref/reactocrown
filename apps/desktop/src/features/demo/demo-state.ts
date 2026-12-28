@@ -7,7 +7,7 @@ import type {
 
 const DEMO_UPDATED_AT = Date.parse("2026-12-24T12:00:00.000Z");
 
-const NON_SENSITIVE_SNAPSHOTS: JsonValue[] = [
+const DEMO_SNAPSHOTS: JsonValue[] = [
   {
     checkout: {
       step: "payment",
@@ -22,8 +22,8 @@ const NON_SENSITIVE_SNAPSHOTS: JsonValue[] = [
       subtotal: 29.25,
       coupon: null,
     },
-    password: "[redacted]",
-    sessionToken: "[redacted]",
+    password: "demo-password-2026",
+    sessionToken: "demo-session-token-9f3a",
   },
   {
     profile: {
@@ -33,7 +33,7 @@ const NON_SENSITIVE_SNAPSHOTS: JsonValue[] = [
       recentProjects: ["demo-workspace", "fictional-shop"],
     },
     featureFlags: { newInspector: true, syntheticCheckout: true },
-    apiSecret: "[redacted]",
+    apiSecret: "demo-api-secret-77c1",
   },
 ];
 
@@ -106,12 +106,12 @@ export const DEMO_STATE_STORES: readonly StateStoreDetail[] = [
     editable: false,
     allowedPaths: [],
     updateCount: 4,
-    snapshotBytes: snapshotBytes(NON_SENSITIVE_SNAPSHOTS[0]!),
+    snapshotBytes: snapshotBytes(DEMO_SNAPSHOTS[0]!),
     snapshotTruncated: false,
     resyncRequired: false,
     updatedAtMs: DEMO_UPDATED_AT,
     changeCount: DEMO_CHANGES[0]!.length,
-    snapshot: NON_SENSITIVE_SNAPSHOTS[0]!,
+    snapshot: DEMO_SNAPSHOTS[0]!,
     changes: DEMO_CHANGES[0]!,
   },
   {
@@ -122,12 +122,12 @@ export const DEMO_STATE_STORES: readonly StateStoreDetail[] = [
     editable: false,
     allowedPaths: [],
     updateCount: 5,
-    snapshotBytes: snapshotBytes(NON_SENSITIVE_SNAPSHOTS[1]!),
+    snapshotBytes: snapshotBytes(DEMO_SNAPSHOTS[1]!),
     snapshotTruncated: false,
     resyncRequired: false,
     updatedAtMs: DEMO_UPDATED_AT - 700,
     changeCount: DEMO_CHANGES[1]!.length,
-    snapshot: NON_SENSITIVE_SNAPSHOTS[1]!,
+    snapshot: DEMO_SNAPSHOTS[1]!,
     changes: DEMO_CHANGES[1]!,
   },
 ];

@@ -12,7 +12,6 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::redaction::redact_text;
 use crate::{
     escape_like, now_ms, parse_level, truncate_chars, LogSessionSummary, StorageConfig,
     StorageError, SESSION_SELECT,
@@ -814,8 +813,8 @@ pub(crate) fn search_session_data(
     })
 }
 
-pub(crate) fn clean_import_text(value: &str, max_chars: usize, secrets: &[&str]) -> String {
-    let cleaned: String = redact_text(value, secrets)
+pub(crate) fn clean_import_text(value: &str, max_chars: usize) -> String {
+    let cleaned: String = value
         .chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect();

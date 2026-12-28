@@ -29,14 +29,10 @@ export default function TasksIndexScreen() {
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Synthetic route parameters</Text>
         <Text style={styles.mono}>id: demo-42 / demo-99</Text>
-        <Text style={styles.mono}>token: synthetic-navigation-token (redacted on capture)</Text>
-        <Text style={styles.mono}>password: synthetic-navigation-password (redacted)</Text>
-        <Text style={styles.mono}>
-          customerEmail: synthetic@example.invalid (configured redaction)
-        </Text>
-        <Text style={styles.mono}>
-          note: synthetic-navigation-secret (literal secret redaction)
-        </Text>
+        <Text style={styles.mono}>token: synthetic-navigation-token (captured)</Text>
+        <Text style={styles.mono}>password: synthetic-navigation-password (captured)</Text>
+        <Text style={styles.mono}>customerEmail: synthetic@example.invalid (captured)</Text>
+        <Text style={styles.mono}>note: synthetic-navigation-secret (captured)</Text>
         <Text style={styles.mono}>filter: open (visible in params)</Text>
       </View>
       <Pressable

@@ -106,7 +106,7 @@ pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
   backend into `app-data/exports/` with mode `0600`; session archives are
   written atomically with mode `0600` to the `.json` path chosen in a native
   dialog initiated in Rust. Imported archives are validated/bounded,
-  re-redacted and always become read-only historical sessions.
+  sanitized for bounds and always become read-only historical sessions.
 - The embedded server binds `127.0.0.1` only and requires the per-run pairing
   credential in the handshake. The credential is held in memory only (never
   persisted, logged, put in URLs or exported), expires after 8 hours by default
@@ -115,11 +115,9 @@ pkg-config stubs, while UI/IPC behavior is covered by Vitest and storage tests.
   sessions; they cannot be exported or cleared. Captured logs, network
   metadata/details, storage provider metadata/listed previews/lazily fetched
   values and TanStack Query metadata/lazy details are bounded in the SDK and
-  again before SQLite persistence; they are redacted in the SDK/engine when
-  **Show sensitive values** is off (or captured raw by default when it is on,
-  with historical raw reads masked at the IPC boundary while off). Exports and
-  imports remain redacted in both modes. Captured data is shown with explicit
-  storage error, loss, redaction and truncation indicators. Network body
+  again before SQLite persistence and are displayed as captured. Exports and
+  imports preserve captured values within bounds. Captured data is shown with
+  explicit storage error, loss and truncation indicators. Network body
   capture is on by default. Requests have a 16 MiB body cap; responses have
   no separate default cap beyond the 32 MiB protocol event including headers
   and JSON encoding. Over-limit bodies are omitted as `too_large`. Capture

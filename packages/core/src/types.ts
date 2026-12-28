@@ -61,23 +61,6 @@ export interface ReactoCrownStatus {
   server: ServerNegotiation | null;
 }
 
-export interface RedactionConfig {
-  /** JSON field names to mask recursively (case-insensitive). */
-  fields?: string[];
-  /** Header names to mask recursively (case-insensitive). */
-  headers?: string[];
-  /** Query parameter names to mask in strings. */
-  queryParams?: string[];
-  /** Literal secret strings that must never leave the client. */
-  secrets?: string[];
-  /**
-   * Apply built-in sensitive key/pattern masking. SDK clients default this to
-   * false (show sensitive values) unless explicitly enabled; direct Redactor
-   * construction defaults it to true.
-   */
-  builtInDefaults?: boolean;
-}
-
 export interface QueueConfig {
   maxEvents: number;
   maxBytes: number;
@@ -105,9 +88,9 @@ export interface NetworkCaptureConfig {
   fetch?: boolean;
   /** Instrument XMLHttpRequest. Defaults to true. */
   xhr?: boolean;
-  /** Request body capture. On by default; bounded and redacted. */
+  /** Request body capture. On by default; bounded. */
   captureRequestBodies?: boolean;
-  /** Response body capture. On by default; bounded and redacted. */
+  /** Response body capture. On by default; bounded. */
   captureResponseBodies?: boolean;
   maxRequestBodyBytes?: number;
   /** Optional smaller response body limit. By default only protocol limits apply. */
@@ -138,7 +121,6 @@ export interface ReactoCrownConfig {
   enabled?: boolean;
   client?: Partial<ClientMetadata>;
   capabilities?: Capability[];
-  redaction?: RedactionConfig;
   /**
    * Opt-in, reversible `console.*` interception. Off by default; original
    * console behavior is preserved and the hook is removed on disconnect.
@@ -146,7 +128,7 @@ export interface ReactoCrownConfig {
   consoleCapture?: boolean | ConsoleCaptureConfig;
   /**
    * Opt-in, reversible fetch/XMLHttpRequest instrumentation. Off by default.
-   * Bodies are captured and bounded by default; redaction follows the active policy.
+   * Bodies are captured and bounded by default.
    */
   networkCapture?: boolean | NetworkCaptureConfig;
   queue?: Partial<QueueConfig>;
@@ -266,24 +248,11 @@ export type ExtensionActionOutcome =
     }
   | { ok: false; error: string };
 
-export interface ExtensionRedactionPolicy {
-  /** Apply built-in sensitive key/pattern masking. */
-  builtInDefaults: boolean;
-  /** Desktop-configured redaction lists active in the current mode. */
-  fields: string[];
-  headers: string[];
-  queryParams: string[];
-}
-
 export interface ExtensionContext {
   readonly clientInfo: ClientMetadata;
   readonly capabilities: readonly Capability[];
   status(): ReactoCrownStatus;
-  /** Current desktop-controlled redaction mode for extension payloads. */
-  redaction(): ExtensionRedactionPolicy;
-  /** Notified when the desktop capture policy changes. */
-  onRedactionChange(listener: (policy: ExtensionRedactionPolicy) => void): () => void;
-  /** Enqueues a bounded event through the normal redaction/queue path. */
+  /** Enqueues a bounded event through the normal queue path. */
   publish(event: PublishableEvent): string | null;
   info(message: string, ...args: unknown[]): void;
 }

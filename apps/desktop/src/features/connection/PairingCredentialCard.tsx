@@ -8,7 +8,7 @@ import { isDesktopBackend } from "@/features/connection/connection-ipc";
 import { formatPairingExpiry } from "@/features/connection/connection-view";
 import { cn } from "@/lib/utils";
 
-const MASKED_TOKEN = "rc_••••••••••••••••••••";
+const HIDDEN_TOKEN = "rc_••••••••••••••••••••";
 
 function useNow(intervalMs = 30_000): number {
   const [now, setNow] = useState(() => Date.now());
@@ -40,7 +40,7 @@ function PairingTokenBoxContent({
           data-testid="pairing-token"
           className="min-w-0 flex-1 truncate font-mono text-[12px] leading-[18px] text-foreground"
         >
-          {revealed ? pairing.token : MASKED_TOKEN}
+          {revealed ? pairing.token : HIDDEN_TOKEN}
         </code>
         <button
           type="button"

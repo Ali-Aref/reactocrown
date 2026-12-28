@@ -13,15 +13,15 @@ your machine.
 
 Screenshots show the built-in demo workspace with fictional data.
 
-| **Overview** — session metrics, activity and status breakdown                                                                                                                                    | **Logs** — filters, stack traces and structured data                                                                                                                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [![ReactoCrown Overview showing session metrics, request activity, error distribution and HTTP status distribution](docs/screenshots/readme/overview.png)](docs/screenshots/readme/overview.png) | [![ReactoCrown Logs showing filters, a selected error log with stack trace and structured data](docs/screenshots/readme/logs.png)](docs/screenshots/readme/logs.png)                                    |
-| **State** — expandable Zustand tree, changed paths and value diff                                                                                                                                | **Storage** — MMKV and AsyncStorage keys with masked and truncated flags                                                                                                                                |
-| [![ReactoCrown State inspector showing an expanded Zustand store with changed paths and a selected value](docs/screenshots/readme/state.png)](docs/screenshots/readme/state.png)                 | [![ReactoCrown Storage inspector showing MMKV keys, redacted and truncated flags, and a selected key's formatted JSON value](docs/screenshots/readme/storage.png)](docs/screenshots/readme/storage.png) |
-| **Queries** — TanStack Query cache states and cached data                                                                                                                                        | **Navigation** — Expo Router hierarchy, current route and parameters                                                                                                                                    |
-| [![ReactoCrown Queries inspector showing query states, fetch status and cached data for the selected query](docs/screenshots/readme/queries.png)](docs/screenshots/readme/queries.png)           | [![ReactoCrown Navigation inspector showing the route hierarchy, current route and redacted route parameters](docs/screenshots/readme/navigation.png)](docs/screenshots/readme/navigation.png)          |
-| **Commands** — registered custom commands and typed parameters                                                                                                                                   | **Settings** — appearance, density and inspector preferences                                                                                                                                            |
-| [![ReactoCrown Commands screen showing registered commands and typed parameters for the selected command](docs/screenshots/readme/commands.png)](docs/screenshots/readme/commands.png)           | [![ReactoCrown Settings screen showing theme, typography, density and panel preferences](docs/screenshots/readme/settings.png)](docs/screenshots/readme/settings.png)                                   |
+| **Overview** — session metrics, activity and status breakdown                                                                                                                                    | **Logs** — filters, stack traces and structured data                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [![ReactoCrown Overview showing session metrics, request activity, error distribution and HTTP status distribution](docs/screenshots/readme/overview.png)](docs/screenshots/readme/overview.png) | [![ReactoCrown Logs showing filters, a selected error log with stack trace and structured data](docs/screenshots/readme/logs.png)](docs/screenshots/readme/logs.png)                           |
+| **State** — expandable Zustand tree, changed paths and value diff                                                                                                                                | **Storage** — MMKV and AsyncStorage keys with truncated flags                                                                                                                                  |
+| [![ReactoCrown State inspector showing an expanded Zustand store with changed paths and a selected value](docs/screenshots/readme/state.png)](docs/screenshots/readme/state.png)                 | [![ReactoCrown Storage inspector showing MMKV keys, truncated flags, and a selected key's formatted JSON value](docs/screenshots/readme/storage.png)](docs/screenshots/readme/storage.png)     |
+| **Queries** — TanStack Query cache states and cached data                                                                                                                                        | **Navigation** — Expo Router hierarchy, current route and parameters                                                                                                                           |
+| [![ReactoCrown Queries inspector showing query states, fetch status and cached data for the selected query](docs/screenshots/readme/queries.png)](docs/screenshots/readme/queries.png)           | [![ReactoCrown Navigation inspector showing the route hierarchy, current route and captured route parameters](docs/screenshots/readme/navigation.png)](docs/screenshots/readme/navigation.png) |
+| **Commands** — registered custom commands and typed parameters                                                                                                                                   | **Settings** — appearance, density and inspector preferences                                                                                                                                   |
+| [![ReactoCrown Commands screen showing registered commands and typed parameters for the selected command](docs/screenshots/readme/commands.png)](docs/screenshots/readme/commands.png)           | [![ReactoCrown Settings screen showing theme, typography, density and panel preferences](docs/screenshots/readme/settings.png)](docs/screenshots/readme/settings.png)                          |
 
 ## Use ReactoCrown with your app
 
@@ -87,15 +87,12 @@ inspectors, and connection troubleshooting.
 ## Privacy
 
 ReactoCrown is local-first: the server binds loopback only and captured sessions
-stay on your machine. Out of the box, **Show sensitive values** is on, so
-captured tokens, authorization headers, passwords, storage values, query keys and
-other sensitive values are displayed in the app. Turn it off in **Settings →
-Privacy & security** to mask new captures and hide previously stored raw values
-in the app. Pairing credentials, excluded endpoints, exports and imports remain
-redacted in both modes. Copy cURL includes captured request headers (such as
-Authorization and Cookie) unless they were masked as `[redacted]`. Turning the
-toggle off does not
-scrub raw rows already stored on disk; delete sessions to remove them.
+stay on your machine. Captured values — including tokens, authorization headers,
+passwords, storage values, query keys, navigation parameters and command results
+— are displayed as your app emits them.
+Excluded endpoints configured in **Settings** are still dropped before capture.
+Copy cURL includes the captured request headers and body. Pairing credentials are
+never written to logs, exports or preferences.
 
 ## More resources
 

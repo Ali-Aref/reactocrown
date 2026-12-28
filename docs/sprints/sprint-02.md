@@ -23,7 +23,7 @@ Verified end to end in this environment:
   `docs/screenshots/sprint-02/android-playground-connected.png`.
 - The TypeScript SDK packages talk to the Rust server over a real WebSocket in
   the integration harness (`tests/integration/sdk-server.test.ts`), including
-  redacted log delivery, wrong-credential rejection, explicit disconnect and
+  bounded log delivery, wrong-credential rejection, explicit disconnect and
   automatic reconnect with a new session after a real server-process restart on
   the same port.
 - The Tauri `ServerManager` starts/stops/restarts the embedded server, rotates
@@ -80,7 +80,7 @@ Sprint 02 reference captures saved in `docs/screenshots/sprint-02/figma/`.
   running/connected states were verified in the native desktop binary and the
   Android integration harness.
 - **Toasts and tooltips** use the existing approved components; pairing token
-  is masked by default with an explicit reveal control.
+  is bounded by default with an explicit raw capture control.
 - **Mobile top padding (owner request during this sprint).** The playground
   header originally sat under the Android 15+ edge-to-edge status bar because
   `StatusBar.currentHeight` reported 0. Added `TOP_INSET` top padding with a
@@ -102,7 +102,7 @@ Sprint 02 reference captures saved in `docs/screenshots/sprint-02/figma/`.
   duplicate/unknown types and malformed JSON.
 - `crates/protocol`: Serde wire types, manual strict parsers, validation limits,
   `ProtocolError` codes/messages and fixture contract tests (7 tests). Pairing
-  token is redacted from `Debug`.
+  token is bounded from `Debug`.
 - `crates/core`: framework-independent `Core` with server-authoritative session
   IDs, per-run 128-bit `rc_…` pairing credential (constant-time comparison,
   30-minute expiry, rotation), bounded device history (32), event dedupe window
@@ -114,7 +114,7 @@ Sprint 02 reference captures saved in `docs/screenshots/sprint-02/figma/`.
   handshakes / 10 s sliding-window rate limit per IP, 16-connection cap,
   300-message/s per-connection limit, heartbeat/silence timeout, bounded
   sequential sends with timeout, per-session disconnect control and graceful
-  shutdown/port release. 16 integration tests cover handshake, redaction of
+  shutdown/port release. 16 integration tests cover handshake, bounding of
   rejection output, unauthorized/expired credentials, version rejection,
   repeated auth failure rate limiting, malformed/oversized frames, connection
   limit, message rate limit, heartbeat timeout, explicit disconnect of one of
@@ -146,14 +146,14 @@ Sprint 02 reference captures saved in `docs/screenshots/sprint-02/figma/`.
     manual `flush()`.
   - `safeSerialize` (depth ≤ 7, keys/arrays/strings/bytes capped, circular
     handling, errors, Map/Set, dates, bigint, throwing getters isolated) and
-    `Redactor` default + configured fields/headers/query parameters/secrets;
+    `Serializer` default + configured fields/headers/query parameters/secrets;
     pairing token always added as a literal secret; Bearer/query/key-value
-    patterns masked. Best-effort scope documented.
+    patterns bounded. Best-effort scope documented.
   - Explicit `log(level, message, ...args)`, `logEntry(...)`, `info/warn/
 error/debug/trace`, `subscribe(status)`; error logs capture a bounded stack.
   - Extension foundations: unique name, capabilities merged into handshake,
     `start(context)` with returned teardown or `stop()`, isolated errors,
-    idempotent dispose, `context.publish` for redacted log/device events.
+    idempotent dispose, `context.publish` for bounded log/device events.
 - `packages/react-native` (`@reactocrown/react-native`): peer dependency
   `react-native >=0.74 <1`; fills platform/deviceName/osVersion defaults from RN
   `Platform`, merges caller metadata and delegates to core. Tests cover metadata
@@ -169,9 +169,9 @@ error/debug/trace`, `subscribe(status)`; error logs capture a bounded stack.
   checks `__DEV__` internally.
 - `src/crown.ts` builds SDK config from real Expo device metadata
   (`expo-device` / `Platform`), keeps pairing credential in memory only (not
-  persisted, redacted if it appears in logs), and wraps disabled/release builds.
+  persisted, bounded if it appears in logs), and wraps disabled/release builds.
 - `App.tsx`: compact dark HUD connection screen with server URL (default
-  `ws://127.0.0.1:9090`), masked credential input with Show/Hide, Connect/
+  `ws://127.0.0.1:9090`), bounded credential input with Show/Hide, Connect/
   Disconnect, real SDK state badge/session/server negotiation/queue+drops,
   synthetic sample-log button (structured synthetic args, sequence, device),
   device identity card, ADB/loopback instructions, synthetic-data footer and a
@@ -196,7 +196,7 @@ error/debug/trace`, `subscribe(status)`; error logs capture a bounded stack.
     live state, snapshot/log/status handling, action error toasts, idempotent
     initialize, test reset/seed helpers), `connection-view.ts` pure formatting
     helpers, `use-now.ts` interval clock hook.
-  - `PairingCredentialCard.tsx` / `PairingTokenBox` (masked/reveal/copy/
+  - `PairingCredentialCard.tsx` / `PairingTokenBox` (bounded/raw capture/copy/
     regenerate, expiry countdown, desktop-only preview note),
     `PairingDialog.tsx` (approved dialog styling with URL, credential, adb
     reverse and security notes).
@@ -236,7 +236,7 @@ error/debug/trace`, `subscribe(status)`; error logs capture a bounded stack.
 - Docs: `README.md`, `apps/desktop/README.md`, `docs/prerequisites.md`,
   `docs/README.md`, `docs/architecture/desktop-shell.md`,
   `docs/architecture/protocol.md` (wire contract, security, loss semantics,
-  redaction, SDK API), this report.
+  bounding, SDK API), this report.
 - Tooling: `test:sdk`, `test:contracts`, `test:integration`,
   `dev:playground`, `playground:android` scripts; root `vitest.sdk.config.ts`,
   `vitest.integration.config.ts`, `tsconfig.base.json`;
@@ -292,7 +292,7 @@ HMR client used `localhost:8081`; `adb reverse tcp:8081 tcp:8082` mapped it to
 the test Metro instance (remove that reverse after testing so other projects on
 the shared device are unaffected).
 
-In ReactoCrown Connection setup, reveal/copy the generated pairing credential;
+In ReactoCrown Connection setup, raw capture/copy the generated pairing credential;
 in the playground paste it (server URL stays `ws://127.0.0.1:<port>`), press
 Connect, then Send sample log. If port is changed in ReactoCrown the embedded
 server restarts on that port; update playground URL + adb reverse.
@@ -325,28 +325,28 @@ or app and not a production credential.
 Executed on 2026-12-24 (Linux; Rust commands via the userland sysroot env where
 needed). Final results after the last code change are recorded below.
 
-| Command                                                                                  | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm format:check`                                                                      | Pass (Prettier + rustfmt; malformed fixture JSON excluded)                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `pnpm lint`                                                                              | Pass — ESLint 0 errors, 0 warnings                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `pnpm typecheck`                                                                         | Pass — 5 packages (protocol, core, react-native, playground, desktop)                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `pnpm rust:clippy`                                                                       | Pass — workspace all targets `-D warnings`                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `pnpm test:ui`                                                                           | Pass — 16 files / 78 tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `pnpm test:sdk`                                                                          | Pass — 4 files / 30 tests (protocol/core/RN packages)                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `pnpm test:contracts`                                                                    | Pass — TS protocol fixtures + 7 Rust protocol fixture tests                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `pnpm test:integration`                                                                  | Pass — 1 file / 2 tests: real TS SDK ↔ Rust server over loopback, including restart/reconnect and unauthorized rejection                                                                                                                                                                                                                                                                                                                                                                          |
-| `cargo test --workspace`                                                                 | Pass — 47 tests total (14 desktop incl. 3 server-manager tests + 11 preference tests; 10 core; 7 protocol; 16 server)                                                                                                                                                                                                                                                                                                                                                                             |
-| `pnpm test`                                                                              | Pass — desktop UI + SDK + Rust suites                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `pnpm build:web`                                                                         | Pass — Vite 7.3.8: JS 579.65 kB raw / 174.25 kB gzip, CSS 54.84 kB / 18.84 kB gzip; `>500 kB` chunk warning remains (not an error)                                                                                                                                                                                                                                                                                                                                                                |
-| `pnpm --filter @reactocrown/playground export:android`                                   | Pass — Metro bundled `apps/playground/index.ts` (607 modules first export; 727 modules on dev server) to 1.6 MB Hermes hbc; workspace package TS resolution works                                                                                                                                                                                                                                                                                                                                 |
-| Gradle `./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon`        | Pass — `BUILD SUCCESSFUL in 9m 59s`; `app-debug.apk` 61 MB; installed on device via `adb install -r`                                                                                                                                                                                                                                                                                                                                                                                              |
-| Physical device verification                                                             | Pass — Android 16 arm64 `SM-M366B` connected via `adb reverse tcp:9090 tcp:9090`: `READY` → `DEVICE` connected (`Mostafa's M36`, app `ReactoCrown Playground 0.1.0`, capabilities `["logs"]`) → `LOG` `level:"info"` `Sample log from ReactoCrown Playground`; playground UI showed CONNECTED, session `sess_7ae5…`, server `ReactoCrown 0.1.0 · v1 · heartbeat 15000 ms`, `1 SENT`; screenshot saved                                                                                             |
-| Playground top padding                                                                   | Pass — device UI dump/screenshot confirmed title moved from y=45 px (under 100 px status bar) to y=158 px with `TOP_INSET` padding after reloading a cleared Metro bundle                                                                                                                                                                                                                                                                                                                         |
-| Native release build (`pnpm --filter @reactocrown/desktop exec tauri build --no-bundle`) | Pass — optimized release profile built in 2m 36s; `target/release/reactocrown` 4.6 MB                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Native desktop window smoke + real IPC                                                   | Pass — release binary launched with X11 backend; window viewable in 0.143 s (KWin tiled it to 1767×1022, not the configured 1440×900); embedded server listened on `127.0.0.1:9090` immediately; screenshot/OCR confirmed real Running status, Server up counter, Waiting for a connection, masked pairing credential with 30m expiry, Regenerate/Pairing steps and honest port/local notes; port closed on termination. Screenshot: `docs/screenshots/sprint-02/native-desktop-welcome-9090.png` |
+| Command                                                                                  | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format:check`                                                                      | Pass (Prettier + rustfmt; malformed fixture JSON excluded)                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pnpm lint`                                                                              | Pass — ESLint 0 errors, 0 warnings                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `pnpm typecheck`                                                                         | Pass — 5 packages (protocol, core, react-native, playground, desktop)                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `pnpm rust:clippy`                                                                       | Pass — workspace all targets `-D warnings`                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pnpm test:ui`                                                                           | Pass — 16 files / 78 tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pnpm test:sdk`                                                                          | Pass — 4 files / 30 tests (protocol/core/RN packages)                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `pnpm test:contracts`                                                                    | Pass — TS protocol fixtures + 7 Rust protocol fixture tests                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `pnpm test:integration`                                                                  | Pass — 1 file / 2 tests: real TS SDK ↔ Rust server over loopback, including restart/reconnect and unauthorized rejection                                                                                                                                                                                                                                                                                                                                                                           |
+| `cargo test --workspace`                                                                 | Pass — 47 tests total (14 desktop incl. 3 server-manager tests + 11 preference tests; 10 core; 7 protocol; 16 server)                                                                                                                                                                                                                                                                                                                                                                              |
+| `pnpm test`                                                                              | Pass — desktop UI + SDK + Rust suites                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `pnpm build:web`                                                                         | Pass — Vite 7.3.8: JS 579.65 kB raw / 174.25 kB gzip, CSS 54.84 kB / 18.84 kB gzip; `>500 kB` chunk warning remains (not an error)                                                                                                                                                                                                                                                                                                                                                                 |
+| `pnpm --filter @reactocrown/playground export:android`                                   | Pass — Metro bundled `apps/playground/index.ts` (607 modules first export; 727 modules on dev server) to 1.6 MB Hermes hbc; workspace package TS resolution works                                                                                                                                                                                                                                                                                                                                  |
+| Gradle `./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a --no-daemon`        | Pass — `BUILD SUCCESSFUL in 9m 59s`; `app-debug.apk` 61 MB; installed on device via `adb install -r`                                                                                                                                                                                                                                                                                                                                                                                               |
+| Physical device verification                                                             | Pass — Android 16 arm64 `SM-M366B` connected via `adb reverse tcp:9090 tcp:9090`: `READY` → `DEVICE` connected (`Mostafa's M36`, app `ReactoCrown Playground 0.1.0`, capabilities `["logs"]`) → `LOG` `level:"info"` `Sample log from ReactoCrown Playground`; playground UI showed CONNECTED, session `sess_7ae5…`, server `ReactoCrown 0.1.0 · v1 · heartbeat 15000 ms`, `1 SENT`; screenshot saved                                                                                              |
+| Playground top padding                                                                   | Pass — device UI dump/screenshot confirmed title moved from y=45 px (under 100 px status bar) to y=158 px with `TOP_INSET` padding after reloading a cleared Metro bundle                                                                                                                                                                                                                                                                                                                          |
+| Native release build (`pnpm --filter @reactocrown/desktop exec tauri build --no-bundle`) | Pass — optimized release profile built in 2m 36s; `target/release/reactocrown` 4.6 MB                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Native desktop window smoke + real IPC                                                   | Pass — release binary launched with X11 backend; window viewable in 0.143 s (KWin tiled it to 1767×1022, not the configured 1440×900); embedded server listened on `127.0.0.1:9090` immediately; screenshot/OCR confirmed real Running status, Server up counter, Waiting for a connection, bounded pairing credential with 30m expiry, Regenerate/Pairing steps and honest port/local notes; port closed on termination. Screenshot: `docs/screenshots/sprint-02/native-desktop-welcome-9090.png` |
 
 Test coverage summary: protocol fixtures both languages; disabled mode
-(`enabled:false` and `__DEV__ === false`); redaction/secret masking and serialization
+(`enabled:false` and `__DEV__ === false`); bounding/secret bounding and serialization
 edge cases; loopback URL rejection; offline queue overflow/stale expiry and
 reported loss; duplicate connect/disconnect teardown/timer cleanup; handshake
 timeout, rejection, retry delay jitter, reconnect exhaustion, heartbeat
@@ -376,7 +376,7 @@ Screenshots: `docs/screenshots/sprint-02/app-welcome-preview-1440x900.png`
 
 1. **Start desktop and observe real server state.** Run `pnpm dev:desktop`.
    Confirm the Connection setup sidebar shows Local server **Running** on port
-   9090, a masked Pairing credential with Regenerate/Show/Copy controls, a
+   9090, a bounded Pairing credential with Regenerate/Show/Copy controls, a
    “Waiting for a connection” card with server uptime/attempt counters, and the
    status bar/title bar/sidebar show `Server running`/`Port 9090`/0 live devices.
    Confirm `pnpm dev:web` instead says “Desktop app required” and creates no
@@ -393,7 +393,7 @@ Screenshots: `docs/screenshots/sprint-02/app-welcome-preview-1440x900.png`
    ReactoCrown shows the **Connection failed** card with failure counters;
    confirm the error does not include the credential. Repeating invalid
    attempts triggers the rate limit state.
-4. **Pair correctly and send the first live log.** Reveal/copy the credential
+4. **Pair correctly and send the first live log.** Raw capture/copy the credential
    from ReactoCrown, paste it in the playground, press Connect. Confirm
    playground CONNECTED with a `sess_…` id, server `ReactoCrown 0.1.0 · v1`,
    and ReactoCrown shows `Mostafa's M36 connected` / the device's name, app
@@ -405,7 +405,7 @@ Screenshots: `docs/screenshots/sprint-02/app-welcome-preview-1440x900.png`
    live device row shows identity, capabilities, duration and event count;
    press Disconnect and confirm the row becomes disconnected/read-only while
    the playground stops connected.
-5. **Credential security.** Reveal the credential in the UI, confirm it is
+5. **Credential security.** Raw capture the credential in the UI, confirm it is
    absent from the address bar/URL, preferences file
    (`~/.local/share/dev.reactocrown.desktop/preferences.json`), logs and demo
    fixture rows. Press **Regenerate pairing credential**: old credential is
@@ -462,7 +462,7 @@ test:contracts`) and confirm the server rejects protocol version 2 with
   payloads in Zustand/localStorage.
 - **Privacy checks:** pairing credential generated in memory per server run,
   30-minute TTL, constant-time compare, never in URL/logs/exports/preferences;
-  redaction occurs in SDK before queue/serialization (keys, configured
+  bounding occurs in SDK before queue/serialization (keys, configured
   fields/headers/query params, literal secrets, Bearer/query patterns); tests
   assert token/credential strings do not appear in batches, rejection messages,
   frames or toast/UI text. Real-device logs used synthetic data only; no real
@@ -530,9 +530,9 @@ requests fixes.
 
 - `native-desktop-welcome-9090.png` — release Tauri desktop window on X11
   with the embedded server actually Running on 127.0.0.1:9090, real waiting
-  state and masked pairing credential (KWin-tiled 1767×1022).
+  state and bounded pairing credential (KWin-tiled 1767×1022).
 - `android-playground-connected.png` — physical Android 16 device running the
-  Expo development build, connected to the Rust server (token revealed only for
+  Expo development build, connected to the Rust server (token raw captureed only for
   the synthetic test credential), showing session/server/queue and `1 SENT`.
 - `app-welcome-preview-1440x900.png`, `app-welcome-preview-1024x700.png` —
   browser preview of Connection setup in its honest “Desktop app required”

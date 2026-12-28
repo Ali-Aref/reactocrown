@@ -1,13 +1,5 @@
 # MMKV / AsyncStorage Storage Inspector (Sprint 07)
 
-> **Privacy default update:** Desktop preferences default to **Show sensitive
-> values** on (`revealSensitiveValues: true`). The redaction/masking described
-> below applies when that preference is off (plus explicit SDK redaction config,
-> pairing-credential masking, bounds, excluded endpoints and mutation
-> authorization, which remain active in both modes). Raw rows stored while reveal
-> is on are masked at the desktop IPC boundary when the setting is turned off and
-> remain on disk until sessions are deleted; exports and imports always redact.
-
 ## Scope and boundaries
 
 Sprint 07 adds read-mostly inspection of explicitly registered development
@@ -24,7 +16,7 @@ storage providers:
   enabled provider allowlist, supported writable types, a live connected
   storage-capable session and a confirmation dialog; historical/demo data is
   read-only;
-- sensitive keys/values are masked in the SDK before transmission, again by
+- sensitive keys/values are bounded in the SDK before transmission, again by
   the Rust storage layer and before export; SecureStore, unrelated MMKV
   instances and unrelated AsyncStorage keys are never read automatically.
 
@@ -36,7 +28,7 @@ loading.
 
 ### `@reactocrown/mmkv` (peer `react-native-mmkv >=3 <5`)
 
-`createMmkvStorageProvider({ providerId, name, instance, sensitivity?, mutations? })`
+`createMmkvStorageProvider({ providerId, name, instance, mutations? })`
 wraps one supplied MMKV instance (`createMMKV(...)` in playground v4.3.2;
 `react-native-nitro-modules` 0.37.2 is installed as its required peer).
 `readableTypes` are `string`, `number`, `boolean`, `buffer`; `writableTypes`
@@ -49,14 +41,14 @@ are not editable.
 
 ### `@reactocrown/async-storage` (peer `@react-native-async-storage/async-storage >=2 <4`)
 
-`createAsyncStorageProvider({ providerId, name, storage, sensitivity?, mutations? })`
+`createAsyncStorageProvider({ providerId, name, storage, mutations? })`
 wraps the explicitly supplied AsyncStorage implementation (playground uses the
 default export from 2.2.0). `readableTypes` and `writableTypes` are `string`
 only. It lists keys with `getAllKeys`, lazily reads with `getItem`, writes
 with `setItem` only for string values, removes with `removeItem` and clears
 with `clear`. Tests use structural fakes without native modules.
 
-### Shared `createStorageExtension({ name?, providers, redaction?, maxKeysScanned?, maxValueBytes?, previewChars? })`
+### Shared `createStorageExtension({ name?, providers, maxKeysScanned?, maxValueBytes?, previewChars? })`
 
 - `name` defaults to `storage-inspector`; duplicate provider IDs, invalid
   names/adapters/types, duplicate/oversized allowlists or missing mutation
@@ -84,7 +76,7 @@ single-provider extension factories (`createMmkvStorageExtension`,
   1,024-byte read budget; `hasMore`/`nextOffset` and `keysTruncated` are
   explicit.
 - Each listed key returns `key`, `type`, `sizeBytes`, a single-line preview
-  (default 160, ceiling 192 chars), and `masked`/`truncated`/flags;
+  (default 160, ceiling 192 chars), and `truncated` flag;
   unsupported values carry an explicit `unsupportedReason`
   (`unreadable|unsupported_type|read_error`).
 - `storage.get` reads one selected key with a detail budget (default 32 KiB,
@@ -94,24 +86,13 @@ single-provider extension factories (`createMmkvStorageExtension`,
 - `storage.list` never loads full values for all keys and no storage data is
   sent until requested by the desktop.
 
-## Redaction and masking
+## Capture bounds
 
-- Sensitive key names (case/punctuation-insensitive exact keys such as
-  `password`, `token`, `secret`, `apiKey`, `authorization`, `cookie`, plus
-  camel/snake segments such as `apiToken`) and provider `sensitiveKeys` are
-  masked: the row preview and value become `[redacted]` with `masked: true`,
-  while type/size metadata may still be reported. Sensitive keys cannot be
-  added/edited/deleted even if an allowlist accidentally lists them.
-- Non-sensitive string values are passed through the core redactor; strings
-  that parse as JSON objects/arrays are recursively redacted for sensitive
-  object keys and literal secrets (invalid JSON is treated as plain text).
-  Configured literal secrets and the pairing credential are masked in values,
-  previews, keys, provider metadata and error text. Decoder/redaction is
-  best-effort defense in depth, not a guarantee to detect arbitrary secrets.
-- The Rust storage layer repeats key/path/sensitive-name and literal-secret
-  redaction before persisting provider metadata, listed keys and fetched
-  values; masked keys never store raw values, and exports contain only stored
-  sanitized data.
+- String, JSON and buffer values are bounded in the SDK before transmission
+  and again by the Rust storage layer before persistence; truncation is
+  explicit and large values are preserved up to the configured limits.
+- All provider names, keys, previews and values are stored and exported as
+  captured within those bounds.
 
 ## Mutations
 
@@ -124,13 +105,13 @@ allowAdd?, allowEdit?, allowDelete?, allowClear? }`. At least one operation
   allowed key and writable type.
 - Add requires the key not to exist; edit requires it to exist and preserves
   the existing value type; delete requires it to exist; clear requires
-  `allowClear`. Keys must be allowlisted and not sensitive. Values must match
+  `allowClear`. Keys must be allowlisted. Values must match
   the declared type (`string` ≤4096 chars/16 KiB, finite `number`, `boolean`)
   and are validated again in the manager and protocol before reaching the
-  adapter. Result errors are bounded/single-line/redacted.
+  adapter. Result errors are bounded and single-line.
 - Desktop mutations require: live connected session, `storage` capability,
   provider `mutationsEnabled`, the specific operation flag, selected key in
-  the allowlist, non-masked/non-unsupported type, and a confirmation dialog
+  the allowlist, supported non-unsupported type, and a confirmation dialog
   (delete/clear destructive). Successful mutations toast an acknowledgement,
   refresh the provider/key page and selected detail; failures stay visible in
   the dialog and change nothing. No automatic retry of mutation requests.
@@ -169,7 +150,7 @@ Canonical schemas/fixtures live in `schemas/v1/` and `schemas/fixtures/`.
   types JSON, mutations flag/allowlist/capability flags, `total_keys`,
   `keys_truncated`, `refreshed_at_ms`, `updated_at_ms`.
 - `storage_keys` (provider FK cascade): key, value type, size, preview,
-  masked/truncated flags, unsupported reason, optional full sanitized value
+  truncated flag, unsupported reason, optional full bounded value
   JSON, updated time; primary key `(session_id, provider_id, storage_key)` and
   a provider index for case-insensitive keyset/offset paging.
 - `StorageConfig` bounds: providers/session default 16 (1–64), keys/provider
@@ -178,9 +159,9 @@ Canonical schemas/fixtures live in `schemas/v1/` and `schemas/fixtures/`.
   migrate in place; retention/session deletion cascades providers/keys.
 - Queries are scoped by session+provider: provider summaries with captured key
   counts, paged persisted key metadata (search + offset + 50-row limit),
-  stored detail (metadata plus previously captured value/`masked` redaction),
+  stored detail (metadata plus previously captured value/`bounded` bounding),
   delete single key and clear provider keys after confirmed mutations, and
-  `reactocrown.storage.v1` sanitized export capped by `max_storage_export_keys`
+  `reactocrown.storage.v1` bounded export capped by `max_storage_export_keys`
   with a `truncated` flag. No cross-session/provider SQL is reachable from the
   webview.
 
@@ -188,15 +169,15 @@ Canonical schemas/fixtures live in `schemas/v1/` and `schemas/fixtures/`.
 
 Typed Tauri commands (no raw SQL/file/generic shell access):
 
-| Command                                                                      | Purpose                                                                    |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `list_storage_providers(sessionId)`                                          | Persisted registered provider summaries/counts for a session               |
-| `query_storage_keys(query)`                                                  | Persisted paged key metadata/search for a session+provider                 |
-| `refresh_storage_keys(sessionId, providerId, search?, offset?, limit?)`      | Live request for a key page, persisted then returned                       |
-| `get_storage_key_detail(sessionId, providerId, key)`                         | Stored metadata plus previously fetched sanitized value (`null` if absent) |
-| `fetch_storage_value(sessionId, providerId, key)`                            | Live lazy fetch for one key, persisted then returned                       |
-| `mutate_storage(sessionId, providerId, operation, key?, valueType?, value?)` | Explicitly enabled correlated mutation with safe outcome                   |
-| `export_session_storage(sessionId)`                                          | Write sanitized `reactocrown.storage.v1` under `app-data/exports/` (0600)  |
+| Command                                                                      | Purpose                                                                  |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `list_storage_providers(sessionId)`                                          | Persisted registered provider summaries/counts for a session             |
+| `query_storage_keys(query)`                                                  | Persisted paged key metadata/search for a session+provider               |
+| `refresh_storage_keys(sessionId, providerId, search?, offset?, limit?)`      | Live request for a key page, persisted then returned                     |
+| `get_storage_key_detail(sessionId, providerId, key)`                         | Stored metadata plus previously fetched bounded value (`null` if absent) |
+| `fetch_storage_value(sessionId, providerId, key)`                            | Live lazy fetch for one key, persisted then returned                     |
+| `mutate_storage(sessionId, providerId, operation, key?, valueType?, value?)` | Explicitly enabled correlated mutation with safe outcome                 |
+| `export_session_storage(sessionId)`                                          | Write bounded `reactocrown.storage.v1` under `app-data/exports/` (0600)  |
 
 `LiveUpdate` adds a coalesced count-only `{ kind: "storage", events }` trigger
 (no payloads); `connection-store` tracks `receivedStorageEvents`/
@@ -217,15 +198,15 @@ Route `#/storage` (`apps/desktop/src/features/storage/`):
   fetches full detail.
 - Resizable right/bottom inspector: provider overview when no key is selected
   (fields, readable/writable types, mode, mutation allowlist, scan-limit
-  banner); for a key shows key/type/size/captured time/flags, sensitive-mask
+  banner); for a key shows key/type/size/captured time/flags, sensitive-bound
   and unsupported/buffer banners, Raw/JSON tabs (JSON strings parsed and
   pretty-printed; raw text otherwise), copy key/value, captured-preview or
   not-captured historical value, read-only reasons, and confirmed Edit
   value/Delete key dialogs with type-aware inputs and visible validation/
   adapter errors. Add key and Clear provider use confirmed dialogs too.
 - Demo fixture (`features/demo/demo-storage.ts`): fictional MMKV and
-  AsyncStorage providers with masked/truncated/unsupported/buffer examples,
-  clearly labeled and read-only. Historical sessions show persisted sanitized
+  AsyncStorage providers with bounded/truncated/unsupported/buffer examples,
+  clearly labeled and read-only. Historical sessions show persisted bounded
   metadata/values read-only; values not previously fetched show an explicit
   “not captured” state rather than invented data.
 
@@ -254,9 +235,9 @@ Route `#/storage` (`apps/desktop/src/features/storage/`):
 ## Verification and limitations
 
 Automated coverage spans protocol schemas/fixtures/validators in TS+Rust,
-core storage extension/list/get/mutation/redaction/isolation tests, MMKV and
+core storage extension/list/get/mutation/bounding/isolation tests, MMKV and
 AsyncStorage adapter tests, Rust migration 5/storage pagination/detail/
-mutation/export/retention tests, core capability/redaction persistence, server
+mutation/export/retention tests, core capability/bounding persistence, server
 request correlation/mismatch/timeout/disconnect tests, real SDK ↔ Rust
 loopback integration, desktop demo/live/history/mutation/error UI tests and
 manager command compile checks. Native Tauri execute/window and physical

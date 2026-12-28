@@ -117,7 +117,7 @@ function createBatch(clientIndex, sequence, logCount, networkCount) {
         transport: requestIndex % 2 === 0 ? "fetch" : "xhr",
         requestHeaders: {
           accept: "application/json",
-          authorization: "[redacted]",
+          authorization: "Bearer synthetic-tool-token",
         },
         requestSizeBytes: requestIndex % 2 === 0 ? 0 : 48,
       },

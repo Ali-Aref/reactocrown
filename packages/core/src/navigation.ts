@@ -23,9 +23,7 @@ import {
   type NavigationProvider,
   type NavigationStatePayload,
 } from "@reactocrown/protocol";
-import { createRedactor, type Redactor } from "./redaction";
 import { safeSerialize } from "./serialize";
-import type { RedactionConfig } from "./types";
 
 const TRUNCATION_MARKER = "…[truncated]";
 const TRUNCATION_MARKER_CHARS = Array.from(TRUNCATION_MARKER).length;
@@ -41,8 +39,6 @@ export interface NavigationBoundsConfig {
   maxNodes?: number;
   /** Maximum serialized bytes captured per route params object (default 2048, ceiling 8192). */
   maxParamBytes?: number;
-  /** Client-side redaction rules applied to route names, paths and params. */
-  redaction?: RedactionConfig;
 }
 
 export interface ResolvedNavigationBounds {
@@ -63,16 +59,6 @@ export function resolveNavigationBounds(config?: NavigationBoundsConfig): Resolv
         )
       : DEFAULT_MAX_NAVIGATION_PARAM_BYTES;
   return { maxNodes, maxParamBytes };
-}
-
-export function buildNavigationRedactor(config?: NavigationBoundsConfig): Redactor {
-  return createRedactor({
-    fields: config?.redaction?.fields,
-    headers: config?.redaction?.headers,
-    queryParams: config?.redaction?.queryParams,
-    secrets: config?.redaction?.secrets,
-    builtInDefaults: config?.redaction?.builtInDefaults === true,
-  });
 }
 
 function isProvider(value: unknown): value is NavigationProvider {
@@ -123,24 +109,19 @@ function stripControlCharacters(value: string): string {
   return result;
 }
 
-export function sanitizeNavigationText(
-  value: unknown,
-  redactor: Redactor,
-  maxChars: number,
-): string | undefined {
+export function sanitizeNavigationText(value: unknown, maxChars: number): string | undefined {
   if (typeof value !== "string") {
     return undefined;
   }
-  const redacted = redactor.redactString(value);
-  const cleaned = stripControlCharacters(redacted).replace(/\s+/g, " ").trim();
+  const cleaned = stripControlCharacters(value).replace(/\s+/g, " ").trim();
   if (cleaned.length === 0) {
     return undefined;
   }
   return boundedChars(cleaned, maxChars);
 }
 
-export function sanitizeNavigationPath(value: unknown, redactor: Redactor): string | undefined {
-  return sanitizeNavigationText(value, redactor, MAX_NAVIGATION_PATH_CHARS);
+export function sanitizeNavigationPath(value: unknown): string | undefined {
+  return sanitizeNavigationText(value, MAX_NAVIGATION_PATH_CHARS);
 }
 
 function hasTruncationMarker(text: string): boolean {
@@ -158,11 +139,7 @@ interface SanitizedParams {
   truncated: boolean;
 }
 
-function sanitizeNavigationParams(
-  raw: unknown,
-  redactor: Redactor,
-  maxBytes: number,
-): SanitizedParams {
+function sanitizeNavigationParams(raw: unknown, maxBytes: number): SanitizedParams {
   if (raw === undefined) {
     return { truncated: false };
   }
@@ -176,7 +153,6 @@ function sanitizeNavigationParams(
   }
   const limit = Math.max(128, Math.floor(maxBytes));
   const safe = safeSerialize(raw, {
-    redactor,
     maxDepth: 7,
     maxStringChars: Math.max(16, MAX_NAVIGATION_PARAM_STRING_CHARS - TRUNCATION_MARKER_CHARS),
     maxArrayItems: Math.max(1, MAX_NAVIGATION_PARAM_ITEMS - 1),
@@ -218,7 +194,6 @@ export function sanitizeNavigationIntegrationPayload(
 
 export function sanitizeNavigationNodePayload(
   input: NavigationNodePayload,
-  redactor: Redactor,
   maxParamBytes: number,
 ): NavigationNodePayload | null {
   if (!input || typeof input !== "object" || !isNavigationId(input.nodeId)) {
@@ -239,7 +214,7 @@ export function sanitizeNavigationNodePayload(
   } else if (input.navigatorType !== undefined) {
     return null;
   }
-  const name = sanitizeNavigationText(input.name, redactor, MAX_NAVIGATION_NAME_CHARS);
+  const name = sanitizeNavigationText(input.name, MAX_NAVIGATION_NAME_CHARS);
   if (!name) {
     return null;
   }
@@ -261,7 +236,7 @@ export function sanitizeNavigationNodePayload(
   if (navigatorType !== undefined) {
     node.navigatorType = navigatorType;
   }
-  const path = sanitizeNavigationPath(input.path, redactor);
+  const path = sanitizeNavigationPath(input.path);
   if (path !== undefined) {
     node.path = path;
   }
@@ -272,7 +247,7 @@ export function sanitizeNavigationNodePayload(
     node.tabIndex = safeInteger(input.tabIndex, 0, 0, 1000);
   }
   if (input.params !== undefined) {
-    const sanitizedParams = sanitizeNavigationParams(input.params, redactor, maxParamBytes);
+    const sanitizedParams = sanitizeNavigationParams(input.params, maxParamBytes);
     if (sanitizedParams.params !== undefined) {
       node.params = sanitizedParams.params;
     }
@@ -283,7 +258,6 @@ export function sanitizeNavigationNodePayload(
 
 export function sanitizeNavigationStatePayload(
   input: NavigationStatePayload,
-  redactor: Redactor,
   bounds: ResolvedNavigationBounds = resolveNavigationBounds(),
 ): NavigationStatePayload | null {
   if (!input || typeof input !== "object") {
@@ -307,7 +281,7 @@ export function sanitizeNavigationStatePayload(
   const sanitizedNodes: NavigationNodePayload[] = [];
   const seen = new Set<string>();
   for (const candidate of input.nodes) {
-    const node = sanitizeNavigationNodePayload(candidate, redactor, bounds.maxParamBytes);
+    const node = sanitizeNavigationNodePayload(candidate, bounds.maxParamBytes);
     if (!node || seen.has(node.nodeId)) {
       return null;
     }
@@ -412,7 +386,6 @@ export function sanitizeNavigationStatePayload(
 
 export function sanitizeNavigationActionPayload(
   input: NavigationActionPayload,
-  redactor: Redactor,
 ): NavigationActionPayload | null {
   if (!input || typeof input !== "object" || !isNavigationId(input.actionId)) {
     return null;
@@ -424,7 +397,7 @@ export function sanitizeNavigationActionPayload(
   if (timestampMs < 1) {
     return null;
   }
-  const toLabel = sanitizeNavigationText(input.toLabel, redactor, MAX_NAVIGATION_LABEL_CHARS);
+  const toLabel = sanitizeNavigationText(input.toLabel, MAX_NAVIGATION_LABEL_CHARS);
   if (!toLabel) {
     return null;
   }
@@ -438,9 +411,9 @@ export function sanitizeNavigationActionPayload(
   const fromLabel =
     input.fromLabel === undefined
       ? undefined
-      : sanitizeNavigationText(input.fromLabel, redactor, MAX_NAVIGATION_LABEL_CHARS);
-  const fromPath = sanitizeNavigationPath(input.fromPath, redactor);
-  const toPath = sanitizeNavigationPath(input.toPath, redactor);
+      : sanitizeNavigationText(input.fromLabel, MAX_NAVIGATION_LABEL_CHARS);
+  const fromPath = sanitizeNavigationPath(input.fromPath);
+  const toPath = sanitizeNavigationPath(input.toPath);
   if (input.kind === "initial") {
     if (input.fromLabel !== undefined || input.fromPath !== undefined) {
       return null;
