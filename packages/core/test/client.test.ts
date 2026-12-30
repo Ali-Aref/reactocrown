@@ -182,6 +182,40 @@ it("saves the resume token, reloads it in a new SDK client, and replaces it afte
   }
 });
 
+it("connects fresh when resume storage read or write fails", async () => {
+  const { factory, transports } = createFakeFactory();
+  let writeCalls = 0;
+  const config = baseConfig({
+    transportFactory: factory,
+    sessionStorage: {
+      read: async () => {
+        throw new Error("native secure storage unavailable");
+      },
+      write: async () => {
+        writeCalls += 1;
+        throw new Error("native secure storage unavailable");
+      },
+    },
+  });
+  const client = createReactoCrown(config);
+  const connecting = client.connect();
+  await vi.waitFor(() => expect(transports.at(-1)?.closed).toBe(false));
+  const socket = transports.at(-1)!;
+  socket.open();
+  const hello = parseClientMessage(socket.sent[0]!);
+  expect(hello.type).toBe("control.hello");
+  if (hello.type === "control.hello") {
+    expect(hello.payload.resumeToken).toBe("new");
+  }
+  const issued = `rs_${"c".repeat(32)}`;
+  socket.receive(welcome({ resumeToken: issued }));
+  await connecting;
+  expect(client.status.state).toBe("connected");
+  expect(client.status.sessionId).toBe("sess_test_1");
+  await vi.waitFor(() => expect(writeCalls).toBe(1));
+  client.disconnect();
+});
+
 describe("safe serialization", () => {
   it("handles circular references, deep nesting, errors, large values and throwing getters", () => {
     const circular: Record<string, unknown> = { name: "root" };

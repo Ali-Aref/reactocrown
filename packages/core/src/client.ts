@@ -1273,26 +1273,19 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
         if (sessionStorage && token && token !== savedSessionToken) {
           sessionToken = token;
           const welcomeGeneration = generation;
+          // Session resume is best-effort: storage failures must not block a
+          // working connection.
           void Promise.resolve()
             .then(() => sessionStorage.write(token))
             .then(
               () => {
                 if (generation === welcomeGeneration) {
                   savedSessionToken = token;
-                  accept();
                 }
               },
-              () => {
-                if (generation === welcomeGeneration) {
-                  failTerminal(
-                    "Could not save the debugging session on this device.",
-                    null,
-                    "error",
-                    false,
-                  );
-                }
-              },
+              () => undefined,
             );
+          accept();
         } else {
           accept();
         }
@@ -1591,12 +1584,10 @@ export function createReactoCrown(config: ReactoCrownConfig): ReactoCrownClient 
           },
           () => {
             if (generation === connectGeneration) {
-              failTerminal(
-                "Could not read the saved debugging session on this device.",
-                null,
-                "error",
-                false,
-              );
+              // Fall back to a fresh session when resume storage is unavailable.
+              savedSessionToken = undefined;
+              sessionToken = "new";
+              startAttempt();
             }
           },
         );

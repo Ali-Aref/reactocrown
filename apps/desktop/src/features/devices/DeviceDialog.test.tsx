@@ -134,6 +134,7 @@ describe("DeviceDialog with live desktop state", () => {
     expect(within(dialog).getAllByText("logs").length).toBeGreaterThan(0);
     expect(within(dialog).getAllByText(/3 events/).length).toBeGreaterThan(0);
     expect(within(dialog).getByTestId("pairing-token")).toBeInTheDocument();
+    expect(within(dialog).getByText("adb reverse tcp:9090 tcp:9090")).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Stop server" }));
     await waitFor(() => expect(mocks.invokeStopServer).toHaveBeenCalledTimes(1));

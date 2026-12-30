@@ -20,8 +20,10 @@ Status: implemented in Sprint 11. Covers the SQLite session library metadata in
   counts and capability metadata.
 - **Reconnect:** SDKs using secure session storage resume the same session
   across socket disconnects, Metro reloads and desktop restarts after successful
-  pairing. A disconnected session is read-only until its SDK resumes it.
-  SDKs without session storage still use distinct per-connection sessions.
+  pairing. Resuming a session that is still marked live takes it over and closes
+  the previous socket. A disconnected session is read-only until its SDK
+  resumes it. SDKs without session storage (or whose storage fails) still use
+  distinct per-connection sessions.
 - **Crash recovery:** on database open, any session still marked `live` is
   marked `interrupted` with `ended_at_ms = max(started_at_ms,
 last_log_at_ms, last_network_at_ms)` and pending network requests are marked

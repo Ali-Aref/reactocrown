@@ -457,6 +457,8 @@ export function DeviceDialog({
   const port = usePreferencesStore((state) => state.preferences.port);
   const mode = useConnectionStore((state) => state.mode);
   const status = useConnectionStore((state) => state.status);
+  const forwardPort = status?.port ?? port;
+  const adbReverseCommand = `adb reverse tcp:${forwardPort} tcp:${forwardPort}`;
   const stopServer = useConnectionStore((state) => state.stopServer);
   const restartServer = useConnectionStore((state) => state.restartServer);
   const disconnectDevice = useConnectionStore((state) => state.disconnectDevice);
@@ -547,6 +549,14 @@ export function DeviceDialog({
                 {address}
               </code>
             </div>
+            <p className="mt-2 text-[11px] leading-4 text-muted">
+              Connecting an Android device or emulator? Run{" "}
+              <code className="rounded-[3px] border border-border bg-[var(--code-bg)] px-1 py-0.5 font-mono text-[10px] text-secondary">
+                {adbReverseCommand}
+              </code>{" "}
+              before pressing Connect. Without the adb reverse tunnel the app shows “Connection
+              failed”.
+            </p>
           </section>
 
           <PairingSection status={status} />

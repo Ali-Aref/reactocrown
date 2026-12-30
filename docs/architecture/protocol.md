@@ -262,9 +262,13 @@ in [network-capture.md](network-capture.md).
   indicating whether it reopened a saved session, and `welcome.resumeToken`
   for the SDK to save. Clients omitting the field retain the per-connection
   behavior. The batch sequence restarts on each socket; bounded offline events
-  are flushed after the new welcome. If a saved token is replaced instead of
-  resumed, its queued events are discarded so deleted capture cannot reappear
-  in the new session. Stored rows keep their existing event IDs.
+  are flushed after the new welcome. Resuming a still-live session takes it
+  over: the previous socket is cancelled and its teardown cannot clear the new
+  connection. If a saved token is replaced instead of resumed, its queued
+  events are discarded so deleted capture cannot reappear in the new session.
+  Stored rows keep their existing event IDs. Storage write or read failures are
+  best-effort: the SDK still connects, starting fresh when no token can be
+  loaded.
 - Loss accounting is explicit:
   - SDK queue overflow (defaults: 500 events, 512 KiB, 60 s max age) drops the
     oldest events and increments `droppedEvents`.
@@ -374,11 +378,12 @@ status only; it is metadata, never authorization.
 
 - The server assigns `sessionId`. A valid resume token plus a successful pairing
   reopens the same session; public device metadata alone cannot resume it. The
-  desktop stores only the token digest in SQLite, tied to the session row. A
-  token cannot open a second socket for a live session. There is no idle expiry:
-  deleting the session removes the digest, and the next connection with the old
-  token gets a fresh session and replacement token. Resume tokens are never
-  included in exports or used as pairing credentials.
+  desktop stores only the token digest in SQLite, tied to the session row.
+  Presenting the token for a still-live session replaces that session's previous
+  socket; the old socket closes and cannot disconnect the replacement. There is
+  no idle expiry: deleting the session removes the digest, and the next
+  connection with the old token gets a fresh session and replacement token.
+  Resume tokens are never included in exports or used as pairing credentials.
 - Event-ID deduplication, SQLite session scope, preview logs and network
   request correlation are all per session. Reusing an event ID in a new
   session is allowed; duplicates within one session are rejected from storage.

@@ -185,6 +185,7 @@ impl MessageRate {
 }
 
 struct ConnectionEntry {
+    connection_id: String,
     cancel: CancellationToken,
     outbound: mpsc::Sender<ServerMessage>,
 }
@@ -198,26 +199,39 @@ impl ConnectionRegistry {
     fn insert(
         &self,
         session_id: String,
+        connection_id: String,
         token: CancellationToken,
         outbound: mpsc::Sender<ServerMessage>,
     ) {
-        self.connections
+        let previous = self
+            .connections
             .lock()
             .expect("connection registry lock")
             .insert(
                 session_id,
                 ConnectionEntry {
+                    connection_id,
                     cancel: token,
                     outbound,
                 },
             );
+        if let Some(previous) = previous {
+            // A resumed session takes ownership; the previous socket must not
+            // clean up the new connection when it closes.
+            previous.cancel.cancel();
+        }
     }
 
-    fn remove(&self, session_id: &str) {
-        self.connections
-            .lock()
-            .expect("connection registry lock")
-            .remove(session_id);
+    /// Removes the registry entry only if it still belongs to this connection.
+    fn remove(&self, session_id: &str, connection_id: &str) -> bool {
+        let mut connections = self.connections.lock().expect("connection registry lock");
+        let owns_entry = connections
+            .get(session_id)
+            .is_some_and(|entry| entry.connection_id == connection_id);
+        if owns_entry {
+            connections.remove(session_id);
+        }
+        owns_entry
     }
 
     fn contains(&self, session_id: &str) -> bool {
@@ -1029,6 +1043,7 @@ struct SessionGuard {
     core: Arc<Core>,
     connection_count: Arc<AtomicUsize>,
     session_id: Option<String>,
+    connection_id: String,
     registry: Arc<ConnectionRegistry>,
     pending_actions: Arc<PendingStateActions>,
     pending_storage: Arc<PendingStorageRequests>,
@@ -1039,12 +1054,13 @@ struct SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         if let Some(session_id) = &self.session_id {
-            self.registry.remove(session_id);
-            self.pending_actions.fail_session(session_id);
-            self.pending_storage.fail_session(session_id);
-            self.pending_query.fail_session(session_id);
-            self.pending_commands.fail_session(session_id, &self.core);
-            self.core.disconnect_session(session_id);
+            if self.registry.remove(session_id, &self.connection_id) {
+                self.pending_actions.fail_session(session_id);
+                self.pending_storage.fail_session(session_id);
+                self.pending_query.fail_session(session_id);
+                self.pending_commands.fail_session(session_id, &self.core);
+                self.core.disconnect_session(session_id);
+            }
         }
         self.connection_count.fetch_sub(1, Ordering::SeqCst);
     }
@@ -1110,6 +1126,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
         core: state.core.clone(),
         connection_count: state.connection_count.clone(),
         session_id: None,
+        connection_id: new_message_id("conn"),
         registry: state.registry.clone(),
         pending_actions: state.pending_actions.clone(),
         pending_storage: state.pending_storage.clone(),
@@ -1339,9 +1356,12 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr
 
     let connection_cancel = CancellationToken::new();
     let (outbound_tx, mut outbound_rx) = mpsc::channel::<ServerMessage>(32);
-    state
-        .registry
-        .insert(session_id.clone(), connection_cancel.clone(), outbound_tx);
+    state.registry.insert(
+        session_id.clone(),
+        guard.connection_id.clone(),
+        connection_cancel.clone(),
+        outbound_tx,
+    );
     guard.session_id = Some(session_id.clone());
     drop(lifecycle);
 

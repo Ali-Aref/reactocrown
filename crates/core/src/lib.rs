@@ -58,8 +58,6 @@ pub enum CoreError {
     TooManyConnections,
     #[error("Device revocation limit reached for this desktop run.")]
     RevocationLimitReached,
-    #[error("The saved session is still connected. Retry after it disconnects.")]
-    SessionAlreadyConnected,
     #[error("Local storage could not open the saved session.")]
     SessionStorageUnavailable,
 }
@@ -735,19 +733,20 @@ impl Core {
         let connected = state
             .devices
             .iter()
-            .filter(|device| device.status == DeviceStatus::Connected)
+            .filter(|device| {
+                device.status == DeviceStatus::Connected && device.session_id != session_id
+            })
             .count();
         if connected >= MAX_CONNECTIONS {
             return Err(CoreError::TooManyConnections);
         }
+        // A resumed session replaces any still-registered connection for the
+        // same session id; the server cancels the old socket separately.
         if let Some(index) = state
             .devices
             .iter()
             .position(|device| device.session_id == session_id)
         {
-            if state.devices[index].status == DeviceStatus::Connected {
-                return Err(CoreError::SessionAlreadyConnected);
-            }
             state.devices.remove(index);
         }
         let now = now_ms();

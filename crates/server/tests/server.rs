@@ -249,12 +249,15 @@ async fn resumes_a_saved_session_after_server_restart_until_deleted() {
     assert_eq!(payload.resume_token.as_deref(), Some(resume_token.as_str()));
     let mut duplicate = connect(port).await;
     send_json(&mut duplicate, &hello).await;
-    assert!(matches!(
-        recv_server(&mut duplicate).await,
-        ServerMessage::Rejected { payload, .. } if payload.code == RejectionCode::ServerBusy
-    ));
+    let ServerMessage::Welcome { payload, .. } = recv_server(&mut duplicate).await else {
+        panic!("expected resumed welcome for the replacement connection");
+    };
+    assert!(payload.resume);
+    assert_eq!(payload.session_id, session_id);
+    assert_eq!(payload.resume_token.as_deref(), Some(resume_token.as_str()));
+    expect_close(&mut second).await;
     send_json(
-        &mut second,
+        &mut duplicate,
         &batch_message(
             "batch-second",
             1,
@@ -264,7 +267,7 @@ async fn resumes_a_saved_session_after_server_restart_until_deleted() {
     )
     .await;
     assert!(matches!(
-        recv_server(&mut second).await,
+        recv_server(&mut duplicate).await,
         ServerMessage::Ack { .. }
     ));
     let sessions = storage
@@ -274,7 +277,7 @@ async fn resumes_a_saved_session_after_server_restart_until_deleted() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].log_count, 2);
 
-    drop(second);
+    drop(duplicate);
     wait_for(|| !core.is_session_connected(&session_id)).await;
     storage
         .delete_session(&session_id)

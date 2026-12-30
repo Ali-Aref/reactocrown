@@ -131,10 +131,12 @@ const crown = createReactoCrown({
 Use a separate key per debugger endpoint and independently running app profile.
 Keep the same key when the pairing credential changes. This stores only the
 session token; pairing still happens on every connection. Metro `r` and app and
-debugger restarts keep the same session. **Sessions → Delete** removes the
-captured session and makes the next successful connection start fresh. Clearing
-the app's secure storage also makes it start fresh. Existing integrations
-without an adapter continue to create a session per connection.
+debugger restarts keep the same session, and resuming a still-live session
+closes its previous socket. **Sessions → Delete** removes the captured session
+and makes the next successful connection start fresh. Clearing the app's
+secure storage also makes it start fresh. Storage failures are best-effort: the
+SDK still connects, starting fresh when no token can be read. Existing
+integrations without an adapter continue to create a session per connection.
 
 ## 4. Limits, privacy and troubleshooting
 

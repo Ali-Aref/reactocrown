@@ -73,10 +73,14 @@
   restarts. SQLite migration 10 stores only the resume token digest. Deleting
   a session disconnects it if live, removes its capture and invalidates the
   token. Legacy clients keep per-connection sessions. The Expo playground uses
-  SecureStore; rebuild its native app with `pnpm playground:android` before
-  testing a Metro `r` reload. The WebSocket heartbeat settings are unchanged.
-  `pnpm check`, `pnpm test`, and `pnpm build:web` passed before this rebase;
-  the rebased tree is rechecked before pushing. Automated tests cover saving
-  and replacing a token in the SDK, reopening SQLite, rejecting a duplicate
-  live connection, and starting fresh after deletion. A physical device
-  reload was not verified.
+  SecureStore when the native module is present and otherwise connects without
+  resume storage; rebuild its native app with `pnpm playground:android` to
+  enable SecureStore session resume. Resuming a still-live session replaces and
+  closes its previous socket, so a fast reload does not wait for the old
+  connection's heartbeat timeout; SDK storage read/write failures also fall
+  back to connecting without resume. The WebSocket heartbeat settings are
+  unchanged. `pnpm check`, `pnpm test`, and `pnpm build:web` passed before this
+  rebase; the rebased tree is rechecked before pushing. Automated tests cover
+  saving and replacing a token in the SDK, storage failure fallback, reopening
+  SQLite, live socket takeover, and starting fresh after deletion. A physical
+  device reload was not verified.

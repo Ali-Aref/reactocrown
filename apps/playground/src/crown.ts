@@ -1,6 +1,5 @@
 import { Platform } from "react-native";
 import * as Device from "expo-device";
-import * as SecureStore from "expo-secure-store";
 import {
   createReactoCrown as createNativeReactoCrown,
   type ReactoCrownClient,
@@ -12,6 +11,48 @@ export const PLAYGROUND_APP_VERSION = "0.1.0";
 export const DEFAULT_SERVER_URL = "ws://127.0.0.1:9090";
 
 let entryGuarded = false;
+
+interface SecureStoreModule {
+  getItemAsync(key: string): Promise<string | null>;
+  setItemAsync(key: string, value: string): Promise<void>;
+}
+
+/**
+ * SecureStore is optional at runtime so an older dev client without the
+ * native module can still connect (without session resume storage).
+ */
+async function loadSecureStore(): Promise<SecureStoreModule | null> {
+  try {
+    return await import("expo-secure-store");
+  } catch {
+    return null;
+  }
+}
+
+function createSessionStorage(
+  sessionKey: string,
+): NonNullable<ReactoCrownConfig["sessionStorage"]> {
+  return {
+    read: async () => {
+      const secureStore = await loadSecureStore();
+      if (!secureStore) {
+        return null;
+      }
+      try {
+        return await secureStore.getItemAsync(sessionKey);
+      } catch {
+        return null;
+      }
+    },
+    write: async (token) => {
+      const secureStore = await loadSecureStore();
+      if (!secureStore) {
+        return;
+      }
+      await secureStore.setItemAsync(sessionKey, token);
+    },
+  };
+}
 
 /** Called from index.ts inside an explicit `if (__DEV__)` guard. */
 export function markEntryGuarded(): void {
@@ -102,10 +143,7 @@ export function configureClient(config: PlaygroundConnectionConfig): ReactoCrown
   const sdkConfig: ReactoCrownConfig = {
     url,
     token: config.token.trim(),
-    sessionStorage: {
-      read: () => SecureStore.getItemAsync(sessionKey),
-      write: (token) => SecureStore.setItemAsync(sessionKey, token),
-    },
+    sessionStorage: createSessionStorage(sessionKey),
     enabled: true,
     client: {
       appName: info.appName,
