@@ -27,9 +27,10 @@ Screenshots show the built-in demo workspace with fictional data.
 
 ### 1. Open ReactoCrown and install the SDK
 
-Start the [native desktop app](apps/desktop/README.md#development) and copy the
-pairing credential from **Connection setup**. The default server URL is
-`ws://127.0.0.1:9090`.
+Check [GitHub Releases](https://github.com/Ali-Aref/reactocrown/releases) for
+desktop installers, or [run the desktop app from source](apps/desktop/README.md#development).
+Open ReactoCrown and copy the pairing credential from **Connection setup**.
+The default server URL is `ws://127.0.0.1:9090`.
 
 Install the SDK in your React Native or Expo app from npm:
 

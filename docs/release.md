@@ -1,9 +1,34 @@
 # ReactoCrown release and packaging guide (Sprint 13)
 
-Status: release candidate build/package documentation. The eight SDK packages
-are published to npm under `@reactocrown` at `0.1.3` (including the
-response capture update). Desktop app release
-distribution, GitHub releases and an auto-update channel are not configured.
+The eight SDK packages are published to npm under `@reactocrown` at `0.1.3`
+(including the response capture update). Desktop installers are distributed
+through [GitHub Releases](https://github.com/Ali-Aref/reactocrown/releases):
+Linux x86-64 `.deb` and AppImage (built on Ubuntu 24.04), macOS Apple Silicon
+and Intel `.dmg`, and Windows x64 NSIS `.exe`. macOS and Windows installers
+are unsigned previews. Updates are installed manually.
+
+## Cut a desktop release
+
+1. Make sure `apps/desktop/src-tauri/tauri.conf.json` contains the desktop
+   version you want to release. Promote `dev` to `production` through a pull
+   request once CI passes.
+2. Tag the merged commit. For desktop version `0.2.0`, run:
+
+   ```bash
+   git fetch origin production
+   git tag -a v0.2.0 origin/production -m "ReactoCrown 0.2.0"
+   git push origin refs/tags/v0.2.0
+   ```
+
+3. The [desktop release workflow](../.github/workflows/release.yml) checks the
+   tag against the desktop version and `production` history, runs checks and
+   tests on Linux, and attaches the installers to one draft prerelease after
+   all builds finish.
+4. Download and smoke-test each installer on its target platform. On a clean
+   Ubuntu 24.04 x86-64 system, use `sudo apt install ./<downloaded-file>.deb`
+   for the `.deb` and test the AppImage separately. Launch the installed app,
+   connect a real Android development app over ADB, and check logs, network
+   capture and reconnect. Publish the draft from GitHub after acceptance.
 
 ## Supported versions and platform matrix
 
@@ -51,9 +76,9 @@ targets; auto-updater artifacts are explicitly disabled. Verify:
 
 ```bash
 # example paths after a successful build
-ls apps/desktop/src-tauri/target/release/bundle/deb/
-ls apps/desktop/src-tauri/target/release/bundle/appimage/
-sudo dpkg -i apps/desktop/src-tauri/target/release/bundle/deb/*.deb   # owner action
+ls target/release/bundle/deb/
+ls target/release/bundle/appimage/
+sudo apt install ./target/release/bundle/deb/*.deb   # owner action
 ```
 
 Install as a normal non-root user; launch from the desktop menu or the
@@ -162,5 +187,5 @@ regression smoke with reduced workload; full runs are manual/release tasks.
   dominated), above the aspirational <100 MB target; no new native memory
   measurement was possible without a runnable desktop window. Storage/server
   benchmark RSS/PSS-to-RSS figures are recorded separately.
-- SDK packages are published to npm under `@reactocrown` at `0.1.3`; no GitHub
-  release or auto-update channel has been published.
+- SDK packages are published to npm under `@reactocrown` at `0.1.3`. Desktop
+  prereleases are published manually after acceptance; there is no auto-updater.

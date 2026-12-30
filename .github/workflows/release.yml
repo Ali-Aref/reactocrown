@@ -1,0 +1,157 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  TURBO_TELEMETRY_DISABLED: "1"
+
+jobs:
+  verify:
+    name: Verify release tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Verify release tag
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/production; then
+            echo "::error::Release tags must point to a commit on production."
+            exit 1
+          fi
+          version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version, got $GITHUB_REF_NAME."
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            bundles: deb,appimage
+            extensions: deb AppImage
+          - platform: macos-arm64
+            runner: macos-15
+            bundles: dmg
+            extensions: dmg
+          - platform: macos-x64
+            runner: macos-15-intel
+            bundles: dmg
+            extensions: dmg
+          - platform: windows-x64
+            runner: windows-latest
+            bundles: nsis
+            extensions: exe
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl wget file pkg-config libssl-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.4.2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - run: pnpm install --frozen-lockfile
+      - name: Run workspace checks and tests
+        if: runner.os == 'Linux'
+        run: |
+          pnpm check
+          pnpm test
+
+      - name: Build desktop installers
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        shell: bash
+        run: pnpm --filter @reactocrown/desktop exec tauri build --bundles "$BUNDLES"
+
+      - name: Collect installers
+        env:
+          EXTENSIONS: ${{ matrix.extensions }}
+        shell: bash
+        run: |
+          mkdir release-assets
+          for extension in $EXTENSIONS; do
+            cp target/release/bundle/*/*."$extension" release-assets/
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+
+  draft:
+    name: Create draft prerelease
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Attach installers to the draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if is_draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"; then
+            if [[ "$is_draft" != true ]]; then
+              echo "::error::Release $tag is already public."
+              exit 1
+            fi
+            gh release upload "$tag" release-assets/* --clobber
+          else
+            gh release create "$tag" release-assets/* --verify-tag --draft --prerelease \
+              --title "ReactoCrown $tag" --notes \
+              'Desktop installers: Linux x86-64 (.deb and AppImage), macOS (Apple Silicon and Intel .dmg), and Windows x64 (NSIS .exe). The macOS and Windows installers are unsigned previews.'
+          fi

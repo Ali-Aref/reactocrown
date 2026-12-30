@@ -84,3 +84,9 @@
   saving and replacing a token in the SDK, storage failure fallback, reopening
   SQLite, live socket takeover, and starting fresh after deletion. A physical
   device reload was not verified.
+- **Desktop distribution:** CI runs on `dev`, `production`, and pull requests.
+  Version tags on `production` run checks and tests, then build an Ubuntu 24.04
+  x86-64 `.deb` and AppImage, macOS Apple Silicon and Intel DMGs, and a Windows
+  x64 NSIS installer. All installers land in one draft GitHub prerelease. The
+  [release guide](../release.md#cut-a-desktop-release) covers promotion, tagging
+  and the install smoke test before publication.
