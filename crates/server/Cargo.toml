@@ -13,8 +13,8 @@ futures-util = "0.3.34"
 reactocrown-core = { path = "../core" }
 reactocrown-protocol = { path = "../protocol" }
 serde_json = "1"
-thiserror = "=2.0.24"
-tokio = { version = "=1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+thiserror = "=2.0.27"
+tokio = { version = "=1.55.1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 uuid = { version = "=1.30.0", features = ["v4"] }
 
