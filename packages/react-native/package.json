@@ -18,8 +18,8 @@
     "react-native": ">=0.74 <1"
   },
   "devDependencies": {
-    "axios": "1.7.9",
-    "react-native": "0.88.2"
+    "axios": "1.23.0",
+    "react-native": "0.89.1"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
